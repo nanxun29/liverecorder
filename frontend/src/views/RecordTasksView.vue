@@ -1,0 +1,738 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+import { ElMessage, ElNotification } from "element-plus";
+import apiClient from "@/api/client";
+import type { DeleteCompletedRecordTasksResult, RecordSession, RecordTask } from "@/types";
+import {
+  outputFormatLabelMap,
+  saveModeLabelMap,
+  sessionStatusLabelMap,
+  taskStatusLabelMap
+} from "@/types";
+
+const router = useRouter();
+const loading = ref(false);
+const deleting = ref(false);
+const stoppingSessionId = ref<string | null>(null);
+const deleteDialogVisible = ref(false);
+const deleteDialogMode = ref<"tasks" | "sessions">("tasks");
+const deleteDialogTaskIds = ref<string[]>([]);
+const deleteDialogSessionIds = ref<string[]>([]);
+const sessions = ref<RecordSession[]>([]);
+const activeSessionPanels = ref<string[]>([]);
+const selectedTaskMap = ref<Record<string, RecordTask>>({});
+
+const selectedTasks = computed(() => Object.values(selectedTaskMap.value));
+const activeSessionCount = computed(() => sessions.value.filter((item) => isActiveStatus(item.status)).length);
+const totalTaskCount = computed(() => sessions.value.reduce((sum, item) => sum + item.tasks.length, 0));
+const totalDanmakuCount = computed(() => sessions.value.reduce((sum, item) => sum + item.totalDanmakuMessageCount, 0));
+const deleteDialogTaskCount = computed(() => deleteDialogTaskIds.value.length);
+const deleteDialogSessionCount = computed(() => deleteDialogSessionIds.value.length);
+const deleteDialogEyebrow = computed(() => deleteDialogMode.value === "sessions" ? "会话删除" : "删除确认");
+const deleteDialogTitle = computed(() => deleteDialogMode.value === "sessions" ? "删除录制会话" : "删除分片任务");
+const deleteDialogLead = computed(() =>
+  deleteDialogMode.value === "sessions"
+    ? `将删除 ${deleteDialogSessionCount.value} 个录制会话。删除会先停止当前录制，再清理该会话下的分片记录；你也可以选择同时删除本地视频和弹幕 XML 文件。`
+    : `将删除 ${deleteDialogTaskCount.value} 个已结束分片任务。你可以只移除数据库记录，也可以同时清理本地视频和弹幕 XML 文件。`
+);
+const deleteDialogNote = computed(() =>
+  deleteDialogMode.value === "sessions"
+    ? "活跃会话会先尝试优雅停止，超时后再强制结束 ffmpeg 进程。直播间仍保持启用时，后台巡检后续可能重新创建新会话。"
+    : "“记录 + 文件”会尝试删除视频文件和对应弹幕 XML。文件不存在时不会阻断删除，但会返回警告信息。"
+);
+
+async function loadSessions() {
+  loading.value = true;
+
+  try {
+    const { data } = await apiClient.get<RecordSession[]>("/record-sessions");
+    sessions.value = data;
+    activeSessionPanels.value = data.slice(0, 4).map((item) => item.id);
+    selectedTaskMap.value = {};
+  } finally {
+    loading.value = false;
+  }
+}
+
+function isActiveStatus(status: number) {
+  return status === 1 || status === 2 || status === 3;
+}
+
+function isDeletableTask(task: RecordTask) {
+  return !isActiveStatus(task.status);
+}
+
+function selectableTask(row: RecordTask) {
+  return isDeletableTask(row);
+}
+
+function handleSelectionChange(session: RecordSession, selection: RecordTask[]) {
+  const nextMap = { ...selectedTaskMap.value };
+  session.tasks.forEach((task) => {
+    delete nextMap[task.id];
+  });
+
+  selection
+    .filter((task) => isDeletableTask(task))
+    .forEach((task) => {
+      nextMap[task.id] = task;
+    });
+
+  selectedTaskMap.value = nextMap;
+}
+
+async function stopSession(session: RecordSession) {
+  stoppingSessionId.value = session.id;
+
+  try {
+    await apiClient.post(`/record-sessions/${session.id}/stop`);
+    ElMessage.success("已发送停止会话请求");
+    await loadSessions();
+  } finally {
+    stoppingSessionId.value = null;
+  }
+}
+
+function openDetail(task: RecordTask) {
+  router.push({ name: "record-task-detail", params: { id: task.id } });
+}
+
+function openDeleteTaskDialog(taskIds: string[]) {
+  if (taskIds.length === 0) {
+    ElMessage.warning("请选择可删除的分片任务");
+    return;
+  }
+
+  deleteDialogMode.value = "tasks";
+  deleteDialogTaskIds.value = [...taskIds];
+  deleteDialogSessionIds.value = [];
+  deleteDialogVisible.value = true;
+}
+
+function openDeleteSessionDialog(sessionIds: string[]) {
+  if (sessionIds.length === 0) {
+    ElMessage.warning("请选择要删除的录制会话");
+    return;
+  }
+
+  deleteDialogMode.value = "sessions";
+  deleteDialogSessionIds.value = [...sessionIds];
+  deleteDialogTaskIds.value = [];
+  deleteDialogVisible.value = true;
+}
+
+function closeDeleteDialog() {
+  if (deleting.value) {
+    return;
+  }
+
+  deleteDialogVisible.value = false;
+  resetDeleteDialogState();
+}
+
+function resetDeleteDialogState() {
+  deleteDialogMode.value = "tasks";
+  deleteDialogTaskIds.value = [];
+  deleteDialogSessionIds.value = [];
+}
+
+function applyDeleteResult(data: DeleteCompletedRecordTasksResult) {
+  const deletedTaskIds = new Set(data.deletedTaskIds);
+  const deletedSessionIds = new Set(data.deletedSessionIds);
+
+  sessions.value = sessions.value
+    .filter((session) => !deletedSessionIds.has(session.id))
+    .map((session) => ({
+      ...session,
+      tasks: session.tasks.filter((task) => !deletedTaskIds.has(task.id))
+    }));
+
+  activeSessionPanels.value = activeSessionPanels.value.filter((sessionId) => !deletedSessionIds.has(sessionId));
+  selectedTaskMap.value = Object.fromEntries(
+    Object.entries(selectedTaskMap.value).filter(([taskId]) => !deletedTaskIds.has(taskId))
+  );
+}
+
+async function confirmDelete(deleteFiles: boolean) {
+  const deletingSessions = deleteDialogMode.value === "sessions";
+  const selectedIds = deletingSessions ? deleteDialogSessionIds.value : deleteDialogTaskIds.value;
+  if (selectedIds.length === 0) {
+    closeDeleteDialog();
+    return;
+  }
+
+  deleting.value = true;
+
+  try {
+    const { data } = deletingSessions
+      ? await apiClient.post<DeleteCompletedRecordTasksResult>("/record-sessions/delete", {
+          sessionIds: deleteDialogSessionIds.value,
+          deleteFiles
+        })
+      : await apiClient.post<DeleteCompletedRecordTasksResult>("/record-tasks/delete", {
+          taskIds: deleteDialogTaskIds.value,
+          deleteFiles
+        });
+
+    ElMessage.success(
+      deletingSessions
+        ? `已删除 ${data.deletedSessionIds.length} 个录制会话`
+        : `已删除 ${data.deletedTaskIds.length} 个分片任务`
+    );
+
+    applyDeleteResult(data);
+
+    if (data.warnings.length > 0) {
+      ElNotification({
+        title: "删除已完成，但有提示",
+        message: data.warnings.join("\n"),
+        type: "warning",
+        duration: 8000
+      });
+    }
+
+    deleteDialogVisible.value = false;
+    resetDeleteDialogState();
+    await loadSessions();
+  } finally {
+    deleting.value = false;
+  }
+}
+
+function sessionTagType(status: number) {
+  if (status === 2) {
+    return "success";
+  }
+
+  if (status === 5) {
+    return "danger";
+  }
+
+  if (status === 4 || status === 6) {
+    return "info";
+  }
+
+  return "warning";
+}
+
+function taskTagType(status: number) {
+  return sessionTagType(status);
+}
+
+function formatDate(value?: string) {
+  return value ? new Date(value).toLocaleString() : "-";
+}
+
+function formatDuration(seconds?: number) {
+  return typeof seconds === "number" ? `${seconds.toFixed(0)}s` : "-";
+}
+
+function formatFileSize(bytes?: number) {
+  if (typeof bytes !== "number" || Number.isNaN(bytes)) {
+    return "-";
+  }
+
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+onMounted(loadSessions);
+</script>
+
+<template>
+  <div class="page-stack">
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">录制任务</h1>
+        <p class="page-subtitle">
+          每一场直播按会话分组展示；分段模式下，一个分片就是一个任务，结束后的分片可按需删除，整场会话也支持直接清理。
+        </p>
+      </div>
+
+      <el-space wrap class="header-actions">
+        <el-button @click="loadSessions">刷新列表</el-button>
+        <el-button
+          type="danger"
+          plain
+          :disabled="selectedTasks.length === 0"
+          :loading="deleting"
+          @click="openDeleteTaskDialog(selectedTasks.map((item) => item.id))"
+        >
+          批量删除已结束任务
+        </el-button>
+      </el-space>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-card__label">录制会话</div>
+        <div class="stat-card__value">{{ sessions.length }}</div>
+        <div class="stat-card__hint">按整场直播聚合分片任务</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">活跃会话</div>
+        <div class="stat-card__value">{{ activeSessionCount }}</div>
+        <div class="stat-card__hint">Starting / Running / Stopping</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">分片任务</div>
+        <div class="stat-card__value">{{ totalTaskCount }}</div>
+        <div class="stat-card__hint">包含单文件模式下的唯一任务</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">弹幕事件</div>
+        <div class="stat-card__value">{{ totalDanmakuCount }}</div>
+        <div class="stat-card__hint">累计写入 XML 的事件总数</div>
+      </div>
+    </div>
+
+    <el-card class="surface-card sessions-card" shadow="never">
+      <div class="toolbar-row">
+        <div>
+          <h3 class="section-title">会话列表</h3>
+          <p class="section-subtitle">
+            会话层负责整场直播，分片层负责单个视频文件。停止入口作用于整个会话，详情入口作用于单个分片。
+          </p>
+        </div>
+      </div>
+
+      <el-empty v-if="!loading && sessions.length === 0" description="暂无录制会话" />
+
+      <el-collapse v-else v-model="activeSessionPanels" class="session-collapse">
+        <el-collapse-item
+          v-for="session in sessions"
+          :key="session.id"
+          :name="session.id"
+          class="session-panel"
+        >
+          <template #title>
+            <div class="session-title">
+              <div class="session-title__main">
+                <div class="session-title__name">{{ session.liveRoomTitle }}</div>
+                <div class="session-title__meta">
+                  <span class="monospace">{{ session.roomId }}</span>
+                  <span>会话 {{ session.id.slice(0, 8) }}</span>
+                </div>
+              </div>
+
+              <div class="session-title__stats">
+                <el-tag :type="sessionTagType(session.status)">
+                  {{ sessionStatusLabelMap[session.status] }}
+                </el-tag>
+                <span>{{ saveModeLabelMap[session.saveMode] }}</span>
+                <span>{{ outputFormatLabelMap[session.outputFormat] }}</span>
+                <span>分片 {{ session.segmentCount }}</span>
+                <span>{{ formatFileSize(session.totalFileSizeBytes) }}</span>
+              </div>
+            </div>
+          </template>
+
+          <div class="session-body">
+            <div class="session-summary">
+              <div class="session-summary__item">
+                <span class="session-summary__label">开始时间</span>
+                <span>{{ formatDate(session.startedAt || session.createdAt) }}</span>
+              </div>
+              <div class="session-summary__item">
+                <span class="session-summary__label">结束时间</span>
+                <span>{{ formatDate(session.endedAt) }}</span>
+              </div>
+              <div class="session-summary__item">
+                <span class="session-summary__label">活跃分片</span>
+                <span>{{ session.activeSegmentIndex || "-" }}</span>
+              </div>
+              <div class="session-summary__item">
+                <span class="session-summary__label">弹幕事件</span>
+                <span>{{ session.totalDanmakuMessageCount }}</span>
+              </div>
+            </div>
+
+            <div class="session-actions">
+              <el-button
+                v-if="isActiveStatus(session.status)"
+                type="danger"
+                plain
+                :loading="stoppingSessionId === session.id"
+                @click.stop="stopSession(session)"
+              >
+                停止会话
+              </el-button>
+              <el-button
+                type="danger"
+                plain
+                :loading="deleting"
+                @click.stop="openDeleteSessionDialog([session.id])"
+              >
+                删除会话
+              </el-button>
+            </div>
+
+            <el-table
+              :data="session.tasks"
+              row-key="id"
+              class="premium-table nested-table"
+              @selection-change="handleSelectionChange(session, $event)"
+            >
+              <el-table-column type="selection" width="48" :selectable="selectableTask" />
+
+              <el-table-column label="分片" width="90">
+                <template #default="{ row }">
+                  <span class="monospace">#{{ row.segmentIndex }}</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="状态" width="110">
+                <template #default="{ row }">
+                  <el-tag :type="taskTagType(row.status)">
+                    {{ taskStatusLabelMap[row.status] }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="清晰度" width="120">
+                <template #default="{ row }">
+                  <span class="monospace">{{ row.preferredQuality }}</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="输出文件" min-width="320">
+                <template #default="{ row }">
+                  <div class="monospace path-text">{{ row.outputFilePath || "-" }}</div>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="开始时间" width="180">
+                <template #default="{ row }">
+                  {{ formatDate(row.startedAt || row.createdAt) }}
+                </template>
+              </el-table-column>
+
+              <el-table-column label="时长" width="100">
+                <template #default="{ row }">
+                  {{ formatDuration(row.durationSeconds) }}
+                </template>
+              </el-table-column>
+
+              <el-table-column label="操作" width="240" fixed="right">
+                <template #default="{ row }">
+                  <el-space wrap>
+                    <el-button size="small" @click="openDetail(row)">详情</el-button>
+                    <el-button
+                      v-if="isActiveStatus(row.status) && session.activeSegmentIndex === row.segmentIndex"
+                      size="small"
+                      type="danger"
+                      plain
+                      :loading="stoppingSessionId === session.id"
+                      @click="stopSession(session)"
+                    >
+                      停止
+                    </el-button>
+                    <el-button
+                      v-if="isDeletableTask(row)"
+                      size="small"
+                      type="danger"
+                      plain
+                      :loading="deleting"
+                      @click="openDeleteTaskDialog([row.id])"
+                    >
+                      删除
+                    </el-button>
+                  </el-space>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+    </el-card>
+
+    <el-dialog
+      v-model="deleteDialogVisible"
+      class="task-delete-dialog"
+      width="clamp(480px, 48vw, 560px)"
+      :show-close="!deleting"
+      :close-on-click-modal="!deleting"
+      :close-on-press-escape="!deleting"
+      destroy-on-close
+      @closed="resetDeleteDialogState"
+    >
+      <template #header>
+        <div class="delete-dialog__header">
+          <span class="delete-dialog__eyebrow">{{ deleteDialogEyebrow }}</span>
+          <h3 class="delete-dialog__title">{{ deleteDialogTitle }}</h3>
+        </div>
+      </template>
+
+      <div class="delete-dialog__body">
+        <div class="delete-dialog__lead">
+          {{ deleteDialogLead }}
+        </div>
+
+        <div class="delete-dialog__note">
+          <div class="delete-dialog__note-title">风险说明</div>
+          <p>{{ deleteDialogNote }}</p>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="dialog-footer dialog-footer--end">
+          <el-button :disabled="deleting" @click="closeDeleteDialog">取消</el-button>
+          <el-button plain :loading="deleting" @click="confirmDelete(false)">仅删记录</el-button>
+          <el-button type="danger" :loading="deleting" @click="confirmDelete(true)">记录 + 文件</el-button>
+        </div>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-stack {
+  display: grid;
+  gap: 24px;
+}
+
+.header-actions {
+  align-self: center;
+}
+
+.sessions-card :deep(.el-card__body) {
+  padding-top: 18px;
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid rgba(82, 74, 63, 0.08);
+}
+
+.session-collapse {
+  display: grid;
+  gap: 14px;
+}
+
+.session-panel {
+  border: 1px solid rgba(95, 109, 124, 0.12);
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.session-panel :deep(.el-collapse-item__header) {
+  height: auto;
+  padding: 18px 20px;
+  border-bottom: 1px solid rgba(95, 109, 124, 0.08);
+  background: transparent;
+}
+
+.session-panel :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+  background: transparent;
+}
+
+.session-panel :deep(.el-collapse-item__content) {
+  padding-bottom: 0;
+}
+
+.session-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+}
+
+.session-title__main {
+  min-width: 0;
+}
+
+.session-title__name {
+  font-size: 16px;
+  font-weight: 700;
+  color: #17202b;
+}
+
+.session-title__meta {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+  color: #6d7781;
+  font-size: 12px;
+}
+
+.session-title__stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  color: #61707d;
+  font-size: 12px;
+}
+
+.session-body {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px 20px;
+}
+
+.session-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.session-summary__item {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(243, 246, 248, 0.9);
+  border: 1px solid rgba(95, 109, 124, 0.08);
+  color: #243342;
+}
+
+.session-summary__label {
+  color: #75808a;
+  font-size: 12px;
+}
+
+.session-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.nested-table {
+  border-radius: 12px;
+}
+
+.path-text {
+  font-size: 12px;
+  color: #65717c;
+}
+
+.delete-dialog__header {
+  display: grid;
+  gap: 8px;
+}
+
+.delete-dialog__eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6e7c88;
+}
+
+.delete-dialog__title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #15202b;
+}
+
+.delete-dialog__body {
+  display: grid;
+  gap: 16px;
+}
+
+.delete-dialog__lead {
+  color: #4f5d69;
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.delete-dialog__note {
+  display: grid;
+  gap: 8px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(183, 80, 70, 0.14);
+  background: rgba(183, 80, 70, 0.06);
+}
+
+.delete-dialog__note-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #8f443a;
+}
+
+.delete-dialog__note p {
+  margin: 0;
+  color: #6b5d57;
+  line-height: 1.7;
+}
+
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dialog-footer--end {
+  justify-content: flex-end;
+}
+
+:deep(.task-delete-dialog) {
+  border-radius: 18px;
+}
+
+:deep(.task-delete-dialog .el-dialog__header) {
+  padding: 24px 24px 0;
+}
+
+:deep(.task-delete-dialog .el-dialog__body) {
+  padding: 18px 24px 10px;
+}
+
+:deep(.task-delete-dialog .el-dialog__footer) {
+  padding: 12px 24px 24px;
+}
+
+@media (max-width: 960px) {
+  .session-title {
+    display: grid;
+  }
+
+  .session-title__stats {
+    justify-content: flex-start;
+  }
+
+  .session-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .session-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .dialog-footer {
+    flex-wrap: wrap;
+    justify-content: stretch;
+  }
+
+  .dialog-footer :deep(.el-button) {
+    flex: 1 1 calc(50% - 6px);
+    margin-left: 0;
+  }
+}
+</style>

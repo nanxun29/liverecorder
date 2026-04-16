@@ -1,0 +1,285 @@
+using LiveRecorder.Application.Abstractions.Logging;
+using LiveRecorder.Application.Abstractions.Persistence;
+using LiveRecorder.Application.Abstractions.Recording;
+using LiveRecorder.Application.Models.RecordTasks;
+using LiveRecorder.Domain.Entities;
+using LiveRecorder.Domain.Enums;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace LiveRecorder.Application.Services;
+
+public sealed class RecordSessionService
+{
+    private static readonly TimeSpan GracefulDeleteTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ForcedKillTimeout = TimeSpan.FromSeconds(8);
+
+    private readonly IRecordSessionRepository _recordSessionRepository;
+    private readonly IRecordTaskRepository _recordTaskRepository;
+    private readonly IRecordResultRepository _recordResultRepository;
+    private readonly ISystemLogRepository _systemLogRepository;
+    private readonly IFfmpegService _ffmpegService;
+    private readonly StoppedOrphanRecordSessionCleanupService _stoppedOrphanRecordSessionCleanupService;
+    private readonly ISystemLogService _systemLogService;
+    private readonly IServiceScopeFactory _serviceScopeFactory;
+    private readonly IUnitOfWork _unitOfWork;
+
+    public RecordSessionService(
+        IRecordSessionRepository recordSessionRepository,
+        IRecordTaskRepository recordTaskRepository,
+        IRecordResultRepository recordResultRepository,
+        ISystemLogRepository systemLogRepository,
+        IFfmpegService ffmpegService,
+        StoppedOrphanRecordSessionCleanupService stoppedOrphanRecordSessionCleanupService,
+        ISystemLogService systemLogService,
+        IServiceScopeFactory serviceScopeFactory,
+        IUnitOfWork unitOfWork)
+    {
+        _recordSessionRepository = recordSessionRepository;
+        _recordTaskRepository = recordTaskRepository;
+        _recordResultRepository = recordResultRepository;
+        _systemLogRepository = systemLogRepository;
+        _ffmpegService = ffmpegService;
+        _stoppedOrphanRecordSessionCleanupService = stoppedOrphanRecordSessionCleanupService;
+        _systemLogService = systemLogService;
+        _serviceScopeFactory = serviceScopeFactory;
+        _unitOfWork = unitOfWork;
+    }
+
+    public async Task<IReadOnlyList<RecordSessionDto>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
+    {
+        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
+        await ReconcileActiveSessionsAsync(liveRoomId, cancellationToken);
+
+        var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
+        return sessions
+            .OrderByDescending(static item => item.CreatedAt)
+            .Select(RecordModelMapper.MapSession)
+            .ToList();
+    }
+
+    public async Task<RecordSessionDetailDto?> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var session = await _recordSessionRepository.GetByIdAsync(id, cancellationToken);
+        if (session is null)
+        {
+            return null;
+        }
+
+        if (IsActiveStatus(session.Status))
+        {
+            await _ffmpegService.TryReconcileInactiveSessionAsync(id, cancellationToken);
+            session = await LoadSessionSnapshotAsync(id, cancellationToken);
+            if (session is null)
+            {
+                return null;
+            }
+        }
+
+        var logs = await _systemLogService.ListAsync(recordSessionId: id, take: 500, cancellationToken: cancellationToken);
+        return new RecordSessionDetailDto
+        {
+            Session = RecordModelMapper.MapSession(session),
+            Logs = logs
+        };
+    }
+
+    public async Task<RecordSessionDto> StopAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var session = await _recordSessionRepository.GetByIdAsync(id, cancellationToken)
+            ?? throw new KeyNotFoundException("Recording session was not found.");
+
+        if (!IsActiveStatus(session.Status))
+        {
+            throw new InvalidOperationException("The recording session is not running.");
+        }
+
+        session.MarkStopping(DateTimeOffset.UtcNow);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await _ffmpegService.StopAsync(id, cancellationToken);
+
+        await _systemLogService.WriteAsync(
+            SystemLogLevel.Info,
+            "RecordSession",
+            "Stop signal sent to the recording session.",
+            liveRoomId: session.LiveRoomId,
+            recordSessionId: session.Id,
+            cancellationToken: cancellationToken);
+
+        return RecordModelMapper.MapSession(session);
+    }
+
+    public async Task<DeleteCompletedRecordTasksResultDto> DeleteAsync(
+        DeleteRecordSessionsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var sessionIds = request.SessionIds
+            .Where(static item => item != Guid.Empty)
+            .Distinct()
+            .ToArray();
+
+        if (sessionIds.Length == 0)
+        {
+            return RecordService.CreateEmptyDeleteResult();
+        }
+
+        var warnings = new List<string>();
+        var deletedSessionIds = new List<Guid>();
+        var deletedTaskIds = new List<Guid>();
+        var deletedFilePaths = new List<string>();
+        var deletedDanmakuPaths = new List<string>();
+
+        foreach (var sessionId in sessionIds)
+        {
+            var session = await _recordSessionRepository.GetByIdAsync(sessionId, cancellationToken);
+            if (session is null)
+            {
+                warnings.Add($"Session {sessionId} was not found.");
+                continue;
+            }
+
+            if (IsActiveStatus(session.Status))
+            {
+                var stopped = await _ffmpegService.StopAndWaitAsync(
+                    session.Id,
+                    markAsCompletedOnExit: false,
+                    GracefulDeleteTimeout,
+                    cancellationToken);
+
+                if (!stopped)
+                {
+                    warnings.Add($"Session {session.Id} did not stop gracefully in time. Force killing the ffmpeg process.");
+                    var killed = await _ffmpegService.KillAndWaitAsync(session.Id, ForcedKillTimeout, cancellationToken);
+                    if (!killed)
+                    {
+                        warnings.Add($"Session {session.Id} is still shutting down. It was not deleted.");
+                        continue;
+                    }
+                }
+
+                await _ffmpegService.TryReconcileInactiveSessionAsync(session.Id, cancellationToken);
+                var sessionSnapshot = await LoadSessionSnapshotAsync(sessionId, cancellationToken);
+                if (sessionSnapshot is null)
+                {
+                    deletedSessionIds.Add(sessionId);
+                    continue;
+                }
+
+                session = sessionSnapshot;
+            }
+
+            if (_ffmpegService.IsRunning(session.Id) || IsActiveStatus(session.Status))
+            {
+                warnings.Add($"Session {session.Id} is still active and could not be deleted.");
+                continue;
+            }
+
+            session = await _recordSessionRepository.GetByIdAsync(sessionId, cancellationToken);
+            if (session is null)
+            {
+                deletedSessionIds.Add(sessionId);
+                continue;
+            }
+
+            var taskIds = session.RecordTasks
+                .Select(static item => item.Id)
+                .Distinct()
+                .ToArray();
+
+            if (request.DeleteFiles)
+            {
+                foreach (var recordTask in session.RecordTasks)
+                {
+                    RecordService.TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths);
+                }
+            }
+
+            var relatedLogs = await ListRelatedLogsAsync(session.Id, taskIds, cancellationToken);
+            if (relatedLogs.Count > 0)
+            {
+                _systemLogRepository.RemoveRange(relatedLogs);
+            }
+
+            var results = session.RecordTasks
+                .Select(static item => item.Result)
+                .OfType<RecordResult>()
+                .ToArray();
+            if (results.Length > 0)
+            {
+                _recordResultRepository.RemoveRange(results);
+            }
+
+            if (session.RecordTasks.Count > 0)
+            {
+                _recordTaskRepository.RemoveRange(session.RecordTasks);
+                deletedTaskIds.AddRange(taskIds);
+            }
+
+            _recordSessionRepository.Remove(session);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            deletedSessionIds.Add(session.Id);
+        }
+
+        if (deletedSessionIds.Count > 0)
+        {
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Warning,
+                "RecordSession",
+                $"Deleted {deletedSessionIds.Count} recording session(s).",
+                detail: request.DeleteFiles
+                    ? $"video-files={deletedFilePaths.Count}; danmaku-files={deletedDanmakuPaths.Count}; tasks={deletedTaskIds.Count}"
+                    : $"video-files=0; danmaku-files=0; tasks={deletedTaskIds.Count}",
+                cancellationToken: cancellationToken);
+        }
+
+        return new DeleteCompletedRecordTasksResultDto
+        {
+            DeletedTaskIds = deletedTaskIds,
+            DeletedFilePaths = deletedFilePaths,
+            DeletedDanmakuPaths = deletedDanmakuPaths,
+            DeletedSessionIds = deletedSessionIds,
+            Warnings = warnings
+        };
+    }
+
+    private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)
+    {
+        var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
+        var activeIds = sessions
+            .Where(item => IsActiveStatus(item.Status))
+            .Select(item => item.Id)
+            .Distinct()
+            .ToArray();
+
+        foreach (var activeId in activeIds)
+        {
+            await _ffmpegService.TryReconcileInactiveSessionAsync(activeId, cancellationToken);
+        }
+    }
+
+    private static bool IsActiveStatus(RecordSessionStatus status) =>
+        status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+
+    private async Task<IReadOnlyList<SystemLogEntry>> ListRelatedLogsAsync(
+        Guid recordSessionId,
+        IReadOnlyCollection<Guid> taskIds,
+        CancellationToken cancellationToken)
+    {
+        var bySession = await _systemLogRepository.ListByRecordSessionIdsAsync([recordSessionId], cancellationToken);
+        var byTask = await _systemLogRepository.ListByRecordTaskIdsAsync(taskIds, cancellationToken);
+
+        return bySession
+            .Concat(byTask)
+            .GroupBy(static item => item.Id)
+            .Select(static group => group.First())
+            .ToArray();
+    }
+
+    private async Task<RecordSession?> LoadSessionSnapshotAsync(Guid id, CancellationToken cancellationToken)
+    {
+        using var scope = _serviceScopeFactory.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IRecordSessionRepository>();
+        return await repository.GetByIdAsync(id, cancellationToken);
+    }
+}

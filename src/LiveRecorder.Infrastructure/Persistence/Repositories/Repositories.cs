@@ -1,0 +1,325 @@
+using LiveRecorder.Application.Abstractions.Persistence;
+using LiveRecorder.Domain.Entities;
+using LiveRecorder.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+
+namespace LiveRecorder.Infrastructure.Persistence.Repositories;
+
+public sealed class AppSettingRepository : IAppSettingRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public AppSettingRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<AppSetting?> GetByKeyAsync(string key, CancellationToken cancellationToken = default) =>
+        _dbContext.AppSettings.FirstOrDefaultAsync(item => item.Key == key, cancellationToken);
+
+    public async Task<IReadOnlyList<AppSetting>> ListAsync(CancellationToken cancellationToken = default) =>
+        await _dbContext.AppSettings.OrderBy(static item => item.Key).ToListAsync(cancellationToken);
+
+    public Task AddAsync(AppSetting setting, CancellationToken cancellationToken = default) =>
+        _dbContext.AppSettings.AddAsync(setting, cancellationToken).AsTask();
+
+    public void Update(AppSetting setting) => _dbContext.AppSettings.Update(setting);
+}
+
+public sealed class LiveRoomRepository : ILiveRoomRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public LiveRoomRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<LiveRoom?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+        _dbContext.LiveRooms.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+    public Task<LiveRoom?> GetByPlatformRoomIdAsync(
+        LivePlatformType platformType,
+        string roomId,
+        CancellationToken cancellationToken = default) =>
+        _dbContext.LiveRooms.FirstOrDefaultAsync(
+            item => item.Platform == platformType && item.RoomId == roomId,
+            cancellationToken);
+
+    public async Task<IReadOnlyList<LiveRoom>> ListAsync(CancellationToken cancellationToken = default) =>
+        (await _dbContext.LiveRooms.AsNoTracking().ToListAsync(cancellationToken))
+        .OrderByDescending(static item => item.UpdatedAt)
+        .ToList();
+
+    public Task AddAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default) =>
+        _dbContext.LiveRooms.AddAsync(liveRoom, cancellationToken).AsTask();
+
+    public void Remove(LiveRoom liveRoom) => _dbContext.LiveRooms.Remove(liveRoom);
+}
+
+public sealed class RecordTaskRepository : IRecordTaskRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public RecordTaskRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<RecordTask?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordTasks
+            .Include(item => item.LiveRoom)
+            .Include(item => item.Result)
+            .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyList<RecordTask>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        return await _dbContext.RecordTasks
+            .Include(item => item.LiveRoom)
+            .Include(item => item.Result)
+            .Where(item => ids.Contains(item.Id))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<RecordTask>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
+    {
+        IQueryable<RecordTask> query = _dbContext.RecordTasks
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordSession)
+            .Include(item => item.Result)
+            .AsNoTracking();
+
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        var items = await query.ToListAsync(cancellationToken);
+        return items
+            .OrderByDescending(static item => item.CreatedAt)
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<RecordTask>> ListBySessionIdAsync(Guid recordSessionId, CancellationToken cancellationToken = default)
+    {
+        var items = await _dbContext.RecordTasks
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordSession)
+            .Include(item => item.Result)
+            .AsNoTracking()
+            .Where(item => item.RecordSessionId == recordSessionId)
+            .ToListAsync(cancellationToken);
+
+        return items
+            .OrderBy(static item => item.SegmentIndex)
+            .ThenBy(static item => item.CreatedAt)
+            .ToList();
+    }
+
+    public Task<RecordTask?> GetRunningByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordTasks
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordSession)
+            .FirstOrDefaultAsync(
+                item => item.LiveRoomId == liveRoomId &&
+                        (item.Status == RecordTaskStatus.Starting || item.Status == RecordTaskStatus.Running),
+                cancellationToken);
+
+    public Task AddAsync(RecordTask recordTask, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordTasks.AddAsync(recordTask, cancellationToken).AsTask();
+
+    public void Remove(RecordTask recordTask) => _dbContext.RecordTasks.Remove(recordTask);
+
+    public void RemoveRange(IEnumerable<RecordTask> recordTasks) => _dbContext.RecordTasks.RemoveRange(recordTasks);
+}
+
+public sealed class RecordSessionRepository : IRecordSessionRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public RecordSessionRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<RecordSession?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyList<RecordSession>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
+    {
+        IQueryable<RecordSession> query = _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .AsNoTracking();
+
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        var items = await query.ToListAsync(cancellationToken);
+        return items
+            .OrderByDescending(static item => item.CreatedAt)
+            .ToList();
+    }
+
+    public Task<RecordSession?> GetActiveByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks)
+            .ThenInclude(item => item.Result)
+            .FirstOrDefaultAsync(
+                item => item.LiveRoomId == liveRoomId &&
+                        (item.Status == RecordSessionStatus.Starting ||
+                         item.Status == RecordSessionStatus.Running ||
+                         item.Status == RecordSessionStatus.Stopping),
+                cancellationToken);
+
+    public Task AddAsync(RecordSession recordSession, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordSessions.AddAsync(recordSession, cancellationToken).AsTask();
+
+    public void Remove(RecordSession recordSession) => _dbContext.RecordSessions.Remove(recordSession);
+}
+
+public sealed class RecordResultRepository : IRecordResultRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public RecordResultRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<RecordResult?> GetByTaskIdAsync(Guid recordTaskId, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordResults.FirstOrDefaultAsync(item => item.RecordTaskId == recordTaskId, cancellationToken);
+
+    public Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordResults.AddAsync(recordResult, cancellationToken).AsTask();
+
+    public void Update(RecordResult recordResult) => _dbContext.RecordResults.Update(recordResult);
+
+    public void Remove(RecordResult recordResult) => _dbContext.RecordResults.Remove(recordResult);
+
+    public void RemoveRange(IEnumerable<RecordResult> recordResults) => _dbContext.RecordResults.RemoveRange(recordResults);
+}
+
+public sealed class SystemLogRepository : ISystemLogRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public SystemLogRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task AddAsync(SystemLogEntry entry, CancellationToken cancellationToken = default) =>
+        _dbContext.SystemLogEntries.AddAsync(entry, cancellationToken).AsTask();
+
+    public async Task<IReadOnlyList<SystemLogEntry>> ListByRecordTaskIdsAsync(
+        IReadOnlyCollection<Guid> recordTaskIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (recordTaskIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await _dbContext.SystemLogEntries
+            .Where(item => item.RecordTaskId.HasValue && recordTaskIds.Contains(item.RecordTaskId.Value))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<SystemLogEntry>> ListByRecordSessionIdsAsync(
+        IReadOnlyCollection<Guid> recordSessionIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (recordSessionIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await _dbContext.SystemLogEntries
+            .Where(item => item.RecordSessionId.HasValue && recordSessionIds.Contains(item.RecordSessionId.Value))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<SystemLogEntry>> ListAsync(
+        Guid? liveRoomId = null,
+        Guid? recordSessionId = null,
+        Guid? recordTaskId = null,
+        int take = 200,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<SystemLogEntry> query = _dbContext.SystemLogEntries.AsNoTracking();
+
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        if (recordTaskId.HasValue)
+        {
+            query = query.Where(item => item.RecordTaskId == recordTaskId.Value);
+        }
+
+        if (recordSessionId.HasValue)
+        {
+            query = query.Where(item => item.RecordSessionId == recordSessionId.Value);
+        }
+
+        var items = await query.ToListAsync(cancellationToken);
+        return items
+            .OrderByDescending(static item => item.CreatedAt)
+            .Take(Math.Clamp(take, 1, 500))
+            .ToList();
+    }
+
+    public void RemoveRange(IEnumerable<SystemLogEntry> entries) => _dbContext.SystemLogEntries.RemoveRange(entries);
+}
+
+public sealed class UserAccountRepository : IUserAccountRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public UserAccountRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<UserAccount?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+        _dbContext.UserAccounts.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+    public Task<UserAccount?> GetByUsernameAsync(string username, CancellationToken cancellationToken = default) =>
+        _dbContext.UserAccounts.FirstOrDefaultAsync(item => item.Username == username, cancellationToken);
+
+    public Task AddAsync(UserAccount userAccount, CancellationToken cancellationToken = default) =>
+        _dbContext.UserAccounts.AddAsync(userAccount, cancellationToken).AsTask();
+}
+
+public sealed class UserSessionRepository : IUserSessionRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public UserSessionRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public Task<UserSession?> GetByTokenAsync(string token, CancellationToken cancellationToken = default) =>
+        _dbContext.UserSessions.FirstOrDefaultAsync(item => item.Token == token, cancellationToken);
+
+    public Task AddAsync(UserSession session, CancellationToken cancellationToken = default) =>
+        _dbContext.UserSessions.AddAsync(session, cancellationToken).AsTask();
+
+    public void Update(UserSession session) => _dbContext.UserSessions.Update(session);
+}

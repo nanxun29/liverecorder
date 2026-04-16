@@ -1,0 +1,121 @@
+using LiveRecorder.Domain.Entities;
+using LiveRecorder.Domain.Enums;
+
+namespace LiveRecorder.Application.Abstractions.Persistence;
+
+public interface IAppSettingRepository
+{
+    Task<AppSetting?> GetByKeyAsync(string key, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AppSetting>> ListAsync(CancellationToken cancellationToken = default);
+
+    Task AddAsync(AppSetting setting, CancellationToken cancellationToken = default);
+
+    void Update(AppSetting setting);
+}
+
+public interface ILiveRoomRepository
+{
+    Task<LiveRoom?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task<LiveRoom?> GetByPlatformRoomIdAsync(
+        LivePlatformType platformType,
+        string roomId,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<LiveRoom>> ListAsync(CancellationToken cancellationToken = default);
+
+    Task AddAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default);
+
+    void Remove(LiveRoom liveRoom);
+}
+
+public interface IRecordTaskRepository
+{
+    Task<RecordTask?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordTask>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordTask>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordTask>> ListBySessionIdAsync(Guid recordSessionId, CancellationToken cancellationToken = default);
+
+    Task<RecordTask?> GetRunningByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default);
+
+    Task AddAsync(RecordTask recordTask, CancellationToken cancellationToken = default);
+
+    void Remove(RecordTask recordTask);
+
+    void RemoveRange(IEnumerable<RecordTask> recordTasks);
+}
+
+public interface IRecordSessionRepository
+{
+    Task<RecordSession?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordSession>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default);
+
+    Task<RecordSession?> GetActiveByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default);
+
+    Task AddAsync(RecordSession recordSession, CancellationToken cancellationToken = default);
+
+    void Remove(RecordSession recordSession);
+}
+
+public interface IRecordResultRepository
+{
+    Task<RecordResult?> GetByTaskIdAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
+
+    Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default);
+
+    void Update(RecordResult recordResult);
+
+    void Remove(RecordResult recordResult);
+
+    void RemoveRange(IEnumerable<RecordResult> recordResults);
+}
+
+public interface ISystemLogRepository
+{
+    Task AddAsync(SystemLogEntry entry, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SystemLogEntry>> ListByRecordTaskIdsAsync(
+        IReadOnlyCollection<Guid> recordTaskIds,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SystemLogEntry>> ListByRecordSessionIdsAsync(
+        IReadOnlyCollection<Guid> recordSessionIds,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SystemLogEntry>> ListAsync(
+        Guid? liveRoomId = null,
+        Guid? recordSessionId = null,
+        Guid? recordTaskId = null,
+        int take = 200,
+        CancellationToken cancellationToken = default);
+
+    void RemoveRange(IEnumerable<SystemLogEntry> entries);
+}
+
+public interface IUserAccountRepository
+{
+    Task<UserAccount?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task<UserAccount?> GetByUsernameAsync(string username, CancellationToken cancellationToken = default);
+
+    Task AddAsync(UserAccount userAccount, CancellationToken cancellationToken = default);
+}
+
+public interface IUserSessionRepository
+{
+    Task<UserSession?> GetByTokenAsync(string token, CancellationToken cancellationToken = default);
+
+    Task AddAsync(UserSession session, CancellationToken cancellationToken = default);
+
+    void Update(UserSession session);
+}
+
+public interface IUnitOfWork
+{
+    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}

@@ -1,0 +1,145 @@
+using LiveRecorder.Application.Abstractions.Persistence;
+using LiveRecorder.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace LiveRecorder.Infrastructure.Persistence;
+
+public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
+{
+    public LiveRecorderDbContext(DbContextOptions<LiveRecorderDbContext> options)
+        : base(options)
+    {
+    }
+
+    public DbSet<LiveRoom> LiveRooms => Set<LiveRoom>();
+
+    public DbSet<RecordSession> RecordSessions => Set<RecordSession>();
+
+    public DbSet<RecordTask> RecordTasks => Set<RecordTask>();
+
+    public DbSet<RecordResult> RecordResults => Set<RecordResult>();
+
+    public DbSet<SystemLogEntry> SystemLogEntries => Set<SystemLogEntry>();
+
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+
+    public DbSet<UserAccount> UserAccounts => Set<UserAccount>();
+
+    public DbSet<UserSession> UserSessions => Set<UserSession>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<LiveRoom>(builder =>
+        {
+            builder.ToTable("LiveRooms");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Platform).HasConversion<int>();
+            builder.Property(static x => x.AvailabilityStatus).HasConversion<int>();
+            builder.HasIndex(static x => new { x.Platform, x.RoomId }).IsUnique();
+            builder.Property(static x => x.SourceUrl).HasMaxLength(512);
+            builder.Property(static x => x.NormalizedUrl).HasMaxLength(512);
+            builder.Property(static x => x.RoomId).HasMaxLength(128);
+            builder.Property(static x => x.Title).HasMaxLength(256);
+            builder.Property(static x => x.AnchorName).HasMaxLength(128);
+            builder.Property(static x => x.CoverUrl).HasMaxLength(512);
+            builder.Property(static x => x.IsEnabled).HasDefaultValue(true);
+            builder.Property(static x => x.HasSentLiveNotificationForCurrentSession).HasDefaultValue(false);
+        });
+
+        modelBuilder.Entity<RecordTask>(builder =>
+        {
+            builder.ToTable("RecordTasks");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Status).HasConversion<int>();
+            builder.Property(static x => x.OutputFormat).HasConversion<int>();
+            builder.Property(static x => x.PreferredQuality).HasMaxLength(64);
+            builder.Property(static x => x.StreamUrl).HasMaxLength(2048);
+            builder.Property(static x => x.OutputFilePath).HasMaxLength(2048);
+            builder.Property(static x => x.ErrorMessage).HasMaxLength(2048);
+            builder.HasOne(static x => x.LiveRoom)
+                .WithMany(static x => x.RecordTasks)
+                .HasForeignKey(static x => x.LiveRoomId)
+                .OnDelete(DeleteBehavior.Cascade);
+            builder.HasOne(static x => x.RecordSession)
+                .WithMany(static x => x.RecordTasks)
+                .HasForeignKey(static x => x.RecordSessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+            builder.HasIndex(static x => new { x.RecordSessionId, x.SegmentIndex });
+        });
+
+        modelBuilder.Entity<RecordSession>(builder =>
+        {
+            builder.ToTable("RecordSessions");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Status).HasConversion<int>();
+            builder.Property(static x => x.OutputFormat).HasConversion<int>();
+            builder.Property(static x => x.SaveMode).HasConversion<int>();
+            builder.Property(static x => x.PreferredQuality).HasMaxLength(64);
+            builder.Property(static x => x.StreamUrl).HasMaxLength(2048);
+            builder.Property(static x => x.OutputPathPattern).HasMaxLength(2048);
+            builder.Property(static x => x.ErrorMessage).HasMaxLength(2048);
+            builder.HasOne(static x => x.LiveRoom)
+                .WithMany()
+                .HasForeignKey(static x => x.LiveRoomId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RecordResult>(builder =>
+        {
+            builder.ToTable("RecordResults");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.FinalStatus).HasConversion<int>();
+            builder.Property(static x => x.FilePath).HasMaxLength(2048);
+            builder.Property(static x => x.DanmakuFilePath).HasMaxLength(2048);
+            builder.Property(static x => x.ErrorMessage).HasMaxLength(2048);
+            builder.HasIndex(static x => x.RecordTaskId).IsUnique();
+            builder.HasOne(static x => x.RecordTask)
+                .WithOne(static x => x.Result)
+                .HasForeignKey<RecordResult>(static x => x.RecordTaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SystemLogEntry>(builder =>
+        {
+            builder.ToTable("SystemLogEntries");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Level).HasConversion<int>();
+            builder.Property(static x => x.Category).HasMaxLength(128);
+            builder.Property(static x => x.Message).HasMaxLength(512);
+            builder.Property(static x => x.Detail).HasMaxLength(4000);
+            builder.HasIndex(static x => x.CreatedAt);
+            builder.HasIndex(static x => x.RecordSessionId);
+        });
+
+        modelBuilder.Entity<AppSetting>(builder =>
+        {
+            builder.ToTable("AppSettings");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Key).HasMaxLength(128);
+            builder.Property(static x => x.Value).HasMaxLength(4000);
+            builder.HasIndex(static x => x.Key).IsUnique();
+        });
+
+        modelBuilder.Entity<UserAccount>(builder =>
+        {
+            builder.ToTable("UserAccounts");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Username).HasMaxLength(64);
+            builder.Property(static x => x.DisplayName).HasMaxLength(64);
+            builder.Property(static x => x.PasswordHash).HasMaxLength(512);
+            builder.HasIndex(static x => x.Username).IsUnique();
+        });
+
+        modelBuilder.Entity<UserSession>(builder =>
+        {
+            builder.ToTable("UserSessions");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Token).HasMaxLength(128);
+            builder.HasIndex(static x => x.Token).IsUnique();
+            builder.HasOne(static x => x.UserAccount)
+                .WithMany()
+                .HasForeignKey(static x => x.UserAccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+    }
+}

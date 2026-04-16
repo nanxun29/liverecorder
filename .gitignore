@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/.vs/
+**/*.user
+**/*.suo
+frontend/node_modules/
+frontend/dist/
+build.log
+webapi-build.log
+webapi-build-no-restore.log
+artifacts/

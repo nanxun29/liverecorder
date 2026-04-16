@@ -1,0 +1,670 @@
+using System.Text.RegularExpressions;
+using LiveRecorder.Application.Abstractions.Logging;
+using LiveRecorder.Application.Abstractions.Notifications;
+using LiveRecorder.Application.Abstractions.Persistence;
+using LiveRecorder.Application.Abstractions.Platforms;
+using LiveRecorder.Application.Abstractions.Recording;
+using LiveRecorder.Application.Abstractions.Settings;
+using LiveRecorder.Application.Models.RecordTasks;
+using LiveRecorder.Domain.Entities;
+using LiveRecorder.Domain.Enums;
+
+namespace LiveRecorder.Application.Services;
+
+public sealed class RecordService
+{
+    private readonly ILiveRoomRepository _liveRoomRepository;
+    private readonly IRecordSessionRepository _recordSessionRepository;
+    private readonly IRecordTaskRepository _recordTaskRepository;
+    private readonly IRecordResultRepository _recordResultRepository;
+    private readonly ISystemLogRepository _systemLogRepository;
+    private readonly ILivePlatformAdapterFactory _livePlatformAdapterFactory;
+    private readonly IRecordMediaService _recordMediaService;
+    private readonly IFfmpegService _ffmpegService;
+    private readonly ISystemSettingsService _systemSettingsService;
+    private readonly ISystemLogService _systemLogService;
+    private readonly IEmailNotificationService _emailNotificationService;
+    private readonly LiveRoomStatusService _liveRoomStatusService;
+    private readonly IUnitOfWork _unitOfWork;
+
+    public RecordService(
+        ILiveRoomRepository liveRoomRepository,
+        IRecordSessionRepository recordSessionRepository,
+        IRecordTaskRepository recordTaskRepository,
+        IRecordResultRepository recordResultRepository,
+        ISystemLogRepository systemLogRepository,
+        ILivePlatformAdapterFactory livePlatformAdapterFactory,
+        IRecordMediaService recordMediaService,
+        IFfmpegService ffmpegService,
+        ISystemSettingsService systemSettingsService,
+        ISystemLogService systemLogService,
+        IEmailNotificationService emailNotificationService,
+        LiveRoomStatusService liveRoomStatusService,
+        IUnitOfWork unitOfWork)
+    {
+        _liveRoomRepository = liveRoomRepository;
+        _recordSessionRepository = recordSessionRepository;
+        _recordTaskRepository = recordTaskRepository;
+        _recordResultRepository = recordResultRepository;
+        _systemLogRepository = systemLogRepository;
+        _livePlatformAdapterFactory = livePlatformAdapterFactory;
+        _recordMediaService = recordMediaService;
+        _ffmpegService = ffmpegService;
+        _systemSettingsService = systemSettingsService;
+        _systemLogService = systemLogService;
+        _emailNotificationService = emailNotificationService;
+        _liveRoomStatusService = liveRoomStatusService;
+        _unitOfWork = unitOfWork;
+    }
+
+    public async Task<IReadOnlyList<RecordTaskDto>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
+    {
+        await ReconcileActiveSessionsAsync(liveRoomId, cancellationToken);
+
+        var tasks = await _recordTaskRepository.ListAsync(liveRoomId, cancellationToken);
+        return tasks
+            .OrderByDescending(static item => item.CreatedAt)
+            .Select(RecordModelMapper.MapTask)
+            .ToList();
+    }
+
+    public async Task<RecordTaskDetailDto?> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken);
+        if (recordTask is null)
+        {
+            return null;
+        }
+
+        if (recordTask.RecordSessionId != Guid.Empty)
+        {
+            await _ffmpegService.TryReconcileInactiveSessionAsync(recordTask.RecordSessionId, cancellationToken);
+            recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken);
+            if (recordTask is null)
+            {
+                return null;
+            }
+        }
+
+        var recordResult = await _recordResultRepository.GetByTaskIdAsync(id, cancellationToken);
+        var logs = await _systemLogService.ListAsync(
+            recordSessionId: recordTask.RecordSessionId,
+            recordTaskId: id,
+            take: 300,
+            cancellationToken: cancellationToken);
+
+        return new RecordTaskDetailDto
+        {
+            Task = RecordModelMapper.MapTask(recordTask),
+            Result = recordResult is null ? null : RecordModelMapper.MapResult(recordResult),
+            Logs = logs
+        };
+    }
+
+    public async Task<RecordTaskDto> StartAsync(StartRecordTaskRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var liveRoom = await _liveRoomRepository.GetByIdAsync(request.LiveRoomId, cancellationToken)
+            ?? throw new KeyNotFoundException("Live room was not found.");
+
+        if (!liveRoom.IsEnabled)
+        {
+            throw new InvalidOperationException("The live room is disabled. Enable it before starting a recording.");
+        }
+
+        var activeSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken);
+        if (activeSession is not null)
+        {
+            throw new InvalidOperationException("An active recording session already exists for the live room.");
+        }
+
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var adapter = _livePlatformAdapterFactory.GetByPlatform(liveRoom.Platform);
+        var preferredQuality = string.IsNullOrWhiteSpace(request.PreferredQuality) ? settings.DefaultQuality : request.PreferredQuality.Trim();
+        var outputFormat = request.OutputFormat ?? settings.DefaultOutputFormat;
+        var saveMode = settings.SaveMode;
+        var now = DateTimeOffset.UtcNow;
+
+        var recordSession = new RecordSession(liveRoom.Id, preferredQuality, outputFormat, saveMode, now);
+        await _recordSessionRepository.AddAsync(recordSession, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var initialTask = new RecordTask(liveRoom.Id, recordSession.Id, 1, preferredQuality, outputFormat, now);
+        await _recordTaskRepository.AddAsync(initialTask, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            var liveStatus = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
+            await _liveRoomStatusService.ApplySnapshotAsync(liveRoom, liveStatus, now, cancellationToken);
+
+            if (!liveStatus.IsLive)
+            {
+                initialTask.MarkFailed("The live room is currently offline.", now);
+                recordSession.MarkFailed("The live room is currently offline.", now);
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+                await _systemLogService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "RecordSession",
+                    "Recording start skipped because the live room is offline.",
+                    liveRoomId: liveRoom.Id,
+                    recordSessionId: recordSession.Id,
+                    recordTaskId: initialTask.Id,
+                    cancellationToken: cancellationToken);
+
+                return RecordModelMapper.MapTask(initialTask);
+            }
+
+            var streamResult = await adapter.GetStreamUrlAsync(liveRoom.RoomId, preferredQuality, cancellationToken);
+            var outputPattern = BuildOutputPathPattern(
+                settings.OutputRoot,
+                settings.OutputDirectoryTemplate,
+                settings.OutputFileNameTemplate,
+                liveRoom.Platform,
+                liveRoom.RoomId,
+                liveRoom.AnchorName,
+                liveRoom.Title,
+                outputFormat,
+                saveMode,
+                now);
+            var initialOutputPath = ResolveSegmentOutputPath(outputPattern, outputFormat, saveMode, 1);
+
+            recordSession.MarkStarting(streamResult.SelectedUrl, outputPattern, now);
+            recordSession.ActivateSegment(1, now);
+            initialTask.MarkStarting(streamResult.SelectedUrl, initialOutputPath, now);
+
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await _ffmpegService.StartAsync(recordSession, initialTask, streamResult, cancellationToken);
+
+            recordSession.MarkRunning(DateTimeOffset.UtcNow);
+            initialTask.MarkRunning(DateTimeOffset.UtcNow);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Info,
+                "RecordSession",
+                $"Recording session started with quality={streamResult.SelectedQuality}, protocol={streamResult.SelectedProtocol}.",
+                detail: outputPattern,
+                liveRoomId: liveRoom.Id,
+                recordSessionId: recordSession.Id,
+                recordTaskId: initialTask.Id,
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            initialTask.MarkFailed(ex.Message, DateTimeOffset.UtcNow);
+            recordSession.MarkFailed(ex.Message, DateTimeOffset.UtcNow);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Error,
+                "RecordSession",
+                "Recording session startup failed.",
+                ex.ToString(),
+                liveRoom.Id,
+                recordSession.Id,
+                initialTask.Id,
+                cancellationToken);
+
+            await _emailNotificationService.SendExceptionAsync(
+                "RecordSession",
+                "Recording session startup failed.",
+                ex.ToString(),
+                liveRoom,
+                initialTask,
+                cancellationToken);
+        }
+
+        return RecordModelMapper.MapTask(initialTask);
+    }
+
+    public Task<DeleteCompletedRecordTasksResultDto> DeleteCompletedAsync(
+        DeleteCompletedRecordTasksRequest request,
+        CancellationToken cancellationToken = default) =>
+        DeleteTasksAsync(request, cancellationToken);
+
+    public async Task<DeleteCompletedRecordTasksResultDto> DeleteTasksAsync(
+        DeleteCompletedRecordTasksRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var taskIds = request.TaskIds
+            .Where(static item => item != Guid.Empty)
+            .Distinct()
+            .ToArray();
+
+        if (taskIds.Length == 0)
+        {
+            return CreateEmptyDeleteResult();
+        }
+
+        var recordTasks = await _recordTaskRepository.GetByIdsAsync(taskIds, cancellationToken);
+        var tasksById = recordTasks.ToDictionary(static item => item.Id);
+        var warnings = new List<string>();
+        var deletedTaskIds = new List<Guid>();
+        var deletedFilePaths = new List<string>();
+        var deletedDanmakuPaths = new List<string>();
+        var affectedSessionIds = new HashSet<Guid>();
+
+        foreach (var taskId in taskIds)
+        {
+            if (!tasksById.TryGetValue(taskId, out var recordTask))
+            {
+                warnings.Add($"Task {taskId} was not found.");
+                continue;
+            }
+
+            if (IsActiveTaskStatus(recordTask.Status))
+            {
+                warnings.Add($"Task {recordTask.Id} is active and cannot be deleted.");
+                continue;
+            }
+
+            if (request.DeleteFiles)
+            {
+                TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths);
+            }
+
+            if (recordTask.Result is not null)
+            {
+                _recordResultRepository.Remove(recordTask.Result);
+            }
+
+            var relatedLogs = await _systemLogRepository.ListByRecordTaskIdsAsync([recordTask.Id], cancellationToken);
+            if (relatedLogs.Count > 0)
+            {
+                _systemLogRepository.RemoveRange(relatedLogs);
+            }
+
+            _recordTaskRepository.Remove(recordTask);
+            deletedTaskIds.Add(recordTask.Id);
+            affectedSessionIds.Add(recordTask.RecordSessionId);
+        }
+
+        var deletedSessionIds = new List<Guid>();
+        if (deletedTaskIds.Count > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        if (affectedSessionIds.Count > 0)
+        {
+            var sessions = await _recordSessionRepository.ListAsync(cancellationToken: cancellationToken);
+            foreach (var session in sessions.Where(item => affectedSessionIds.Contains(item.Id)))
+            {
+                var remainingTasks = await _recordTaskRepository.ListBySessionIdAsync(session.Id, cancellationToken);
+                if (remainingTasks.Count != 0 || IsActiveSessionStatus(session.Status))
+                {
+                    continue;
+                }
+
+                var sessionLogs = await _systemLogRepository.ListByRecordSessionIdsAsync([session.Id], cancellationToken);
+                if (sessionLogs.Count > 0)
+                {
+                    _systemLogRepository.RemoveRange(sessionLogs);
+                }
+
+                _recordSessionRepository.Remove(session);
+                deletedSessionIds.Add(session.Id);
+            }
+        }
+
+        if (deletedSessionIds.Count > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        if (deletedTaskIds.Count > 0 || deletedSessionIds.Count > 0)
+        {
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Warning,
+                "RecordTask",
+                $"Deleted {deletedTaskIds.Count} recording task(s).",
+                detail: request.DeleteFiles
+                    ? $"video-files={deletedFilePaths.Count}; danmaku-files={deletedDanmakuPaths.Count}; sessions={deletedSessionIds.Count}"
+                    : $"video-files=0; danmaku-files=0; sessions={deletedSessionIds.Count}",
+                cancellationToken: cancellationToken);
+        }
+
+        return new DeleteCompletedRecordTasksResultDto
+        {
+            DeletedTaskIds = deletedTaskIds,
+            DeletedFilePaths = deletedFilePaths,
+            DeletedDanmakuPaths = deletedDanmakuPaths,
+            DeletedSessionIds = deletedSessionIds,
+            Warnings = warnings
+        };
+    }
+
+    public async Task<RecordPreviewTicketDto> CreatePreviewTicketAsync(Guid id, string mediaBaseUrl, CancellationToken cancellationToken = default)
+    {
+        var previewTicket = await _recordMediaService.CreatePreviewTicketAsync(id, cancellationToken);
+
+        return new RecordPreviewTicketDto
+        {
+            Url = $"{mediaBaseUrl.TrimEnd('/')}/{previewTicket.Ticket}",
+            ExpiresAt = previewTicket.ExpiresAt
+        };
+    }
+
+    public async Task<RecordTaskDto> StopAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken)
+            ?? throw new KeyNotFoundException("Recording task was not found.");
+
+        if (!IsActiveTaskStatus(recordTask.Status))
+        {
+            throw new InvalidOperationException("The recording task is not running.");
+        }
+
+        var session = await _recordSessionRepository.GetByIdAsync(recordTask.RecordSessionId, cancellationToken)
+            ?? throw new KeyNotFoundException("Recording session was not found.");
+
+        recordTask.MarkStopping(DateTimeOffset.UtcNow);
+        session.MarkStopping(DateTimeOffset.UtcNow);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        await _ffmpegService.StopAsync(session.Id, cancellationToken);
+        await _systemLogService.WriteAsync(
+            SystemLogLevel.Info,
+            "RecordSession",
+            "Stop signal sent to the active recording session.",
+            liveRoomId: recordTask.LiveRoomId,
+            recordSessionId: session.Id,
+            recordTaskId: recordTask.Id,
+            cancellationToken: cancellationToken);
+
+        return RecordModelMapper.MapTask(recordTask);
+    }
+
+    private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)
+    {
+        var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
+        var activeSessionIds = sessions
+            .Where(item => IsActiveSessionStatus(item.Status))
+            .Select(item => item.Id)
+            .Distinct()
+            .ToArray();
+
+        foreach (var activeSessionId in activeSessionIds)
+        {
+            await _ffmpegService.TryReconcileInactiveSessionAsync(activeSessionId, cancellationToken);
+        }
+    }
+
+    internal static DeleteCompletedRecordTasksResultDto CreateEmptyDeleteResult() => new()
+    {
+        DeletedTaskIds = [],
+        DeletedFilePaths = [],
+        DeletedDanmakuPaths = [],
+        DeletedSessionIds = [],
+        Warnings = []
+    };
+
+    private static bool IsActiveTaskStatus(RecordTaskStatus status) =>
+        status is RecordTaskStatus.Starting or RecordTaskStatus.Running or RecordTaskStatus.Stopping;
+
+    private static bool IsActiveSessionStatus(RecordSessionStatus status) =>
+        status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+
+    private static string BuildOutputPathPattern(
+        string outputRoot,
+        string outputDirectoryTemplate,
+        string outputFileNameTemplate,
+        LivePlatformType platform,
+        string roomId,
+        string? anchorName,
+        string? title,
+        RecordOutputFormat outputFormat,
+        RecordSaveMode saveMode,
+        DateTimeOffset now)
+    {
+        var safeRoomId = SanitizeFileName(roomId, "room");
+        var effectiveFileNameTemplate = EnsureSegmentSuffixTemplate(outputFileNameTemplate, saveMode);
+        var baseFileStem = BuildFileNameStem(
+            effectiveFileNameTemplate,
+            platform,
+            safeRoomId,
+            anchorName,
+            title,
+            now,
+            segmentSuffix: string.Empty);
+        var directoryPath = BuildDirectoryPath(
+            outputDirectoryTemplate,
+            platform,
+            safeRoomId,
+            anchorName,
+            title,
+            now,
+            baseFileStem);
+        var fileNameStem = BuildFileNameStem(
+            effectiveFileNameTemplate,
+            platform,
+            safeRoomId,
+            anchorName,
+            title,
+            now,
+            saveMode == RecordSaveMode.Segmented ? "_%05d" : string.Empty);
+        var folder = Path.Combine(outputRoot, directoryPath);
+        var extension = outputFormat == RecordOutputFormat.Ts ? "ts" : "mp4";
+        return Path.Combine(folder, $"{fileNameStem}.{extension}");
+    }
+
+    internal static string ResolveSegmentOutputPath(
+        string outputPathPattern,
+        RecordOutputFormat outputFormat,
+        RecordSaveMode saveMode,
+        int segmentIndex)
+    {
+        if (saveMode != RecordSaveMode.Segmented)
+        {
+            return outputPathPattern;
+        }
+
+        return outputPathPattern.Replace("%05d", $"{Math.Max(1, segmentIndex):D5}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string BuildDirectoryPath(
+        string template,
+        LivePlatformType platform,
+        string roomId,
+        string? anchorName,
+        string? title,
+        DateTimeOffset now,
+        string fileStem)
+    {
+        var raw = ApplyOutputTemplate(
+            template,
+            platform,
+            roomId,
+            anchorName,
+            title,
+            now,
+            forPathSegment: true,
+            fileStem,
+            segmentSuffix: string.Empty);
+        var parts = raw
+            .Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(static part => SanitizeFileName(part, "untitled"))
+            .Where(static part => !string.IsNullOrWhiteSpace(part))
+            .ToArray();
+
+        return parts.Length == 0 ? now.ToString("yyyy/MM/dd") : Path.Combine(parts);
+    }
+
+    private static string BuildFileNameStem(
+        string template,
+        LivePlatformType platform,
+        string roomId,
+        string? anchorName,
+        string? title,
+        DateTimeOffset now,
+        string segmentSuffix)
+    {
+        var raw = ApplyOutputTemplate(
+            template,
+            platform,
+            roomId,
+            anchorName,
+            title,
+            now,
+            forPathSegment: false,
+            fileStem: string.Empty,
+            segmentSuffix);
+        return SanitizeFileName(raw, $"{now:yyyyMMdd_HHmmss}_{roomId}");
+    }
+
+    private static string EnsureSegmentSuffixTemplate(string template, RecordSaveMode saveMode)
+    {
+        var effectiveTemplate = string.IsNullOrWhiteSpace(template)
+            ? "{HHmmss}_{anchor}_{title}_{roomId}{segmentSuffix}"
+            : template.Trim();
+
+        if (saveMode != RecordSaveMode.Segmented)
+        {
+            return effectiveTemplate;
+        }
+
+        if (effectiveTemplate.Contains("{segmentSuffix}", StringComparison.OrdinalIgnoreCase) ||
+            effectiveTemplate.Contains("%05d", StringComparison.OrdinalIgnoreCase))
+        {
+            return effectiveTemplate;
+        }
+
+        return $"{effectiveTemplate}{{segmentSuffix}}";
+    }
+
+    private static string ApplyOutputTemplate(
+        string template,
+        LivePlatformType platform,
+        string roomId,
+        string? anchorName,
+        string? title,
+        DateTimeOffset now,
+        bool forPathSegment,
+        string fileStem,
+        string segmentSuffix)
+    {
+        var effectiveTemplate = string.IsNullOrWhiteSpace(template)
+            ? (forPathSegment ? "{platform}/{yyyy}/{MM}/{dd}/{anchor}" : "{HHmmss}_{anchor}_{title}_{roomId}{segmentSuffix}")
+            : template;
+
+        var tokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["platform"] = platform.ToString(),
+            ["roomId"] = roomId,
+            ["anchor"] = NormalizeTokenValue(anchorName, "unknown-anchor"),
+            ["title"] = NormalizeTokenValue(title, "untitled"),
+            ["fileStem"] = fileStem,
+            ["segmentSuffix"] = segmentSuffix,
+            ["yyyy"] = now.ToString("yyyy"),
+            ["MM"] = now.ToString("MM"),
+            ["dd"] = now.ToString("dd"),
+            ["HH"] = now.ToString("HH"),
+            ["mm"] = now.ToString("mm"),
+            ["ss"] = now.ToString("ss"),
+            ["yyyyMMdd"] = now.ToString("yyyyMMdd"),
+            ["HHmmss"] = now.ToString("HHmmss"),
+            ["date"] = now.ToString("yyyyMMdd"),
+            ["time"] = now.ToString("HHmmss")
+        };
+
+        return Regex.Replace(
+            effectiveTemplate,
+            "{(?<name>[a-zA-Z0-9]+)}",
+            match =>
+            {
+                var name = match.Groups["name"].Value;
+                return tokens.TryGetValue(name, out var value) ? value : string.Empty;
+            });
+    }
+
+    private static string NormalizeTokenValue(string? value, string fallback) =>
+        string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+
+    private static string SanitizeFileName(string? value, string fallback)
+    {
+        var candidate = string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+        var invalidChars = Path.GetInvalidFileNameChars();
+        var sanitized = new string(candidate.Select(ch => invalidChars.Contains(ch) ? '_' : ch).ToArray());
+        sanitized = Regex.Replace(sanitized, @"\s+", " ").Trim();
+        sanitized = sanitized.Trim('.', ' ');
+
+        if (string.IsNullOrWhiteSpace(sanitized))
+        {
+            sanitized = fallback;
+        }
+
+        return sanitized.Length <= 96 ? sanitized : sanitized[..96].Trim();
+    }
+
+    internal static void TryDeleteRecordOutput(
+        RecordTask recordTask,
+        List<string> warnings,
+        List<string> deletedFilePaths,
+        List<string> deletedDanmakuPaths)
+    {
+        var outputPath = recordTask.Result?.FilePath ?? recordTask.OutputFilePath;
+        if (!string.IsNullOrWhiteSpace(outputPath))
+        {
+            TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}");
+        }
+
+        var danmakuPath = recordTask.Result?.DanmakuFilePath;
+        if (!string.IsNullOrWhiteSpace(danmakuPath))
+        {
+            TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}");
+        }
+    }
+
+    private static void TryDeletePath(
+        string path,
+        List<string> warnings,
+        List<string> deletedPaths,
+        string label)
+    {
+        var absolutePath = Path.IsPathRooted(path)
+            ? path
+            : Path.GetFullPath(path, AppContext.BaseDirectory);
+
+        try
+        {
+            if (IsUnsafeDeletionTarget(absolutePath))
+            {
+                warnings.Add($"Skipped deleting suspicious path: {absolutePath}");
+                return;
+            }
+
+            if (File.Exists(absolutePath))
+            {
+                File.Delete(absolutePath);
+                deletedPaths.Add(absolutePath);
+                return;
+            }
+
+            if (Directory.Exists(absolutePath))
+            {
+                Directory.Delete(absolutePath, true);
+                deletedPaths.Add(absolutePath);
+                return;
+            }
+
+            warnings.Add($"Path not found for {label}: {absolutePath}");
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"Failed to delete {label}: {ex.Message}");
+        }
+    }
+
+    private static bool IsUnsafeDeletionTarget(string absolutePath)
+    {
+        var normalized = absolutePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.GetPathRoot(normalized)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.IsNullOrWhiteSpace(normalized) ||
+               normalized.Length < 4 ||
+               string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase);
+    }
+}
