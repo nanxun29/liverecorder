@@ -21,12 +21,79 @@ export interface LiveRoom {
   normalizedUrl: string;
   title?: string;
   anchorName?: string;
+  anchorId?: string;
+  avatarUrl?: string;
   coverUrl?: string;
+  overrides: LiveRoomSettingsOverrides;
+  effectiveSettings: LiveRoomEffectiveSettings;
   isEnabled: boolean;
   availabilityStatus: number;
   lastCheckedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ImportLiveRoomsResult {
+  totalCount: number;
+  successCount: number;
+  failedCount: number;
+  createdCount: number;
+  updatedCount: number;
+  items: ImportLiveRoomItemResult[];
+}
+
+export interface ImportLiveRoomItemResult {
+  lineNumber: number;
+  rawLine: string;
+  url?: string;
+  anchorName?: string;
+  success: boolean;
+  created: boolean;
+  errorMessage?: string;
+  liveRoom?: LiveRoom;
+}
+
+export interface BatchLiveRoomsResult {
+  requestedCount: number;
+  successCount: number;
+  failedCount: number;
+  items: BatchLiveRoomItemResult[];
+}
+
+export interface BatchLiveRoomItemResult {
+  liveRoomId: string;
+  success: boolean;
+  errorMessage?: string;
+}
+
+export interface LiveRoomSettingsOverrides {
+  preferredQuality?: string | null;
+  outputFormat?: number | null;
+  saveMode?: number | null;
+  recordingTemplate?: number | null;
+  segmentDurationMinutes?: number | null;
+  enableAutoReconnect?: boolean | null;
+  reconnectDelayMaxSeconds?: number | null;
+  readWriteTimeoutMilliseconds?: number | null;
+  enableDanmakuRecording?: boolean | null;
+  danmakuIncludeNonChatEvents?: boolean | null;
+  danmakuMinPollIntervalMilliseconds?: number | null;
+  danmakuRetryDelayMaxSeconds?: number | null;
+}
+
+export interface LiveRoomEffectiveSettings {
+  preferredQuality: string;
+  outputFormat: number;
+  saveMode: number;
+  recordingTemplate: number;
+  segmentDurationMinutes: number;
+  enableAutoReconnect: boolean;
+  reconnectDelayMaxSeconds: number;
+  readWriteTimeoutMilliseconds: number;
+  enableDanmakuRecording: boolean;
+  danmakuIncludeNonChatEvents: boolean;
+  danmakuMinPollIntervalMilliseconds: number;
+  danmakuRetryDelayMaxSeconds: number;
 }
 
 export interface RecordTask {
@@ -48,6 +115,9 @@ export interface RecordTask {
   startedAt?: string;
   endedAt?: string;
   durationSeconds?: number;
+  postProcessStage?: string;
+  postProcessProgressPercent?: number;
+  postProcessDetail?: string;
 }
 
 export interface RecordResult {
@@ -130,6 +200,11 @@ export interface SystemSettings {
   saveMode: number;
   recordingTemplate: number;
   segmentDurationMinutes: number;
+  maxConcurrentFfmpegTranscodeTasks: number;
+  mp4FinalizeTimeoutMinutes: number;
+  enableStorageGuard: boolean;
+  pauseRecordingWhenFreeSpaceBelowMegabytes: number;
+  resumeRecordingWhenFreeSpaceAboveMegabytes: number;
   enableAutoReconnect: boolean;
   reconnectDelayMaxSeconds: number;
   readWriteTimeoutMilliseconds: number;
@@ -140,6 +215,11 @@ export interface SystemSettings {
   enableBackgroundPolling: boolean;
   autoStartRecordingOnLive: boolean;
   pollingIntervalSeconds: number;
+  enableEventScripts: boolean;
+  liveStartedScriptPath: string;
+  liveEndedScriptPath: string;
+  segmentCompletedScriptPath: string;
+  eventScriptTimeoutSeconds: number;
   enableEmailNotification: boolean;
   emailSmtpHost: string;
   emailSmtpPort: number;
@@ -173,7 +253,8 @@ export const taskStatusLabelMap: Record<number, string> = {
   3: "Stopping",
   4: "Completed",
   5: "Failed",
-  6: "Stopped"
+  6: "Stopped",
+  7: "Processing"
 };
 
 export const sessionStatusLabelMap = taskStatusLabelMap;

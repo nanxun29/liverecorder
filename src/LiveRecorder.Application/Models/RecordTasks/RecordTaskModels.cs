@@ -70,6 +70,12 @@ public sealed class RecordTaskDto
     public DateTimeOffset? EndedAt { get; init; }
 
     public double? DurationSeconds { get; init; }
+
+    public string? PostProcessStage { get; init; }
+
+    public double? PostProcessProgressPercent { get; init; }
+
+    public string? PostProcessDetail { get; init; }
 }
 
 public sealed class RecordTaskDetailDto

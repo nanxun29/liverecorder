@@ -1,6 +1,7 @@
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
 using Microsoft.AspNetCore.Mvc;
+using System.Text.Json;
 
 namespace LiveRecorder.WebApi.Controllers;
 
@@ -8,6 +9,8 @@ namespace LiveRecorder.WebApi.Controllers;
 [Route("api/record-sessions")]
 public sealed class RecordSessionsController : ControllerBase
 {
+    private static readonly TimeSpan StreamInterval = TimeSpan.FromSeconds(2);
+    private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly RecordSessionService _recordSessionService;
 
     public RecordSessionsController(RecordSessionService recordSessionService)
@@ -18,6 +21,43 @@ public sealed class RecordSessionsController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<RecordSessionDto>>> List([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken) =>
         Ok(await _recordSessionService.ListAsync(liveRoomId, cancellationToken));
+
+    [HttpGet("stream")]
+    public async Task Stream([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers.Connection = "keep-alive";
+        Response.Headers.Append("X-Accel-Buffering", "no");
+        Response.ContentType = "text/event-stream";
+
+        string? lastPayload = null;
+
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var sessions = await _recordSessionService.ListAsync(liveRoomId, cancellationToken);
+                var payload = JsonSerializer.Serialize(sessions, StreamJsonOptions);
+
+                if (!string.Equals(payload, lastPayload, StringComparison.Ordinal))
+                {
+                    await Response.WriteAsync($"event: sessions{Environment.NewLine}", cancellationToken);
+                    await Response.WriteAsync($"data: {payload}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
+                    lastPayload = payload;
+                }
+                else
+                {
+                    await Response.WriteAsync($": keepalive {DateTimeOffset.UtcNow:O}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
+                }
+
+                await Response.Body.FlushAsync(cancellationToken);
+                await Task.Delay(StreamInterval, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
 
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<RecordSessionDetailDto>> Get(Guid id, CancellationToken cancellationToken)

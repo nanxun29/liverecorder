@@ -61,4 +61,8 @@ public sealed class RecordTasksController : ControllerBase
         var mediaBaseUrl = baseUrl[..baseUrl.LastIndexOf('/')];
         return Ok(await _recordService.CreatePreviewTicketAsync(id, mediaBaseUrl, cancellationToken));
     }
+
+    [HttpPost("{id:guid}/transcode")]
+    public async Task<ActionResult<RecordTaskDetailDto>> StartManualTranscode(Guid id, CancellationToken cancellationToken) =>
+        Ok(await _recordService.StartManualTranscodeAsync(id, cancellationToken));
 }

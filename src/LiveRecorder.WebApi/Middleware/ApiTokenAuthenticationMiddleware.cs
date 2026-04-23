@@ -32,6 +32,11 @@ public sealed class ApiTokenAuthenticationMiddleware
             ? authorization["Bearer ".Length..].Trim()
             : string.Empty;
 
+        if (string.IsNullOrWhiteSpace(token) && IsServerSentEventsRequest(context))
+        {
+            token = context.Request.Query["access_token"].ToString().Trim();
+        }
+
         var user = await authService.ValidateTokenAsync(token, context.RequestAborted);
         if (user is null)
         {
@@ -45,5 +50,17 @@ public sealed class ApiTokenAuthenticationMiddleware
 
         context.Items["CurrentUser"] = user;
         await _next(context);
+    }
+
+    private static bool IsServerSentEventsRequest(HttpContext context)
+    {
+        if (!HttpMethods.IsGet(context.Request.Method) ||
+            !context.Request.Path.Equals("/api/record-sessions/stream", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return context.Request.Headers.Accept.ToString()
+            .Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import apiClient from "@/api/client";
+import { ElMessage } from "element-plus";
+import apiClient, { getApiErrorMessage } from "@/api/client";
+import { useViewport } from "@/composables/useViewport";
 import type { RecordPreviewTicket, RecordTaskDetail } from "@/types";
 import {
   logLevelLabelMap,
@@ -17,18 +19,38 @@ const props = defineProps<{
 const router = useRouter();
 const loading = ref(false);
 const previewLoading = ref(false);
+const manualTranscodeLoading = ref(false);
 const detail = ref<RecordTaskDetail | null>(null);
+const loadError = ref("");
 const previewUrl = ref("");
 const previewExpiresAt = ref("");
 const previewMessage = ref("");
+const { isMobile } = useViewport();
+const rowGutter = computed(() => (isMobile.value ? 14 : 18));
+const logTableHeight = computed(() => (isMobile.value ? undefined : 420));
+const activeTaskStatuses = new Set([1, 2, 3, 7]);
+const canManualTranscode = computed(() => {
+  const task = detail.value?.task;
+  const result = detail.value?.result;
+  if (!task || task.outputFormat !== 0 || task.postProcessStage || activeTaskStatuses.has(task.status)) {
+    return false;
+  }
+
+  const resultPath = result?.filePath?.toLowerCase() ?? "";
+  const errorText = `${task.errorMessage ?? ""} ${result?.errorMessage ?? ""}`.toLowerCase();
+  return resultPath.endsWith(".ts") || errorText.includes("finaliz") || errorText.includes("intermediate ts");
+});
 
 async function loadDetailAndPreview() {
   loading.value = true;
+  loadError.value = "";
 
   try {
     const { data } = await apiClient.get<RecordTaskDetail>(`/record-tasks/${props.id}`);
     detail.value = data;
     await loadPreview();
+  } catch (error) {
+    loadError.value = getApiErrorMessage(error, "任务详情加载失败，请稍后重试。");
   } finally {
     loading.value = false;
   }
@@ -43,8 +65,10 @@ async function loadPreview() {
     return;
   }
 
-  if (detail.value.task.status !== 4) {
-    previewMessage.value = "录制未完成时不提供视频预览。";
+  if (detail.value.task.postProcessStage) {
+    previewMessage.value = detail.value.task.postProcessDetail
+      ? `${detail.value.task.postProcessStage}：${detail.value.task.postProcessDetail}`
+      : `${detail.value.task.postProcessStage}，完成后即可预览并拖动进度条。`;
     return;
   }
 
@@ -55,6 +79,23 @@ async function loadPreview() {
 
   if (!detail.value.result?.filePath) {
     previewMessage.value = "当前任务缺少可预览的视频文件。";
+    return;
+  }
+
+  if (detail.value.result.filePath.toLowerCase().endsWith(".ts")) {
+    previewMessage.value = canManualTranscode.value
+      ? "当前分片仍保留中间 TS 文件，可手动触发转码后再预览。"
+      : "当前分片仍保留中间 TS 文件，暂时无法直接预览。";
+    return;
+  }
+
+  if (detail.value.task.status !== 4 && detail.value.task.status !== 6) {
+    previewMessage.value = "当前仅支持已完成收尾的 MP4 分片预览。";
+    return;
+  }
+
+  if (!detail.value.result.filePath.toLowerCase().endsWith(".mp4")) {
+    previewMessage.value = "当前仅支持 MP4 分片预览。";
     return;
   }
 
@@ -71,9 +112,28 @@ async function loadPreview() {
   }
 }
 
+async function startManualTranscode() {
+  manualTranscodeLoading.value = true;
+
+  try {
+    const { data } = await apiClient.post<RecordTaskDetail>(`/record-tasks/${props.id}/transcode`);
+    detail.value = data;
+    await loadPreview();
+    ElMessage.success("已开始手动转码，请稍后刷新查看进度。");
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "手动转码启动失败，请稍后重试。"));
+  } finally {
+    manualTranscodeLoading.value = false;
+  }
+}
+
 function statusTagType(status: number) {
   if (status === 2) {
     return "success";
+  }
+
+  if (status === 7) {
+    return "warning";
   }
 
   if (status === 5) {
@@ -123,6 +183,10 @@ function formatFileSize(bytes?: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
+function formatProgress(value?: number) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(0)}%` : "-";
+}
+
 watch(() => props.id, loadDetailAndPreview);
 onMounted(loadDetailAndPreview);
 </script>
@@ -143,10 +207,12 @@ onMounted(loadDetailAndPreview);
       </el-space>
     </div>
 
+    <el-alert v-if="loadError" class="page-error-alert" type="error" :closable="false" show-icon :title="loadError" />
+
     <el-skeleton v-if="loading && !detail" animated :rows="8" />
 
     <template v-else-if="detail">
-      <el-row :gutter="18">
+      <el-row :gutter="rowGutter">
         <el-col :lg="12" :sm="24">
           <el-card class="surface-card detail-card" shadow="never">
             <h3 class="section-title">任务信息</h3>
@@ -172,6 +238,22 @@ onMounted(loadDetailAndPreview);
               </el-descriptions-item>
               <el-descriptions-item label="输出文件">
                 <span class="monospace">{{ detail.task.outputFilePath || "-" }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="后处理状态">
+                <template v-if="detail.task.postProcessStage">
+                  <div class="detail-postprocess">
+                    <div class="detail-postprocess__stage">{{ detail.task.postProcessStage }}</div>
+                    <el-progress
+                      :percentage="Math.max(0, Math.min(100, detail.task.postProcessProgressPercent ?? 0))"
+                      :stroke-width="6"
+                      :show-text="false"
+                    />
+                    <div class="detail-postprocess__detail">
+                      {{ detail.task.postProcessDetail || formatProgress(detail.task.postProcessProgressPercent) }}
+                    </div>
+                  </div>
+                </template>
+                <span v-else>-</span>
               </el-descriptions-item>
               <el-descriptions-item label="错误信息">
                 {{ detail.task.errorMessage || "-" }}
@@ -223,11 +305,22 @@ onMounted(loadDetailAndPreview);
           <div>
             <h3 class="section-title">视频预览</h3>
             <p class="section-subtitle">
-              仅支持已完成的 MP4 分片。预览票据会短期失效，过期后刷新即可重新获取。
+              仅支持已完成收尾的 MP4 分片。预览票据会短期失效，过期后刷新即可重新获取。
             </p>
           </div>
-          <div class="preview-meta" v-if="previewExpiresAt">
-            票据有效至 {{ formatDate(previewExpiresAt) }}
+          <div class="preview-actions">
+            <div class="preview-meta" v-if="previewExpiresAt">
+              票据有效至 {{ formatDate(previewExpiresAt) }}
+            </div>
+            <el-button
+              v-if="canManualTranscode"
+              type="primary"
+              plain
+              :loading="manualTranscodeLoading"
+              @click="startManualTranscode"
+            >
+              手动转码
+            </el-button>
           </div>
         </div>
 
@@ -249,7 +342,8 @@ onMounted(loadDetailAndPreview);
         <h3 class="section-title">关联日志</h3>
         <p class="section-subtitle">日志已带上会话与任务关联，可看到 ffmpeg、巡检和弹幕采集的上下文。</p>
 
-        <el-table :data="detail.logs" height="420" class="premium-table">
+        <div class="table-scroll-shell detail-logs-shell">
+          <el-table :data="detail.logs" :height="logTableHeight" class="premium-table detail-logs-table">
           <el-table-column label="级别" width="100">
             <template #default="{ row }">
               <el-tag :type="logTagType(row.level)">
@@ -270,7 +364,8 @@ onMounted(loadDetailAndPreview);
               {{ formatDate(row.createdAt) }}
             </template>
           </el-table-column>
-        </el-table>
+          </el-table>
+        </div>
       </el-card>
     </template>
   </div>
@@ -282,8 +377,21 @@ onMounted(loadDetailAndPreview);
   gap: 24px;
 }
 
+.page-error-alert {
+  border-radius: 14px;
+}
+
 .header-actions {
   align-self: center;
+}
+
+.detail-logs-shell {
+  margin-inline: -4px;
+  padding-inline: 4px;
+}
+
+.detail-logs-table {
+  min-width: 940px;
 }
 
 .detail-card :deep(.el-card__body),
@@ -307,6 +415,12 @@ onMounted(loadDetailAndPreview);
   font-size: 12px;
 }
 
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .preview-player {
   width: 100%;
   max-height: 560px;
@@ -326,15 +440,53 @@ onMounted(loadDetailAndPreview);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.76), rgba(246, 243, 238, 0.78));
 }
 
+.detail-postprocess {
+  display: grid;
+  gap: 8px;
+}
+
+.detail-postprocess__stage {
+  font-size: 13px;
+  font-weight: 600;
+  color: #31465b;
+}
+
+.detail-postprocess__detail {
+  font-size: 12px;
+  color: #6c7a86;
+  line-height: 1.4;
+}
+
 .log-detail {
   font-size: 12px;
   color: #6d665b;
 }
 
 @media (max-width: 768px) {
+  .header-actions {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .header-actions :deep(.el-button) {
+    flex: 1 1 0;
+    margin: 0;
+  }
+
   .preview-header {
+    flex-direction: column;
+    align-items: flex-start;
     margin-bottom: 16px;
     padding-bottom: 16px;
+  }
+
+  .preview-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .preview-player {
+    max-height: 360px;
   }
 }
 </style>

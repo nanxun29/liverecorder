@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
-import apiClient from "@/api/client";
+import apiClient, {
+  buildApiUrl,
+  getApiErrorMessage,
+  getBackendUnavailableMessage
+} from "@/api/client";
+import { markBackendAvailable, markBackendUnavailable } from "@/composables/useBackendStatus";
+import { useViewport } from "@/composables/useViewport";
 import type { DeleteCompletedRecordTasksResult, RecordSession, RecordTask } from "@/types";
 import {
   outputFormatLabelMap,
@@ -20,8 +26,14 @@ const deleteDialogMode = ref<"tasks" | "sessions">("tasks");
 const deleteDialogTaskIds = ref<string[]>([]);
 const deleteDialogSessionIds = ref<string[]>([]);
 const sessions = ref<RecordSession[]>([]);
+const loadError = ref("");
 const activeSessionPanels = ref<string[]>([]);
 const selectedTaskMap = ref<Record<string, RecordTask>>({});
+const realtimeConnected = ref(false);
+const realtimeError = ref("");
+const { isMobile } = useViewport();
+
+let sessionsEventSource: EventSource | null = null;
 
 const selectedTasks = computed(() => Object.values(selectedTaskMap.value));
 const activeSessionCount = computed(() => sessions.value.filter((item) => isActiveStatus(item.status)).length);
@@ -29,12 +41,13 @@ const totalTaskCount = computed(() => sessions.value.reduce((sum, item) => sum +
 const totalDanmakuCount = computed(() => sessions.value.reduce((sum, item) => sum + item.totalDanmakuMessageCount, 0));
 const deleteDialogTaskCount = computed(() => deleteDialogTaskIds.value.length);
 const deleteDialogSessionCount = computed(() => deleteDialogSessionIds.value.length);
-const deleteDialogEyebrow = computed(() => deleteDialogMode.value === "sessions" ? "会话删除" : "删除确认");
-const deleteDialogTitle = computed(() => deleteDialogMode.value === "sessions" ? "删除录制会话" : "删除分片任务");
+const deleteDialogWidth = computed(() => (isMobile.value ? "min(100vw - 24px, 560px)" : "clamp(480px, 48vw, 560px)"));
+const deleteDialogEyebrow = computed(() => (deleteDialogMode.value === "sessions" ? "会话删除" : "删除确认"));
+const deleteDialogTitle = computed(() => (deleteDialogMode.value === "sessions" ? "删除录制会话" : "删除分片任务"));
 const deleteDialogLead = computed(() =>
   deleteDialogMode.value === "sessions"
     ? `将删除 ${deleteDialogSessionCount.value} 个录制会话。删除会先停止当前录制，再清理该会话下的分片记录；你也可以选择同时删除本地视频和弹幕 XML 文件。`
-    : `将删除 ${deleteDialogTaskCount.value} 个已结束分片任务。你可以只移除数据库记录，也可以同时清理本地视频和弹幕 XML 文件。`
+    : `将删除 ${deleteDialogTaskCount.value} 个已选择分片任务。你可以只移除数据库记录，也可以同时清理本地视频和弹幕 XML 文件。`
 );
 const deleteDialogNote = computed(() =>
   deleteDialogMode.value === "sessions"
@@ -42,21 +55,8 @@ const deleteDialogNote = computed(() =>
     : "“记录 + 文件”会尝试删除视频文件和对应弹幕 XML。文件不存在时不会阻断删除，但会返回警告信息。"
 );
 
-async function loadSessions() {
-  loading.value = true;
-
-  try {
-    const { data } = await apiClient.get<RecordSession[]>("/record-sessions");
-    sessions.value = data;
-    activeSessionPanels.value = data.slice(0, 4).map((item) => item.id);
-    selectedTaskMap.value = {};
-  } finally {
-    loading.value = false;
-  }
-}
-
 function isActiveStatus(status: number) {
-  return status === 1 || status === 2 || status === 3;
+  return status === 1 || status === 2 || status === 3 || status === 7;
 }
 
 function isDeletableTask(task: RecordTask) {
@@ -65,6 +65,123 @@ function isDeletableTask(task: RecordTask) {
 
 function selectableTask(row: RecordTask) {
   return isDeletableTask(row);
+}
+
+function applySessionsSnapshot(
+  data: RecordSession[],
+  options?: {
+    resetPanels?: boolean;
+    resetSelection?: boolean;
+  }
+) {
+  const nextSessionIds = new Set(data.map((item) => item.id));
+  const nextTaskMap = new Map<string, RecordTask>();
+
+  data.forEach((session) => {
+    session.tasks.forEach((task) => {
+      nextTaskMap.set(task.id, task);
+    });
+  });
+
+  sessions.value = data;
+
+  if (options?.resetPanels || activeSessionPanels.value.length === 0) {
+    activeSessionPanels.value = data.slice(0, 4).map((item) => item.id);
+  } else {
+    activeSessionPanels.value = activeSessionPanels.value.filter((sessionId) => nextSessionIds.has(sessionId));
+    if (activeSessionPanels.value.length === 0 && data.length > 0) {
+      activeSessionPanels.value = data.slice(0, 4).map((item) => item.id);
+    }
+  }
+
+  if (options?.resetSelection) {
+    selectedTaskMap.value = {};
+    return;
+  }
+
+  selectedTaskMap.value = Object.fromEntries(
+    Object.entries(selectedTaskMap.value)
+      .map(([taskId]) => {
+        const task = nextTaskMap.get(taskId);
+        return task && isDeletableTask(task) ? [taskId, task] : null;
+      })
+      .filter((item): item is [string, RecordTask] => Boolean(item))
+  );
+}
+
+async function loadSessions(options?: { resetPanels?: boolean; resetSelection?: boolean }) {
+  loading.value = true;
+  loadError.value = "";
+
+  try {
+    const { data } = await apiClient.get<RecordSession[]>("/record-sessions");
+    applySessionsSnapshot(data, {
+      resetPanels: options?.resetPanels ?? true,
+      resetSelection: options?.resetSelection ?? true
+    });
+    markBackendAvailable();
+  } catch (error) {
+    loadError.value = getApiErrorMessage(error, "录制会话加载失败，请稍后重试。");
+  } finally {
+    loading.value = false;
+  }
+}
+
+function connectRealtimeUpdates() {
+  if (typeof window === "undefined" || typeof EventSource === "undefined") {
+    realtimeError.value = "当前浏览器不支持实时更新，仍可手动刷新列表。";
+    return;
+  }
+
+  const token = localStorage.getItem("live-recorder-token");
+  if (!token) {
+    realtimeError.value = "未检测到登录凭证，实时更新未启用。";
+    return;
+  }
+
+  closeRealtimeUpdates();
+
+  sessionsEventSource = new EventSource(
+    buildApiUrl("/record-sessions/stream", {
+      access_token: token
+    })
+  );
+
+  sessionsEventSource.onopen = () => {
+    realtimeConnected.value = true;
+    realtimeError.value = "";
+    loadError.value = "";
+    markBackendAvailable();
+  };
+
+  sessionsEventSource.addEventListener("sessions", (event) => {
+    try {
+      const nextSessions = JSON.parse((event as MessageEvent<string>).data) as RecordSession[];
+      applySessionsSnapshot(nextSessions, { resetPanels: false, resetSelection: false });
+      realtimeConnected.value = true;
+      realtimeError.value = "";
+      loadError.value = "";
+      markBackendAvailable();
+    } catch {
+      realtimeConnected.value = false;
+      realtimeError.value = "实时更新数据解析失败，已保留手动刷新入口。";
+    }
+  });
+
+  sessionsEventSource.onerror = () => {
+    realtimeConnected.value = false;
+    realtimeError.value = "实时更新连接中断，正在自动重连。";
+    markBackendUnavailable(getBackendUnavailableMessage());
+  };
+}
+
+function closeRealtimeUpdates() {
+  if (!sessionsEventSource) {
+    return;
+  }
+
+  sessionsEventSource.close();
+  sessionsEventSource = null;
 }
 
 function handleSelectionChange(session: RecordSession, selection: RecordTask[]) {
@@ -87,8 +204,8 @@ async function stopSession(session: RecordSession) {
 
   try {
     await apiClient.post(`/record-sessions/${session.id}/stop`);
-    ElMessage.success("已发送停止会话请求");
-    await loadSessions();
+    ElMessage.success("已发送停止会话请求。");
+    await loadSessions({ resetPanels: false, resetSelection: false });
   } finally {
     stoppingSessionId.value = null;
   }
@@ -100,7 +217,7 @@ function openDetail(task: RecordTask) {
 
 function openDeleteTaskDialog(taskIds: string[]) {
   if (taskIds.length === 0) {
-    ElMessage.warning("请选择可删除的分片任务");
+    ElMessage.warning("请选择可删除的分片任务。");
     return;
   }
 
@@ -112,7 +229,7 @@ function openDeleteTaskDialog(taskIds: string[]) {
 
 function openDeleteSessionDialog(sessionIds: string[]) {
   if (sessionIds.length === 0) {
-    ElMessage.warning("请选择要删除的录制会话");
+    ElMessage.warning("请选择要删除的录制会话。");
     return;
   }
 
@@ -177,15 +294,15 @@ async function confirmDelete(deleteFiles: boolean) {
 
     ElMessage.success(
       deletingSessions
-        ? `已删除 ${data.deletedSessionIds.length} 个录制会话`
-        : `已删除 ${data.deletedTaskIds.length} 个分片任务`
+        ? `已删除 ${data.deletedSessionIds.length} 个录制会话。`
+        : `已删除 ${data.deletedTaskIds.length} 个分片任务。`
     );
 
     applyDeleteResult(data);
 
     if (data.warnings.length > 0) {
       ElNotification({
-        title: "删除已完成，但有提示",
+        title: "删除完成，但有提示",
         message: data.warnings.join("\n"),
         type: "warning",
         duration: 8000
@@ -194,7 +311,7 @@ async function confirmDelete(deleteFiles: boolean) {
 
     deleteDialogVisible.value = false;
     resetDeleteDialogState();
-    await loadSessions();
+    await loadSessions({ resetPanels: false, resetSelection: false });
   } finally {
     deleting.value = false;
   }
@@ -218,6 +335,14 @@ function sessionTagType(status: number) {
 
 function taskTagType(status: number) {
   return sessionTagType(status);
+}
+
+function hasPostProcess(task: RecordTask) {
+  return Boolean(task.postProcessStage);
+}
+
+function formatProgress(value?: number) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(0)}%` : "处理中";
 }
 
 function formatDate(value?: string) {
@@ -248,7 +373,14 @@ function formatFileSize(bytes?: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-onMounted(loadSessions);
+onMounted(async () => {
+  await loadSessions();
+  connectRealtimeUpdates();
+});
+
+onBeforeUnmount(() => {
+  closeRealtimeUpdates();
+});
 </script>
 
 <template>
@@ -257,12 +389,12 @@ onMounted(loadSessions);
       <div>
         <h1 class="page-title">录制任务</h1>
         <p class="page-subtitle">
-          每一场直播按会话分组展示；分段模式下，一个分片就是一个任务，结束后的分片可按需删除，整场会话也支持直接清理。
+          按直播会话聚合展示分片任务，列表会自动接收状态、转码进度和分片变更；保留手动刷新入口用于兜底。
         </p>
       </div>
 
       <el-space wrap class="header-actions">
-        <el-button @click="loadSessions">刷新列表</el-button>
+        <el-button @click="loadSessions()">刷新列表</el-button>
         <el-button
           type="danger"
           plain
@@ -270,10 +402,21 @@ onMounted(loadSessions);
           :loading="deleting"
           @click="openDeleteTaskDialog(selectedTasks.map((item) => item.id))"
         >
-          批量删除已结束任务
+          删除已选分片{{ selectedTasks.length > 0 ? `（${selectedTasks.length}）` : "" }}
         </el-button>
       </el-space>
     </div>
+
+    <el-alert
+      v-if="realtimeError"
+      class="page-stream-alert"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="realtimeError"
+    />
+
+    <el-alert v-if="loadError" class="page-error-alert" type="error" :closable="false" show-icon :title="loadError" />
 
     <div class="stats-grid">
       <div class="stat-card">
@@ -284,7 +427,7 @@ onMounted(loadSessions);
       <div class="stat-card">
         <div class="stat-card__label">活跃会话</div>
         <div class="stat-card__value">{{ activeSessionCount }}</div>
-        <div class="stat-card__hint">Starting / Running / Stopping</div>
+        <div class="stat-card__hint">Starting / Running / Stopping / Processing</div>
       </div>
       <div class="stat-card">
         <div class="stat-card__label">分片任务</div>
@@ -303,7 +446,7 @@ onMounted(loadSessions);
         <div>
           <h3 class="section-title">会话列表</h3>
           <p class="section-subtitle">
-            会话层负责整场直播，分片层负责单个视频文件。停止入口作用于整个会话，详情入口作用于单个分片。
+            会话层代表整场录制，分片层代表单个视频文件。停止入口作用于整个会话，详情入口作用于单个分片。
           </p>
         </div>
       </div>
@@ -379,80 +522,96 @@ onMounted(loadSessions);
               </el-button>
             </div>
 
-            <el-table
-              :data="session.tasks"
-              row-key="id"
-              class="premium-table nested-table"
-              @selection-change="handleSelectionChange(session, $event)"
-            >
-              <el-table-column type="selection" width="48" :selectable="selectableTask" />
+            <div class="table-scroll-shell tasks-table-shell">
+              <el-table
+                :data="session.tasks"
+                row-key="id"
+                class="premium-table nested-table"
+                table-layout="auto"
+                @selection-change="handleSelectionChange(session, $event)"
+              >
+                <el-table-column type="selection" width="48" :selectable="selectableTask" :reserve-selection="true" />
 
-              <el-table-column label="分片" width="90">
-                <template #default="{ row }">
-                  <span class="monospace">#{{ row.segmentIndex }}</span>
-                </template>
-              </el-table-column>
+                <el-table-column label="分片" width="90">
+                  <template #default="{ row }">
+                    <span class="monospace">#{{ row.segmentIndex }}</span>
+                  </template>
+                </el-table-column>
 
-              <el-table-column label="状态" width="110">
-                <template #default="{ row }">
-                  <el-tag :type="taskTagType(row.status)">
-                    {{ taskStatusLabelMap[row.status] }}
-                  </el-tag>
-                </template>
-              </el-table-column>
+                <el-table-column label="状态" width="220">
+                  <template #default="{ row }">
+                    <div class="task-status-cell">
+                      <el-tag :type="taskTagType(row.status)">
+                        {{ taskStatusLabelMap[row.status] }}
+                      </el-tag>
+                      <template v-if="hasPostProcess(row)">
+                        <div class="task-status-cell__stage">{{ row.postProcessStage }}</div>
+                        <el-progress
+                          :percentage="Math.max(0, Math.min(100, row.postProcessProgressPercent ?? 0))"
+                          :stroke-width="6"
+                          :show-text="false"
+                        />
+                        <div class="task-status-cell__detail">
+                          {{ row.postProcessDetail || formatProgress(row.postProcessProgressPercent) }}
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </el-table-column>
 
-              <el-table-column label="清晰度" width="120">
-                <template #default="{ row }">
-                  <span class="monospace">{{ row.preferredQuality }}</span>
-                </template>
-              </el-table-column>
+                <el-table-column label="清晰度" width="120">
+                  <template #default="{ row }">
+                    <span class="monospace">{{ row.preferredQuality }}</span>
+                  </template>
+                </el-table-column>
 
-              <el-table-column label="输出文件" min-width="320">
-                <template #default="{ row }">
-                  <div class="monospace path-text">{{ row.outputFilePath || "-" }}</div>
-                </template>
-              </el-table-column>
+                <el-table-column label="输出文件" min-width="320">
+                  <template #default="{ row }">
+                    <div class="monospace path-text">{{ row.outputFilePath || "-" }}</div>
+                  </template>
+                </el-table-column>
 
-              <el-table-column label="开始时间" width="180">
-                <template #default="{ row }">
-                  {{ formatDate(row.startedAt || row.createdAt) }}
-                </template>
-              </el-table-column>
+                <el-table-column label="开始时间" width="180">
+                  <template #default="{ row }">
+                    <div class="task-date-text">{{ formatDate(row.startedAt || row.createdAt) }}</div>
+                  </template>
+                </el-table-column>
 
-              <el-table-column label="时长" width="100">
-                <template #default="{ row }">
-                  {{ formatDuration(row.durationSeconds) }}
-                </template>
-              </el-table-column>
+                <el-table-column label="时长" width="100">
+                  <template #default="{ row }">
+                    {{ formatDuration(row.durationSeconds) }}
+                  </template>
+                </el-table-column>
 
-              <el-table-column label="操作" width="240" fixed="right">
-                <template #default="{ row }">
-                  <el-space wrap>
-                    <el-button size="small" @click="openDetail(row)">详情</el-button>
-                    <el-button
-                      v-if="isActiveStatus(row.status) && session.activeSegmentIndex === row.segmentIndex"
-                      size="small"
-                      type="danger"
-                      plain
-                      :loading="stoppingSessionId === session.id"
-                      @click="stopSession(session)"
-                    >
-                      停止
-                    </el-button>
-                    <el-button
-                      v-if="isDeletableTask(row)"
-                      size="small"
-                      type="danger"
-                      plain
-                      :loading="deleting"
-                      @click="openDeleteTaskDialog([row.id])"
-                    >
-                      删除
-                    </el-button>
-                  </el-space>
-                </template>
-              </el-table-column>
-            </el-table>
+                <el-table-column label="操作" width="220">
+                  <template #default="{ row }">
+                    <div class="task-actions-cell">
+                      <el-button size="small" @click="openDetail(row)">详情</el-button>
+                      <el-button
+                        v-if="isActiveStatus(row.status) && session.activeSegmentIndex === row.segmentIndex"
+                        size="small"
+                        type="danger"
+                        plain
+                        :loading="stoppingSessionId === session.id"
+                        @click="stopSession(session)"
+                      >
+                        停止
+                      </el-button>
+                      <el-button
+                        v-if="isDeletableTask(row)"
+                        size="small"
+                        type="danger"
+                        plain
+                        :loading="deleting"
+                        @click="openDeleteTaskDialog([row.id])"
+                      >
+                        删除
+                      </el-button>
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
           </div>
         </el-collapse-item>
       </el-collapse>
@@ -461,7 +620,7 @@ onMounted(loadSessions);
     <el-dialog
       v-model="deleteDialogVisible"
       class="task-delete-dialog"
-      width="clamp(480px, 48vw, 560px)"
+      :width="deleteDialogWidth"
       :show-close="!deleting"
       :close-on-click-modal="!deleting"
       :close-on-press-escape="!deleting"
@@ -505,6 +664,16 @@ onMounted(loadSessions);
 
 .header-actions {
   align-self: center;
+}
+
+.page-error-alert,
+.page-stream-alert {
+  border-radius: 14px;
+}
+
+.tasks-table-shell {
+  margin-inline: -4px;
+  padding-inline: 4px;
 }
 
 .sessions-card :deep(.el-card__body) {
@@ -620,11 +789,56 @@ onMounted(loadSessions);
 
 .nested-table {
   border-radius: 12px;
+  min-width: 1220px;
+}
+
+.nested-table :deep(.el-table__cell) {
+  vertical-align: top;
+}
+
+.nested-table :deep(.cell) {
+  overflow: visible;
 }
 
 .path-text {
   font-size: 12px;
   color: #65717c;
+  line-height: 1.6;
+}
+
+.task-date-text {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-status-cell {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-status-cell__stage {
+  font-size: 12px;
+  font-weight: 600;
+  color: #31465b;
+}
+
+.task-status-cell__detail {
+  font-size: 12px;
+  color: #6c7a86;
+  line-height: 1.4;
+}
+
+.task-actions-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.task-actions-cell :deep(.el-button) {
+  margin: 0;
 }
 
 .delete-dialog__header {
@@ -707,6 +921,16 @@ onMounted(loadSessions);
 }
 
 @media (max-width: 960px) {
+  .header-actions {
+    align-self: stretch;
+    justify-content: stretch;
+  }
+
+  .header-actions :deep(.el-button) {
+    flex: 1 1 0;
+    margin: 0;
+  }
+
   .session-title {
     display: grid;
   }
@@ -718,9 +942,28 @@ onMounted(loadSessions);
   .session-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .session-actions {
+    justify-content: stretch;
+    flex-wrap: wrap;
+  }
+
+  .session-actions :deep(.el-button) {
+    flex: 1 1 calc(50% - 6px);
+    margin: 0;
+  }
 }
 
 @media (max-width: 640px) {
+  .header-actions :deep(.el-space__item) {
+    width: 100%;
+  }
+
+  .header-actions :deep(.el-button) {
+    width: 100%;
+    margin: 0;
+  }
+
   .session-summary {
     grid-template-columns: 1fr;
   }

@@ -1,5 +1,6 @@
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Domain.Entities;
+using LiveRecorder.Domain.Enums;
 
 namespace LiveRecorder.Application.Abstractions.Recording;
 
@@ -9,6 +10,7 @@ public interface IFfmpegService
         RecordSession recordSession,
         RecordTask initialTask,
         StreamUrlResult streamUrlResult,
+        RecordingExecutionSettings recordingSettings,
         CancellationToken cancellationToken = default);
 
     Task CompleteAsync(Guid recordSessionId, CancellationToken cancellationToken = default);
@@ -28,5 +30,31 @@ public interface IFfmpegService
 
     Task<bool> TryReconcileInactiveSessionAsync(Guid recordSessionId, CancellationToken cancellationToken = default);
 
+    Task<bool> StartManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
+
+    Task<int> ResumePausedFinalizationsAsync(CancellationToken cancellationToken = default);
+
     bool IsRunning(Guid recordSessionId);
+
+    IReadOnlyDictionary<Guid, RecordTaskRuntimeState> GetTaskRuntimeStates(IReadOnlyCollection<Guid> recordTaskIds);
 }
+
+public sealed record RecordTaskRuntimeState(
+    RecordTaskStatus Status,
+    string Stage,
+    double? ProgressPercent,
+    string? Detail);
+
+public sealed record RecordingExecutionSettings(
+    string PreferredQuality,
+    RecordOutputFormat OutputFormat,
+    RecordSaveMode SaveMode,
+    RecordingTemplateType RecordingTemplate,
+    int SegmentDurationMinutes,
+    bool EnableAutoReconnect,
+    int ReconnectDelayMaxSeconds,
+    int ReadWriteTimeoutMilliseconds,
+    bool EnableDanmakuRecording,
+    bool DanmakuIncludeNonChatEvents,
+    int DanmakuMinPollIntervalMilliseconds,
+    int DanmakuRetryDelayMaxSeconds);

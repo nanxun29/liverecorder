@@ -35,6 +35,8 @@ public sealed record LiveStatusSnapshot(
     bool IsLive,
     string? Title,
     string? AnchorName,
+    string? AnchorId,
+    string? AvatarUrl,
     string? CoverUrl,
     int? StatusCode,
     string? RawStatus);
@@ -57,4 +59,5 @@ public sealed record StreamUrlResult(
     string SelectedProtocol,
     string SelectedUrl,
     StreamInputHeaders? InputHeaders,
-    IReadOnlyList<StreamQualityOption> AvailableQualities);
+    IReadOnlyList<StreamQualityOption> AvailableQualities,
+    string? SelectedVideoCodec = null);

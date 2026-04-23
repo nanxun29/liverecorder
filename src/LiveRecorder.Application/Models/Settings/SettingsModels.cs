@@ -22,6 +22,16 @@ public sealed class SystemSettingsDto
 
     public int SegmentDurationMinutes { get; set; } = 30;
 
+    public int MaxConcurrentFfmpegTranscodeTasks { get; set; } = 1;
+
+    public int Mp4FinalizeTimeoutMinutes { get; set; } = 60;
+
+    public bool EnableStorageGuard { get; set; } = true;
+
+    public int PauseRecordingWhenFreeSpaceBelowMegabytes { get; set; } = 1024;
+
+    public int ResumeRecordingWhenFreeSpaceAboveMegabytes { get; set; } = 4096;
+
     public bool EnableAutoReconnect { get; set; } = true;
 
     public int ReconnectDelayMaxSeconds { get; set; } = 5;
@@ -41,6 +51,16 @@ public sealed class SystemSettingsDto
     public bool AutoStartRecordingOnLive { get; set; } = true;
 
     public int PollingIntervalSeconds { get; set; } = 60;
+
+    public bool EnableEventScripts { get; set; } = false;
+
+    public string LiveStartedScriptPath { get; set; } = string.Empty;
+
+    public string LiveEndedScriptPath { get; set; } = string.Empty;
+
+    public string SegmentCompletedScriptPath { get; set; } = string.Empty;
+
+    public int EventScriptTimeoutSeconds { get; set; } = 60;
 
     public bool EnableEmailNotification { get; set; } = false;
 
@@ -127,6 +147,16 @@ public sealed class UpdateSystemSettingsRequest
 
     public int SegmentDurationMinutes { get; set; } = 30;
 
+    public int MaxConcurrentFfmpegTranscodeTasks { get; set; } = 1;
+
+    public int Mp4FinalizeTimeoutMinutes { get; set; } = 60;
+
+    public bool EnableStorageGuard { get; set; } = true;
+
+    public int PauseRecordingWhenFreeSpaceBelowMegabytes { get; set; } = 1024;
+
+    public int ResumeRecordingWhenFreeSpaceAboveMegabytes { get; set; } = 4096;
+
     public bool EnableAutoReconnect { get; set; } = true;
 
     public int ReconnectDelayMaxSeconds { get; set; } = 5;
@@ -146,6 +176,16 @@ public sealed class UpdateSystemSettingsRequest
     public bool AutoStartRecordingOnLive { get; set; } = true;
 
     public int PollingIntervalSeconds { get; set; } = 60;
+
+    public bool EnableEventScripts { get; set; } = false;
+
+    public string LiveStartedScriptPath { get; set; } = string.Empty;
+
+    public string LiveEndedScriptPath { get; set; } = string.Empty;
+
+    public string SegmentCompletedScriptPath { get; set; } = string.Empty;
+
+    public int EventScriptTimeoutSeconds { get; set; } = 60;
 
     public bool EnableEmailNotification { get; set; } = false;
 

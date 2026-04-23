@@ -8,5 +8,6 @@ public enum RecordTaskStatus
     Stopping = 3,
     Completed = 4,
     Failed = 5,
-    Stopped = 6
+    Stopped = 6,
+    Processing = 7
 }

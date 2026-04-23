@@ -18,6 +18,8 @@ public sealed class DatabaseInitializer
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         await _dbContext.Database.EnsureCreatedAsync(cancellationToken);
+        await _dbContext.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken);
+        await _dbContext.Database.ExecuteSqlRawAsync("PRAGMA synchronous=NORMAL;", cancellationToken);
         await EnsureSchemaAsync(cancellationToken);
         await BackfillRecordSessionsAsync(cancellationToken);
 
@@ -39,6 +41,11 @@ public sealed class DatabaseInitializer
             ["recording.save_mode"] = "SingleFile",
             ["recording.template"] = "StreamCopy",
             ["recording.segment_duration_minutes"] = "30",
+            ["recording.max_concurrent_ffmpeg_transcode_tasks"] = "1",
+            ["recording.mp4_finalize_timeout_minutes"] = "60",
+            ["storage.guard.enabled"] = "True",
+            ["storage.guard.pause_recording_below_mb"] = "1024",
+            ["storage.guard.resume_recording_above_mb"] = "4096",
             ["recording.enable_auto_reconnect"] = "True",
             ["recording.reconnect_delay_max_seconds"] = "5",
             ["recording.read_write_timeout_milliseconds"] = "15000000",
@@ -49,6 +56,11 @@ public sealed class DatabaseInitializer
             ["scheduler.enable_background_polling"] = "True",
             ["scheduler.auto_start_recording_on_live"] = "True",
             ["scheduler.polling_interval_seconds"] = "60",
+            ["event_scripts.enabled"] = "False",
+            ["event_scripts.live_started.path"] = string.Empty,
+            ["event_scripts.live_ended.path"] = string.Empty,
+            ["event_scripts.segment_completed.path"] = string.Empty,
+            ["event_scripts.timeout_seconds"] = "60",
             ["notification.email.enabled"] = "False",
             ["notification.email.smtp_host"] = string.Empty,
             ["notification.email.smtp_port"] = "587",
@@ -131,6 +143,21 @@ public sealed class DatabaseInitializer
                                          ex.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))
         {
         }
+
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN AvatarUrl TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN AnchorId TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN PreferredQualityOverride TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN OutputFormatOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN SaveModeOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN RecordingTemplateOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN SegmentDurationMinutesOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN EnableAutoReconnectOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN ReconnectDelayMaxSecondsOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN ReadWriteTimeoutMillisecondsOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN EnableDanmakuRecordingOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN DanmakuIncludeNonChatEventsOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN DanmakuMinPollIntervalMillisecondsOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN DanmakuRetryDelayMaxSecondsOverride INTEGER NULL;", cancellationToken);
 
         await _dbContext.Database.ExecuteSqlRawAsync(
             """

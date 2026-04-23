@@ -98,10 +98,12 @@ public sealed class DouyinLivePlatformAdapter : ILivePlatformAdapter
         var anchorName = anchorMatch ?? GetNestedString(room, "owner", "nickname")
                          ?? GetNestedString(room, "anchor", "nickname")
                          ?? GetNestedString(room, "user", "nickname");
+        var anchorId = GetAnchorId(room);
+        var avatarUrl = GetAvatarUrl(room);
         var coverUrl = GetCoverUrl(room);
 
         var isLive = statusCode == 2 || GetInt(room, "live_status") is 1 or 2;
-        return new LiveStatusSnapshot(isLive, title, anchorName, coverUrl, statusCode, statusCode?.ToString());
+        return new LiveStatusSnapshot(isLive, title, anchorName, anchorId, avatarUrl, coverUrl, statusCode, statusCode?.ToString());
     }
 
     public async Task<StreamUrlResult> GetStreamUrlAsync(
@@ -137,7 +139,8 @@ public sealed class DouyinLivePlatformAdapter : ILivePlatformAdapter
             selected.Protocol,
             selected.Url,
             inputHeaders,
-            ordered);
+            ordered,
+            InferVideoCodec(selected));
     }
 
     private static string? ExtractRoomId(string? text)
@@ -298,6 +301,25 @@ public sealed class DouyinLivePlatformAdapter : ILivePlatformAdapter
         return options[0];
     }
 
+    private static string InferVideoCodec(StreamQualityOption selected)
+    {
+        if (selected.Url.Contains("h265", StringComparison.OrdinalIgnoreCase) ||
+            selected.Url.Contains("hevc", StringComparison.OrdinalIgnoreCase))
+        {
+            return "hevc";
+        }
+
+        if (selected.Url.Contains("h264", StringComparison.OrdinalIgnoreCase) ||
+            selected.Url.Contains("avc", StringComparison.OrdinalIgnoreCase))
+        {
+            return "h264";
+        }
+
+        // Douyin's default web FLV/HLS pull stream is normally AVC/H.264. Keep this
+        // explicit so TS recording can safely convert AVC configuration to Annex B.
+        return "h264";
+    }
+
     private static int GetQualityRank(string quality)
     {
         if (quality.Equals("origin", StringComparison.OrdinalIgnoreCase))
@@ -411,6 +433,73 @@ public sealed class DouyinLivePlatformAdapter : ILivePlatformAdapter
         }
 
         return null;
+    }
+
+    private static string? GetAvatarUrl(JsonElement room)
+    {
+        return GetImageUrl(room, "owner", "avatar_thumb")
+               ?? GetImageUrl(room, "owner", "avatar_medium")
+               ?? GetImageUrl(room, "owner", "avatar_large")
+               ?? GetImageUrl(room, "anchor", "avatar_thumb")
+               ?? GetImageUrl(room, "anchor", "avatar_medium")
+               ?? GetImageUrl(room, "anchor", "avatar_large")
+               ?? GetImageUrl(room, "user", "avatar_thumb")
+               ?? GetImageUrl(room, "user", "avatar_medium")
+               ?? GetImageUrl(room, "user", "avatar_large");
+    }
+
+    private static string? GetAnchorId(JsonElement room)
+    {
+        return GetNestedScalarString(room, "owner", "id_str")
+               ?? GetNestedScalarString(room, "owner", "web_rid")
+               ?? GetNestedScalarString(room, "owner", "sec_uid")
+               ?? GetNestedScalarString(room, "owner", "id")
+               ?? GetNestedScalarString(room, "anchor", "id_str")
+               ?? GetNestedScalarString(room, "anchor", "web_rid")
+               ?? GetNestedScalarString(room, "anchor", "sec_uid")
+               ?? GetNestedScalarString(room, "anchor", "id")
+               ?? GetNestedScalarString(room, "user", "id_str")
+               ?? GetNestedScalarString(room, "user", "sec_uid")
+               ?? GetNestedScalarString(room, "user", "id");
+    }
+
+    private static string? GetImageUrl(JsonElement element, params string[] path)
+    {
+        if (!TryGetNested(element, out var value, path))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            return value.GetString();
+        }
+
+        if (value.ValueKind == JsonValueKind.Object &&
+            TryGetProperty(value, "url_list", out var urlList) &&
+            urlList.ValueKind == JsonValueKind.Array &&
+            urlList.GetArrayLength() > 0 &&
+            urlList[0].ValueKind == JsonValueKind.String)
+        {
+            return urlList[0].GetString();
+        }
+
+        return null;
+    }
+
+    private static string? GetNestedScalarString(JsonElement element, params string[] path)
+    {
+        if (!TryGetNested(element, out var value, path))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Number => value.GetRawText(),
+            _ => null
+        };
     }
 }
 

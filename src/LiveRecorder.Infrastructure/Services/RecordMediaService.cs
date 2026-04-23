@@ -29,9 +29,9 @@ public sealed class RecordMediaService : IRecordMediaService
         var recordTask = await _recordTaskRepository.GetByIdAsync(recordTaskId, cancellationToken)
             ?? throw new KeyNotFoundException("Recording task was not found.");
 
-        if (recordTask.Status != RecordTaskStatus.Completed)
+        if (recordTask.Status is not (RecordTaskStatus.Completed or RecordTaskStatus.Stopped))
         {
-            throw new InvalidOperationException("Preview is only available for completed tasks.");
+            throw new InvalidOperationException("Preview is only available for finalized MP4 tasks.");
         }
 
         if (recordTask.OutputFormat != RecordOutputFormat.Mp4)

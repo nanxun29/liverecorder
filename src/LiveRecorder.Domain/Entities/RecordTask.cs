@@ -108,6 +108,14 @@ public class RecordTask
         UpdatedAt = updatedAt;
     }
 
+    public void MarkProcessing(string? statusMessage, DateTimeOffset updatedAt)
+    {
+        Status = RecordTaskStatus.Processing;
+        ErrorMessage = statusMessage;
+        RecorderProcessId = null;
+        UpdatedAt = updatedAt;
+    }
+
     public void MarkCompleted(DateTimeOffset endedAt, double? durationSeconds)
     {
         Status = RecordTaskStatus.Completed;

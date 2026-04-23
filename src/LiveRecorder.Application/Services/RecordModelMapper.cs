@@ -1,3 +1,4 @@
+using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
@@ -6,7 +7,7 @@ namespace LiveRecorder.Application.Services;
 
 internal static class RecordModelMapper
 {
-    public static RecordTaskDto MapTask(RecordTask recordTask) => new()
+    public static RecordTaskDto MapTask(RecordTask recordTask, RecordTaskRuntimeState? runtimeState = null) => new()
     {
         Id = recordTask.Id,
         LiveRoomId = recordTask.LiveRoomId,
@@ -15,7 +16,7 @@ internal static class RecordModelMapper
         LiveRoomTitle = recordTask.LiveRoom?.Title ?? recordTask.LiveRoom?.AnchorName ?? recordTask.LiveRoom?.RoomId ?? "Unknown Room",
         Platform = recordTask.LiveRoom?.Platform ?? LivePlatformType.Unknown,
         RoomId = recordTask.LiveRoom?.RoomId ?? string.Empty,
-        Status = recordTask.Status,
+        Status = runtimeState?.Status ?? recordTask.Status,
         PreferredQuality = recordTask.PreferredQuality,
         OutputFormat = recordTask.OutputFormat,
         StreamUrl = recordTask.StreamUrl,
@@ -25,7 +26,10 @@ internal static class RecordModelMapper
         CreatedAt = recordTask.CreatedAt,
         StartedAt = recordTask.StartedAt,
         EndedAt = recordTask.EndedAt,
-        DurationSeconds = recordTask.DurationSeconds
+        DurationSeconds = recordTask.DurationSeconds,
+        PostProcessStage = runtimeState?.Stage,
+        PostProcessProgressPercent = runtimeState?.ProgressPercent,
+        PostProcessDetail = runtimeState?.Detail
     };
 
     public static RecordResultDto MapResult(RecordResult recordResult) => new()
@@ -41,7 +45,9 @@ internal static class RecordModelMapper
         CreatedAt = recordResult.CreatedAt
     };
 
-    public static RecordSessionDto MapSession(RecordSession recordSession)
+    public static RecordSessionDto MapSession(
+        RecordSession recordSession,
+        IReadOnlyDictionary<Guid, RecordTaskRuntimeState>? runtimeStates = null)
     {
         var orderedTasks = recordSession.RecordTasks
             .OrderBy(static item => item.SegmentIndex)
@@ -74,11 +80,19 @@ internal static class RecordModelMapper
             EndedAt = recordSession.EndedAt,
             TotalFileSizeBytes = totalFileSizeBytes,
             TotalDanmakuMessageCount = totalDanmakuMessageCount,
-            Tasks = orderedTasks.Select(item => MapTaskWithFallback(item, recordSession)).ToList()
+            Tasks = orderedTasks.Select(item => MapTaskWithFallback(
+                item,
+                recordSession,
+                runtimeStates is not null && runtimeStates.TryGetValue(item.Id, out var runtimeState)
+                    ? runtimeState
+                    : null)).ToList()
         };
     }
 
-    private static RecordTaskDto MapTaskWithFallback(RecordTask recordTask, RecordSession recordSession)
+    private static RecordTaskDto MapTaskWithFallback(
+        RecordTask recordTask,
+        RecordSession recordSession,
+        RecordTaskRuntimeState? runtimeState)
     {
         var liveRoom = recordTask.LiveRoom ?? recordSession.LiveRoom;
         return new RecordTaskDto
@@ -90,7 +104,7 @@ internal static class RecordModelMapper
             LiveRoomTitle = liveRoom?.Title ?? liveRoom?.AnchorName ?? liveRoom?.RoomId ?? "Unknown Room",
             Platform = liveRoom?.Platform ?? LivePlatformType.Unknown,
             RoomId = liveRoom?.RoomId ?? string.Empty,
-            Status = recordTask.Status,
+            Status = runtimeState?.Status ?? recordTask.Status,
             PreferredQuality = recordTask.PreferredQuality,
             OutputFormat = recordTask.OutputFormat,
             StreamUrl = recordTask.StreamUrl,
@@ -100,7 +114,10 @@ internal static class RecordModelMapper
             CreatedAt = recordTask.CreatedAt,
             StartedAt = recordTask.StartedAt,
             EndedAt = recordTask.EndedAt,
-            DurationSeconds = recordTask.DurationSeconds
+            DurationSeconds = recordTask.DurationSeconds,
+            PostProcessStage = runtimeState?.Stage,
+            PostProcessProgressPercent = runtimeState?.ProgressPercent,
+            PostProcessDetail = runtimeState?.Detail
         };
     }
 }

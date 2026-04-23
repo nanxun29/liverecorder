@@ -5,6 +5,7 @@ using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Application.Abstractions.Settings;
+using LiveRecorder.Application.Abstractions.Storage;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
@@ -25,6 +26,8 @@ public sealed class RecordService
     private readonly ISystemLogService _systemLogService;
     private readonly IEmailNotificationService _emailNotificationService;
     private readonly LiveRoomStatusService _liveRoomStatusService;
+    private readonly LiveRoomRecordingSettingsResolver _liveRoomRecordingSettingsResolver;
+    private readonly IStorageGuardService _storageGuardService;
     private readonly IUnitOfWork _unitOfWork;
 
     public RecordService(
@@ -40,6 +43,8 @@ public sealed class RecordService
         ISystemLogService systemLogService,
         IEmailNotificationService emailNotificationService,
         LiveRoomStatusService liveRoomStatusService,
+        LiveRoomRecordingSettingsResolver liveRoomRecordingSettingsResolver,
+        IStorageGuardService storageGuardService,
         IUnitOfWork unitOfWork)
     {
         _liveRoomRepository = liveRoomRepository;
@@ -54,6 +59,8 @@ public sealed class RecordService
         _systemLogService = systemLogService;
         _emailNotificationService = emailNotificationService;
         _liveRoomStatusService = liveRoomStatusService;
+        _liveRoomRecordingSettingsResolver = liveRoomRecordingSettingsResolver;
+        _storageGuardService = storageGuardService;
         _unitOfWork = unitOfWork;
     }
 
@@ -62,9 +69,12 @@ public sealed class RecordService
         await ReconcileActiveSessionsAsync(liveRoomId, cancellationToken);
 
         var tasks = await _recordTaskRepository.ListAsync(liveRoomId, cancellationToken);
+        var runtimeStates = _ffmpegService.GetTaskRuntimeStates(tasks.Select(static item => item.Id).ToArray());
         return tasks
             .OrderByDescending(static item => item.CreatedAt)
-            .Select(RecordModelMapper.MapTask)
+            .Select(item => RecordModelMapper.MapTask(
+                item,
+                runtimeStates.TryGetValue(item.Id, out var runtimeState) ? runtimeState : null))
             .ToList();
     }
 
@@ -92,10 +102,13 @@ public sealed class RecordService
             recordTaskId: id,
             take: 300,
             cancellationToken: cancellationToken);
+        var runtimeStates = _ffmpegService.GetTaskRuntimeStates([id]);
 
         return new RecordTaskDetailDto
         {
-            Task = RecordModelMapper.MapTask(recordTask),
+            Task = RecordModelMapper.MapTask(
+                recordTask,
+                runtimeStates.TryGetValue(id, out var runtimeState) ? runtimeState : null),
             Result = recordResult is null ? null : RecordModelMapper.MapResult(recordResult),
             Logs = logs
         };
@@ -120,10 +133,26 @@ public sealed class RecordService
         }
 
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var storageCheck = _storageGuardService.CheckCanStartOrResume(settings);
+        if (!storageCheck.HasEnoughSpace)
+        {
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Warning,
+                "Storage",
+                "Recording start paused because storage is below threshold.",
+                storageCheck.Message,
+                liveRoomId: liveRoom.Id,
+                cancellationToken: cancellationToken);
+            throw new InvalidOperationException(storageCheck.Message);
+        }
+
+        var effectiveSettings = _liveRoomRecordingSettingsResolver.Resolve(liveRoom, settings);
         var adapter = _livePlatformAdapterFactory.GetByPlatform(liveRoom.Platform);
-        var preferredQuality = string.IsNullOrWhiteSpace(request.PreferredQuality) ? settings.DefaultQuality : request.PreferredQuality.Trim();
-        var outputFormat = request.OutputFormat ?? settings.DefaultOutputFormat;
-        var saveMode = settings.SaveMode;
+        var preferredQuality = string.IsNullOrWhiteSpace(request.PreferredQuality)
+            ? effectiveSettings.PreferredQuality
+            : request.PreferredQuality.Trim();
+        var outputFormat = request.OutputFormat ?? effectiveSettings.OutputFormat;
+        var saveMode = effectiveSettings.SaveMode;
         var now = DateTimeOffset.UtcNow;
 
         var recordSession = new RecordSession(liveRoom.Id, preferredQuality, outputFormat, saveMode, now);
@@ -175,7 +204,7 @@ public sealed class RecordService
             initialTask.MarkStarting(streamResult.SelectedUrl, initialOutputPath, now);
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            await _ffmpegService.StartAsync(recordSession, initialTask, streamResult, cancellationToken);
+            await _ffmpegService.StartAsync(recordSession, initialTask, streamResult, effectiveSettings, cancellationToken);
 
             recordSession.MarkRunning(DateTimeOffset.UtcNow);
             initialTask.MarkRunning(DateTimeOffset.UtcNow);
@@ -349,6 +378,40 @@ public sealed class RecordService
         };
     }
 
+    public async Task<RecordTaskDetailDto> StartManualTranscodeAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken)
+            ?? throw new KeyNotFoundException("Recording task was not found.");
+
+        if (recordTask.OutputFormat != RecordOutputFormat.Mp4)
+        {
+            throw new InvalidOperationException("Only MP4 tasks support manual transcoding.");
+        }
+
+        if (IsActiveTaskStatus(recordTask.Status))
+        {
+            throw new InvalidOperationException("The task is still active. Stop the recording before starting manual transcoding.");
+        }
+
+        var started = await _ffmpegService.StartManualFinalizeTaskAsync(id, cancellationToken);
+        if (!started)
+        {
+            throw new InvalidOperationException("No intermediate recording file is available for manual transcoding.");
+        }
+
+        await _systemLogService.WriteAsync(
+            SystemLogLevel.Info,
+            "FFmpeg",
+            "Manual MP4 finalization was requested.",
+            liveRoomId: recordTask.LiveRoomId,
+            recordSessionId: recordTask.RecordSessionId,
+            recordTaskId: recordTask.Id,
+            cancellationToken: cancellationToken);
+
+        return (await GetDetailAsync(id, cancellationToken))
+               ?? throw new KeyNotFoundException("Recording task was not found after starting manual transcoding.");
+    }
+
     public async Task<RecordTaskDto> StopAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken)
@@ -404,7 +467,10 @@ public sealed class RecordService
     };
 
     private static bool IsActiveTaskStatus(RecordTaskStatus status) =>
-        status is RecordTaskStatus.Starting or RecordTaskStatus.Running or RecordTaskStatus.Stopping;
+        status is RecordTaskStatus.Starting
+            or RecordTaskStatus.Running
+            or RecordTaskStatus.Stopping
+            or RecordTaskStatus.Processing;
 
     private static bool IsActiveSessionStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
@@ -551,7 +617,8 @@ public sealed class RecordService
             ? (forPathSegment ? "{platform}/{yyyy}/{MM}/{dd}/{anchor}" : "{HHmmss}_{anchor}_{title}_{roomId}{segmentSuffix}")
             : template;
 
-        var tokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        // Path tokens must stay case-sensitive so {MM} (month) and {mm} (minute) don't collide.
+        var tokens = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["platform"] = platform.ToString(),
             ["roomId"] = roomId,
@@ -610,12 +677,50 @@ public sealed class RecordService
         if (!string.IsNullOrWhiteSpace(outputPath))
         {
             TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}");
+            TryDeleteIntermediateRecordingArtifacts(outputPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id);
         }
 
         var danmakuPath = recordTask.Result?.DanmakuFilePath;
         if (!string.IsNullOrWhiteSpace(danmakuPath))
         {
             TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}");
+        }
+    }
+
+    private static void TryDeleteIntermediateRecordingArtifacts(
+        string finalOutputPath,
+        RecordOutputFormat outputFormat,
+        List<string> warnings,
+        List<string> deletedFilePaths,
+        Guid recordTaskId)
+    {
+        if (outputFormat != RecordOutputFormat.Mp4)
+        {
+            return;
+        }
+
+        var absoluteFinalPath = Path.IsPathRooted(finalOutputPath)
+            ? finalOutputPath
+            : Path.GetFullPath(finalOutputPath, AppContext.BaseDirectory);
+
+        var intermediateCandidates = new[]
+        {
+            Path.ChangeExtension(absoluteFinalPath, ".ts"),
+            Path.Combine(
+                Path.GetDirectoryName(absoluteFinalPath) ?? string.Empty,
+                $"{Path.GetFileNameWithoutExtension(absoluteFinalPath)}.recording.ts")
+        };
+
+        foreach (var candidate in intermediateCandidates
+                     .Where(static path => !string.IsNullOrWhiteSpace(path))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.Equals(candidate, absoluteFinalPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(candidate))
+            {
+                continue;
+            }
+
+            TryDeletePath(candidate, warnings, deletedFilePaths, $"intermediate output for task {recordTaskId}");
         }
     }
 

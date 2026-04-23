@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Linq;
 using System.Text;
 using LiveRecorder.Application.Abstractions.Platforms;
 
@@ -10,23 +11,58 @@ internal static class DouyinDanmakuProtocol
     {
         if (payload.Length == 0)
         {
-            return new DouyinDanmakuEnvelope([], null, null, TimeSpan.FromSeconds(1));
+            return CreateEmptyEnvelope();
         }
 
-        var responseBytes = payload.AsSpan();
-        var pushFrame = TryParsePushFrame(responseBytes);
-        if (pushFrame.Payload.Length > 0)
+        var candidates = new List<byte[]>();
+        AddCandidate(candidates, payload);
+        DouyinPushFrame? parsedPushFrame = null;
+
+        if (TryGunzip(payload, out var gunzippedPayload))
         {
-            responseBytes = pushFrame.Payload;
+            AddCandidate(candidates, gunzippedPayload);
         }
 
-        if (LooksLikeGzip(responseBytes))
+        if (TryParsePushFrame(payload, out var pushFrame) &&
+            pushFrame.Payload.Length > 0)
         {
-            responseBytes = Decompress(responseBytes);
+            parsedPushFrame = pushFrame;
+            AddCandidate(candidates, pushFrame.Payload);
+
+            if (pushFrame.IsGzipEncoded && TryGunzip(pushFrame.Payload, out var gunzippedFramePayload))
+            {
+                AddCandidate(candidates, gunzippedFramePayload);
+            }
         }
 
-        var response = ParseResponse(responseBytes);
-        return response;
+        DouyinDanmakuEnvelope? bestEnvelope = null;
+        foreach (var candidate in candidates)
+        {
+            if (!TryParseResponse(candidate, out var envelope))
+            {
+                continue;
+            }
+
+            envelope = ApplyPushFrameMetadata(envelope, parsedPushFrame);
+
+            if (bestEnvelope is null ||
+                envelope.Events.Count > bestEnvelope.Events.Count ||
+                (envelope.Events.Count == bestEnvelope.Events.Count &&
+                 GetEnvelopeScore(envelope) > GetEnvelopeScore(bestEnvelope)))
+            {
+                bestEnvelope = envelope;
+            }
+
+            if (envelope.Events.Count > 0)
+            {
+                return envelope;
+            }
+        }
+
+        return bestEnvelope ??
+               (parsedPushFrame is { } metadataFrame
+                   ? CreateEmptyEnvelope(metadataFrame.Cursor, metadataFrame.InternalExt, metadataFrame.LogId, metadataFrame.PayloadType)
+                   : CreateEmptyEnvelope());
     }
 
     private static DouyinPushFrame ParsePushFrame(ReadOnlySpan<byte> data)
@@ -34,6 +70,8 @@ internal static class DouyinDanmakuProtocol
         var payload = ReadOnlySpan<byte>.Empty;
         var payloadEncoding = string.Empty;
         var payloadType = string.Empty;
+        string? logId = null;
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var index = 0;
         while (index < data.Length)
@@ -44,13 +82,24 @@ internal static class DouyinDanmakuProtocol
 
             switch (fieldNumber)
             {
+                case 2 when wireType == 0:
+                    logId = ReadVarint(data, ref index).ToString();
+                    break;
                 case 5 when wireType == 2:
                     var headerBytes = ReadLengthDelimited(data, ref index);
                     var (key, value) = ParseHeader(headerBytes);
-                    if (string.Equals(key, "compress_type", StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(key))
                     {
-                        payloadEncoding = value;
+                        headers[key] = value;
+                        if (string.Equals(key, "compress_type", StringComparison.OrdinalIgnoreCase))
+                        {
+                            payloadEncoding = value;
+                        }
                     }
+
+                    break;
+                case 6 when wireType == 2:
+                    payloadEncoding = ReadString(data, ref index);
                     break;
                 case 7 when wireType == 2:
                     payloadType = ReadString(data, ref index);
@@ -69,21 +118,46 @@ internal static class DouyinDanmakuProtocol
              payloadEncoding.Contains("gzip", StringComparison.OrdinalIgnoreCase) ||
              payloadType.Contains("response", StringComparison.OrdinalIgnoreCase)))
         {
-            payload = Decompress(payload);
+            payload = TryGunzip(payload, out var decompressedPayload) ? decompressedPayload : payload.ToArray();
         }
 
-        return new DouyinPushFrame(payload.ToArray());
+        headers.TryGetValue("im-cursor", out var cursor);
+        headers.TryGetValue("im-internal_ext", out var internalExt);
+
+        return new DouyinPushFrame(
+            payload.ToArray(),
+            payloadEncoding.Contains("gzip", StringComparison.OrdinalIgnoreCase) || LooksLikeGzip(payload),
+            logId,
+            payloadType,
+            cursor,
+            internalExt);
     }
 
-    private static DouyinPushFrame TryParsePushFrame(ReadOnlySpan<byte> data)
+    private static bool TryParsePushFrame(ReadOnlySpan<byte> data, out DouyinPushFrame pushFrame)
     {
         try
         {
-            return ParsePushFrame(data);
+            pushFrame = ParsePushFrame(data);
+            return true;
         }
         catch
         {
-            return new DouyinPushFrame(Array.Empty<byte>());
+            pushFrame = default;
+            return false;
+        }
+    }
+
+    private static bool TryParseResponse(byte[] data, out DouyinDanmakuEnvelope envelope)
+    {
+        try
+        {
+            envelope = ParseResponse(data);
+            return true;
+        }
+        catch
+        {
+            envelope = default!;
+            return false;
         }
     }
 
@@ -92,7 +166,11 @@ internal static class DouyinDanmakuProtocol
         var events = new List<DanmakuEvent>();
         string? cursor = null;
         string? internalExt = null;
+        string? pushServer = null;
+        string? liveCursor = null;
         TimeSpan pollInterval = TimeSpan.FromSeconds(1);
+        TimeSpan heartbeatDuration = TimeSpan.Zero;
+        var needAck = false;
 
         var index = 0;
         while (index < data.Length)
@@ -118,8 +196,19 @@ internal static class DouyinDanmakuProtocol
                     internalExt = Encoding.UTF8.GetString(ReadLengthDelimited(data, ref index));
                     break;
                 case 3 when wireType == 0:
-                case 8 when wireType == 0:
                     pollInterval = TimeSpan.FromMilliseconds(Math.Max(500, (long)ReadVarint(data, ref index)));
+                    break;
+                case 8 when wireType == 0:
+                    heartbeatDuration = TimeSpan.FromMilliseconds(Math.Max(0, (long)ReadVarint(data, ref index)));
+                    break;
+                case 9 when wireType == 0:
+                    needAck = ReadVarint(data, ref index) != 0;
+                    break;
+                case 10 when wireType == 2:
+                    pushServer = Encoding.UTF8.GetString(ReadLengthDelimited(data, ref index));
+                    break;
+                case 11 when wireType == 2:
+                    liveCursor = Encoding.UTF8.GetString(ReadLengthDelimited(data, ref index));
                     break;
                 default:
                     SkipField(data, ref index, wireType);
@@ -127,8 +216,49 @@ internal static class DouyinDanmakuProtocol
             }
         }
 
-        return new DouyinDanmakuEnvelope(events, cursor, internalExt, pollInterval);
+        return new DouyinDanmakuEnvelope(
+            events,
+            cursor,
+            internalExt,
+            pollInterval,
+            needAck,
+            heartbeatDuration,
+            pushServer,
+            liveCursor,
+            null,
+            null);
     }
+
+    private static int GetEnvelopeScore(DouyinDanmakuEnvelope envelope)
+    {
+        var score = 0;
+        if (!string.IsNullOrWhiteSpace(envelope.Cursor))
+        {
+            score += 2;
+        }
+
+        if (!string.IsNullOrWhiteSpace(envelope.InternalExt))
+        {
+            score += 2;
+        }
+
+        if (envelope.PollInterval > TimeSpan.Zero)
+        {
+            score += 1;
+        }
+
+        if (!string.IsNullOrWhiteSpace(envelope.PushServer))
+        {
+            score += 1;
+        }
+
+        return score;
+    }
+
+    public static byte[] CreateHeartbeatFrame() => CreatePushFrame("hb");
+
+    public static byte[] CreateAckFrame(string? internalExt, string? logId) =>
+        CreatePushFrame("ack", string.IsNullOrEmpty(internalExt) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(internalExt), logId);
 
     private static DanmakuEvent? ParseEnvelopeMessage(ReadOnlySpan<byte> data)
     {
@@ -461,20 +591,131 @@ internal static class DouyinDanmakuProtocol
     private static bool LooksLikeGzip(ReadOnlySpan<byte> data) =>
         data.Length >= 2 && data[0] == 0x1F && data[1] == 0x8B;
 
-    private static byte[] Decompress(ReadOnlySpan<byte> data)
+    private static bool TryGunzip(ReadOnlySpan<byte> data, out byte[] decompressed)
     {
-        using var input = new MemoryStream(data.ToArray());
-        using var gzip = new GZipStream(input, CompressionMode.Decompress);
-        using var output = new MemoryStream();
-        gzip.CopyTo(output);
-        return output.ToArray();
+        try
+        {
+            using var input = new MemoryStream(data.ToArray());
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+            using var output = new MemoryStream();
+            gzip.CopyTo(output);
+            decompressed = output.ToArray();
+            return true;
+        }
+        catch
+        {
+            decompressed = Array.Empty<byte>();
+            return false;
+        }
+    }
+
+    private static void AddCandidate(ICollection<byte[]> candidates, byte[] candidate)
+    {
+        if (candidate.Length == 0)
+        {
+            return;
+        }
+
+        if (candidates.Any(existing => existing.AsSpan().SequenceEqual(candidate)))
+        {
+            return;
+        }
+
+        candidates.Add(candidate);
+    }
+
+    private static DouyinDanmakuEnvelope ApplyPushFrameMetadata(
+        DouyinDanmakuEnvelope envelope,
+        DouyinPushFrame? pushFrame)
+    {
+        if (pushFrame is not { } frame)
+        {
+            return envelope;
+        }
+
+        return envelope with
+        {
+            Cursor = string.IsNullOrWhiteSpace(frame.Cursor) ? envelope.Cursor : frame.Cursor,
+            InternalExt = string.IsNullOrWhiteSpace(frame.InternalExt) ? envelope.InternalExt : frame.InternalExt,
+            LogId = frame.LogId,
+            PayloadType = frame.PayloadType
+        };
+    }
+
+    private static DouyinDanmakuEnvelope CreateEmptyEnvelope(
+        string? cursor = null,
+        string? internalExt = null,
+        string? logId = null,
+        string? payloadType = null) =>
+        new([], cursor, internalExt, TimeSpan.FromSeconds(1), false, TimeSpan.Zero, null, null, logId, payloadType);
+
+    private static byte[] CreatePushFrame(string payloadType, byte[]? payload = null, string? logId = null)
+    {
+        var buffer = new List<byte>(64);
+        if (ulong.TryParse(logId, out var parsedLogId))
+        {
+            WriteVarintField(buffer, 2, parsedLogId);
+        }
+
+        WriteStringField(buffer, 7, payloadType);
+        if (payload is { Length: > 0 })
+        {
+            WriteBytesField(buffer, 8, payload);
+        }
+
+        return buffer.ToArray();
+    }
+
+    private static void WriteVarintField(ICollection<byte> buffer, int fieldNumber, ulong value)
+    {
+        WriteVarint(buffer, (ulong)((fieldNumber << 3) | 0));
+        WriteVarint(buffer, value);
+    }
+
+    private static void WriteStringField(ICollection<byte> buffer, int fieldNumber, string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        WriteBytesField(buffer, fieldNumber, bytes);
+    }
+
+    private static void WriteBytesField(ICollection<byte> buffer, int fieldNumber, byte[] value)
+    {
+        WriteVarint(buffer, (ulong)((fieldNumber << 3) | 2));
+        WriteVarint(buffer, (ulong)value.Length);
+        foreach (var item in value)
+        {
+            buffer.Add(item);
+        }
+    }
+
+    private static void WriteVarint(ICollection<byte> buffer, ulong value)
+    {
+        while (value >= 0x80)
+        {
+            buffer.Add((byte)((value & 0x7F) | 0x80));
+            value >>= 7;
+        }
+
+        buffer.Add((byte)value);
     }
 
     internal sealed record DouyinDanmakuEnvelope(
         IReadOnlyList<DanmakuEvent> Events,
         string? Cursor,
         string? InternalExt,
-        TimeSpan PollInterval);
+        TimeSpan PollInterval,
+        bool NeedAck,
+        TimeSpan HeartbeatDuration,
+        string? PushServer,
+        string? LiveCursor,
+        string? LogId,
+        string? PayloadType);
 
-    private readonly record struct DouyinPushFrame(byte[] Payload);
+    private readonly record struct DouyinPushFrame(
+        byte[] Payload,
+        bool IsGzipEncoded,
+        string? LogId,
+        string? PayloadType,
+        string? Cursor,
+        string? InternalExt);
 }

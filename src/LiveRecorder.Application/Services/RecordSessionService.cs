@@ -51,9 +51,11 @@ public sealed class RecordSessionService
         await ReconcileActiveSessionsAsync(liveRoomId, cancellationToken);
 
         var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
+        var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
+            sessions.SelectMany(static item => item.RecordTasks).Select(static item => item.Id).ToArray());
         return sessions
             .OrderByDescending(static item => item.CreatedAt)
-            .Select(RecordModelMapper.MapSession)
+            .Select(item => RecordModelMapper.MapSession(item, runtimeStates))
             .ToList();
     }
 
@@ -76,9 +78,11 @@ public sealed class RecordSessionService
         }
 
         var logs = await _systemLogService.ListAsync(recordSessionId: id, take: 500, cancellationToken: cancellationToken);
+        var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
+            session.RecordTasks.Select(static item => item.Id).ToArray());
         return new RecordSessionDetailDto
         {
-            Session = RecordModelMapper.MapSession(session),
+            Session = RecordModelMapper.MapSession(session, runtimeStates),
             Logs = logs
         };
     }
@@ -105,7 +109,9 @@ public sealed class RecordSessionService
             recordSessionId: session.Id,
             cancellationToken: cancellationToken);
 
-        return RecordModelMapper.MapSession(session);
+        var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
+            session.RecordTasks.Select(static item => item.Id).ToArray());
+        return RecordModelMapper.MapSession(session, runtimeStates);
     }
 
     public async Task<DeleteCompletedRecordTasksResultDto> DeleteAsync(

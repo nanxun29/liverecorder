@@ -7,6 +7,81 @@ public sealed class CreateLiveRoomRequest
     public string Url { get; set; } = string.Empty;
 
     public LivePlatformType? PlatformOverride { get; set; }
+
+    public string? AnchorName { get; set; }
+}
+
+public sealed class ImportLiveRoomsRequest
+{
+    public string Content { get; set; } = string.Empty;
+
+    public LivePlatformType? PlatformOverride { get; set; }
+}
+
+public sealed class ImportLiveRoomsResultDto
+{
+    public int TotalCount { get; init; }
+
+    public int SuccessCount { get; init; }
+
+    public int FailedCount { get; init; }
+
+    public int CreatedCount { get; init; }
+
+    public int UpdatedCount { get; init; }
+
+    public required IReadOnlyList<ImportLiveRoomItemResultDto> Items { get; init; }
+}
+
+public sealed class ImportLiveRoomItemResultDto
+{
+    public int LineNumber { get; init; }
+
+    public required string RawLine { get; init; }
+
+    public string? Url { get; init; }
+
+    public string? AnchorName { get; init; }
+
+    public bool Success { get; init; }
+
+    public bool Created { get; init; }
+
+    public string? ErrorMessage { get; init; }
+
+    public LiveRoomDto? LiveRoom { get; init; }
+}
+
+public sealed class BatchSetLiveRoomsEnabledRequest
+{
+    public IReadOnlyList<Guid> LiveRoomIds { get; set; } = [];
+
+    public bool IsEnabled { get; set; }
+}
+
+public sealed class BatchDeleteLiveRoomsRequest
+{
+    public IReadOnlyList<Guid> LiveRoomIds { get; set; } = [];
+}
+
+public sealed class BatchLiveRoomsResultDto
+{
+    public int RequestedCount { get; init; }
+
+    public int SuccessCount { get; init; }
+
+    public int FailedCount { get; init; }
+
+    public required IReadOnlyList<BatchLiveRoomItemResultDto> Items { get; init; }
+}
+
+public sealed class BatchLiveRoomItemResultDto
+{
+    public Guid LiveRoomId { get; init; }
+
+    public bool Success { get; init; }
+
+    public string? ErrorMessage { get; init; }
 }
 
 public sealed class LiveRoomDto
@@ -27,7 +102,15 @@ public sealed class LiveRoomDto
 
     public string? AnchorName { get; init; }
 
+    public string? AnchorId { get; init; }
+
+    public string? AvatarUrl { get; init; }
+
     public string? CoverUrl { get; init; }
+
+    public required LiveRoomSettingsOverridesDto Overrides { get; init; }
+
+    public required LiveRoomEffectiveSettingsDto EffectiveSettings { get; init; }
 
     public bool IsEnabled { get; init; }
 
@@ -43,4 +126,85 @@ public sealed class LiveRoomDto
 public sealed class SetLiveRoomEnabledRequest
 {
     public bool IsEnabled { get; set; }
+}
+
+public sealed class UpdateLiveRoomSettingsRequest
+{
+    public string? PreferredQualityOverride { get; set; }
+
+    public RecordOutputFormat? OutputFormatOverride { get; set; }
+
+    public RecordSaveMode? SaveModeOverride { get; set; }
+
+    public RecordingTemplateType? RecordingTemplateOverride { get; set; }
+
+    public int? SegmentDurationMinutesOverride { get; set; }
+
+    public bool? EnableAutoReconnectOverride { get; set; }
+
+    public int? ReconnectDelayMaxSecondsOverride { get; set; }
+
+    public int? ReadWriteTimeoutMillisecondsOverride { get; set; }
+
+    public bool? EnableDanmakuRecordingOverride { get; set; }
+
+    public bool? DanmakuIncludeNonChatEventsOverride { get; set; }
+
+    public int? DanmakuMinPollIntervalMillisecondsOverride { get; set; }
+
+    public int? DanmakuRetryDelayMaxSecondsOverride { get; set; }
+}
+
+public sealed class LiveRoomSettingsOverridesDto
+{
+    public string? PreferredQuality { get; init; }
+
+    public RecordOutputFormat? OutputFormat { get; init; }
+
+    public RecordSaveMode? SaveMode { get; init; }
+
+    public RecordingTemplateType? RecordingTemplate { get; init; }
+
+    public int? SegmentDurationMinutes { get; init; }
+
+    public bool? EnableAutoReconnect { get; init; }
+
+    public int? ReconnectDelayMaxSeconds { get; init; }
+
+    public int? ReadWriteTimeoutMilliseconds { get; init; }
+
+    public bool? EnableDanmakuRecording { get; init; }
+
+    public bool? DanmakuIncludeNonChatEvents { get; init; }
+
+    public int? DanmakuMinPollIntervalMilliseconds { get; init; }
+
+    public int? DanmakuRetryDelayMaxSeconds { get; init; }
+}
+
+public sealed class LiveRoomEffectiveSettingsDto
+{
+    public required string PreferredQuality { get; init; }
+
+    public required RecordOutputFormat OutputFormat { get; init; }
+
+    public required RecordSaveMode SaveMode { get; init; }
+
+    public required RecordingTemplateType RecordingTemplate { get; init; }
+
+    public required int SegmentDurationMinutes { get; init; }
+
+    public required bool EnableAutoReconnect { get; init; }
+
+    public required int ReconnectDelayMaxSeconds { get; init; }
+
+    public required int ReadWriteTimeoutMilliseconds { get; init; }
+
+    public required bool EnableDanmakuRecording { get; init; }
+
+    public required bool DanmakuIncludeNonChatEvents { get; init; }
+
+    public required int DanmakuMinPollIntervalMilliseconds { get; init; }
+
+    public required int DanmakuRetryDelayMaxSeconds { get; init; }
 }

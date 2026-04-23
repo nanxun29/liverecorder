@@ -91,6 +91,7 @@ public interface ISystemLogRepository
         Guid? liveRoomId = null,
         Guid? recordSessionId = null,
         Guid? recordTaskId = null,
+        SystemLogLevel? level = null,
         int take = 200,
         CancellationToken cancellationToken = default);
 

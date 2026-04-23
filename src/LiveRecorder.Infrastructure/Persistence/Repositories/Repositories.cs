@@ -257,6 +257,7 @@ public sealed class SystemLogRepository : ISystemLogRepository
         Guid? liveRoomId = null,
         Guid? recordSessionId = null,
         Guid? recordTaskId = null,
+        SystemLogLevel? level = null,
         int take = 200,
         CancellationToken cancellationToken = default)
     {
@@ -275,6 +276,11 @@ public sealed class SystemLogRepository : ISystemLogRepository
         if (recordSessionId.HasValue)
         {
             query = query.Where(item => item.RecordSessionId == recordSessionId.Value);
+        }
+
+        if (level.HasValue)
+        {
+            query = query.Where(item => item.Level == level.Value);
         }
 
         var items = await query.ToListAsync(cancellationToken);

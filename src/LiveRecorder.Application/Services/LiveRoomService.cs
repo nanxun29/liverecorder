@@ -1,6 +1,8 @@
 using LiveRecorder.Application.Abstractions.Logging;
 using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Abstractions.Platforms;
+using LiveRecorder.Application.Abstractions.Recording;
+using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Models.LiveRooms;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
@@ -12,6 +14,8 @@ public sealed class LiveRoomService
     private readonly ILiveRoomRepository _liveRoomRepository;
     private readonly ILivePlatformAdapterFactory _livePlatformAdapterFactory;
     private readonly LiveRoomStatusService _liveRoomStatusService;
+    private readonly LiveRoomRecordingSettingsResolver _liveRoomRecordingSettingsResolver;
+    private readonly ISystemSettingsService _systemSettingsService;
     private readonly StoppedOrphanRecordSessionCleanupService _stoppedOrphanRecordSessionCleanupService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ISystemLogService _systemLogService;
@@ -20,6 +24,8 @@ public sealed class LiveRoomService
         ILiveRoomRepository liveRoomRepository,
         ILivePlatformAdapterFactory livePlatformAdapterFactory,
         LiveRoomStatusService liveRoomStatusService,
+        LiveRoomRecordingSettingsResolver liveRoomRecordingSettingsResolver,
+        ISystemSettingsService systemSettingsService,
         StoppedOrphanRecordSessionCleanupService stoppedOrphanRecordSessionCleanupService,
         IUnitOfWork unitOfWork,
         ISystemLogService systemLogService)
@@ -27,6 +33,8 @@ public sealed class LiveRoomService
         _liveRoomRepository = liveRoomRepository;
         _livePlatformAdapterFactory = livePlatformAdapterFactory;
         _liveRoomStatusService = liveRoomStatusService;
+        _liveRoomRecordingSettingsResolver = liveRoomRecordingSettingsResolver;
+        _systemSettingsService = systemSettingsService;
         _stoppedOrphanRecordSessionCleanupService = stoppedOrphanRecordSessionCleanupService;
         _unitOfWork = unitOfWork;
         _systemLogService = systemLogService;
@@ -35,30 +43,146 @@ public sealed class LiveRoomService
     public async Task<IReadOnlyList<LiveRoomDto>> ListAsync(CancellationToken cancellationToken = default)
     {
         var rooms = await _liveRoomRepository.ListAsync(cancellationToken);
+        var effectiveSettings = await BuildEffectiveSettingsLookupAsync(rooms, cancellationToken);
         return rooms
             .OrderByDescending(static item => item.UpdatedAt)
-            .Select(Map)
+            .Select(item => Map(item, effectiveSettings[item.Id]))
             .ToList();
     }
 
     public async Task<LiveRoomDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var room = await _liveRoomRepository.GetByIdAsync(id, cancellationToken);
-        return room is null ? null : Map(room);
+        if (room is null)
+        {
+            return null;
+        }
+
+        var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
+        return Map(room, effectiveSettings);
     }
 
     public async Task<LiveRoomDto> CreateAsync(CreateLiveRoomRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var input = request.Url.Trim();
+        var (liveRoom, effectiveSettings, _) = await CreateOrUpdateAsync(
+            request.Url,
+            request.PlatformOverride,
+            request.AnchorName,
+            cancellationToken);
+
+        return Map(liveRoom, effectiveSettings);
+    }
+
+    public async Task<ImportLiveRoomsResultDto> ImportAsync(
+        ImportLiveRoomsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var results = new List<ImportLiveRoomItemResultDto>();
+        var lines = request.Content
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split('\n')
+            .Select((line, index) => new { RawLine = line, LineNumber = index + 1 })
+            .Where(item => !string.IsNullOrWhiteSpace(item.RawLine))
+            .ToArray();
+
+        foreach (var line in lines)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!TryParseImportLine(line.RawLine, out var url, out var anchorName, out var parseError))
+            {
+                results.Add(new ImportLiveRoomItemResultDto
+                {
+                    LineNumber = line.LineNumber,
+                    RawLine = line.RawLine,
+                    Url = url,
+                    AnchorName = anchorName,
+                    Success = false,
+                    Created = false,
+                    ErrorMessage = parseError
+                });
+                continue;
+            }
+
+            try
+            {
+                var (liveRoom, effectiveSettings, created) = await CreateOrUpdateAsync(
+                    url,
+                    request.PlatformOverride,
+                    anchorName,
+                    cancellationToken);
+
+                results.Add(new ImportLiveRoomItemResultDto
+                {
+                    LineNumber = line.LineNumber,
+                    RawLine = line.RawLine,
+                    Url = url,
+                    AnchorName = anchorName,
+                    Success = true,
+                    Created = created,
+                    LiveRoom = Map(liveRoom, effectiveSettings)
+                });
+            }
+            catch (Exception ex)
+            {
+                results.Add(new ImportLiveRoomItemResultDto
+                {
+                    LineNumber = line.LineNumber,
+                    RawLine = line.RawLine,
+                    Url = url,
+                    AnchorName = anchorName,
+                    Success = false,
+                    Created = false,
+                    ErrorMessage = ex.Message
+                });
+            }
+        }
+
+        var successCount = results.Count(static item => item.Success);
+        var createdCount = results.Count(static item => item.Success && item.Created);
+        return new ImportLiveRoomsResultDto
+        {
+            TotalCount = results.Count,
+            SuccessCount = successCount,
+            FailedCount = results.Count - successCount,
+            CreatedCount = createdCount,
+            UpdatedCount = successCount - createdCount,
+            Items = results
+        };
+    }
+
+    public async Task<string> ExportAsync(CancellationToken cancellationToken = default)
+    {
+        var rooms = await _liveRoomRepository.ListAsync(cancellationToken);
+        var lines = rooms
+            .OrderBy(static item => item.Platform)
+            .ThenBy(static item => item.AnchorName)
+            .ThenBy(static item => item.RoomId)
+            .Select(FormatExportLine)
+            .ToArray();
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private async Task<(LiveRoom LiveRoom, RecordingExecutionSettings EffectiveSettings, bool Created)> CreateOrUpdateAsync(
+        string rawInput,
+        LivePlatformType? platformOverride,
+        string? fallbackAnchorName,
+        CancellationToken cancellationToken)
+    {
+        var input = rawInput.Trim();
         if (string.IsNullOrWhiteSpace(input))
         {
             throw new InvalidOperationException("Live room URL is required.");
         }
 
-        var adapter = request.PlatformOverride.HasValue && request.PlatformOverride.Value != LivePlatformType.Unknown
-            ? _livePlatformAdapterFactory.GetByPlatform(request.PlatformOverride.Value)
+        var adapter = platformOverride.HasValue && platformOverride.Value != LivePlatformType.Unknown
+            ? _livePlatformAdapterFactory.GetByPlatform(platformOverride.Value)
             : _livePlatformAdapterFactory.GetByInput(input);
 
         var parsedRoom = await adapter.ParseRoomAsync(input, cancellationToken);
@@ -66,10 +190,12 @@ public sealed class LiveRoomService
         var now = DateTimeOffset.UtcNow;
 
         var liveRoom = await _liveRoomRepository.GetByPlatformRoomIdAsync(parsedRoom.PlatformType, parsedRoom.RoomId, cancellationToken);
+        var created = liveRoom is null;
         if (liveRoom is null)
         {
             liveRoom = new LiveRoom(parsedRoom.PlatformType, parsedRoom.SourceUrl, parsedRoom.RoomId, parsedRoom.NormalizedUrl, now);
             await _liveRoomStatusService.ApplySnapshotAsync(liveRoom, liveStatus, now, cancellationToken);
+            liveRoom.UpdateMetadata(null, fallbackAnchorName, null, null, null, now);
 
             await _liveRoomRepository.AddAsync(liveRoom, cancellationToken);
         }
@@ -78,6 +204,7 @@ public sealed class LiveRoomService
             liveRoom.UpdateSource(parsedRoom.SourceUrl, parsedRoom.NormalizedUrl, now);
             liveRoom.UpdateRoomId(parsedRoom.RoomId, now);
             await _liveRoomStatusService.ApplySnapshotAsync(liveRoom, liveStatus, now, cancellationToken);
+            liveRoom.UpdateMetadata(null, fallbackAnchorName, null, null, null, now);
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -88,7 +215,8 @@ public sealed class LiveRoomService
             liveRoomId: liveRoom.Id,
             cancellationToken: cancellationToken);
 
-        return Map(liveRoom);
+        var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(liveRoom, cancellationToken);
+        return (liveRoom, effectiveSettings, created);
     }
 
     public async Task<LiveRoomDto> RefreshStatusAsync(Guid id, CancellationToken cancellationToken = default)
@@ -111,7 +239,8 @@ public sealed class LiveRoomService
             liveRoomId: room.Id,
             cancellationToken: cancellationToken);
 
-        return Map(room);
+        var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
+        return Map(room, effectiveSettings);
     }
 
     public async Task<LiveRoomDto> SetEnabledAsync(Guid id, bool isEnabled, CancellationToken cancellationToken = default)
@@ -131,7 +260,80 @@ public sealed class LiveRoomService
             liveRoomId: room.Id,
             cancellationToken: cancellationToken);
 
-        return Map(room);
+        var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
+        return Map(room, effectiveSettings);
+    }
+
+    public async Task<BatchLiveRoomsResultDto> SetEnabledBatchAsync(
+        BatchSetLiveRoomsEnabledRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var results = new List<BatchLiveRoomItemResultDto>();
+        foreach (var liveRoomId in request.LiveRoomIds.Distinct())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                await SetEnabledAsync(liveRoomId, request.IsEnabled, cancellationToken);
+                results.Add(new BatchLiveRoomItemResultDto
+                {
+                    LiveRoomId = liveRoomId,
+                    Success = true
+                });
+            }
+            catch (Exception ex)
+            {
+                results.Add(new BatchLiveRoomItemResultDto
+                {
+                    LiveRoomId = liveRoomId,
+                    Success = false,
+                    ErrorMessage = ex.Message
+                });
+            }
+        }
+
+        return BuildBatchResult(request.LiveRoomIds.Count, results);
+    }
+
+    public async Task<LiveRoomDto> UpdateSettingsAsync(
+        Guid id,
+        UpdateLiveRoomSettingsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var room = await _liveRoomRepository.GetByIdAsync(id, cancellationToken)
+            ?? throw new KeyNotFoundException("Live room was not found.");
+
+        room.UpdateRecordingSettingsOverrides(
+            request.PreferredQualityOverride,
+            request.OutputFormatOverride,
+            request.SaveModeOverride,
+            request.RecordingTemplateOverride,
+            ClampNullable(request.SegmentDurationMinutesOverride, 1, 720),
+            request.EnableAutoReconnectOverride,
+            ClampNullable(request.ReconnectDelayMaxSecondsOverride, 1, 300),
+            ClampNullable(request.ReadWriteTimeoutMillisecondsOverride, 1000, 60000000),
+            request.EnableDanmakuRecordingOverride,
+            request.DanmakuIncludeNonChatEventsOverride,
+            ClampNullable(request.DanmakuMinPollIntervalMillisecondsOverride, 100, 60000),
+            ClampNullable(request.DanmakuRetryDelayMaxSecondsOverride, 1, 300),
+            DateTimeOffset.UtcNow);
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        await _systemLogService.WriteAsync(
+            SystemLogLevel.Info,
+            "LiveRoom",
+            $"Recording settings updated for room {room.RoomId}.",
+            liveRoomId: room.Id,
+            cancellationToken: cancellationToken);
+
+        var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
+        return Map(room, effectiveSettings);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
@@ -155,7 +357,55 @@ public sealed class LiveRoomService
             cancellationToken: cancellationToken);
     }
 
-    private static LiveRoomDto Map(LiveRoom room) => new()
+    public async Task<BatchLiveRoomsResultDto> DeleteBatchAsync(
+        BatchDeleteLiveRoomsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var results = new List<BatchLiveRoomItemResultDto>();
+        foreach (var liveRoomId in request.LiveRoomIds.Distinct())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                await DeleteAsync(liveRoomId, cancellationToken);
+                results.Add(new BatchLiveRoomItemResultDto
+                {
+                    LiveRoomId = liveRoomId,
+                    Success = true
+                });
+            }
+            catch (Exception ex)
+            {
+                results.Add(new BatchLiveRoomItemResultDto
+                {
+                    LiveRoomId = liveRoomId,
+                    Success = false,
+                    ErrorMessage = ex.Message
+                });
+            }
+        }
+
+        return BuildBatchResult(request.LiveRoomIds.Count, results);
+    }
+
+    private async Task<Dictionary<Guid, RecordingExecutionSettings>> BuildEffectiveSettingsLookupAsync(
+        IReadOnlyCollection<LiveRoom> rooms,
+        CancellationToken cancellationToken)
+    {
+        if (rooms.Count == 0)
+        {
+            return [];
+        }
+
+        var systemSettings = await _systemSettingsService.GetAsync(cancellationToken);
+
+        return rooms.ToDictionary(item => item.Id, item => _liveRoomRecordingSettingsResolver.Resolve(item, systemSettings));
+    }
+
+    private LiveRoomDto Map(LiveRoom room, RecordingExecutionSettings effectiveSettings) => new()
     {
         Id = room.Id,
         Platform = room.Platform,
@@ -165,11 +415,109 @@ public sealed class LiveRoomService
         NormalizedUrl = room.NormalizedUrl,
         Title = room.Title,
         AnchorName = room.AnchorName,
+        AnchorId = room.AnchorId,
+        AvatarUrl = room.AvatarUrl,
         CoverUrl = room.CoverUrl,
+        Overrides = _liveRoomRecordingSettingsResolver.BuildOverridesDto(room),
+        EffectiveSettings = _liveRoomRecordingSettingsResolver.BuildEffectiveDto(effectiveSettings),
         IsEnabled = room.IsEnabled,
         AvailabilityStatus = room.AvailabilityStatus,
         LastCheckedAt = room.LastCheckedAt,
         CreatedAt = room.CreatedAt,
         UpdatedAt = room.UpdatedAt
     };
+
+    private static int? ClampNullable(int? value, int min, int max) =>
+        value.HasValue ? Math.Clamp(value.Value, min, max) : null;
+
+    private static BatchLiveRoomsResultDto BuildBatchResult(
+        int requestedCount,
+        IReadOnlyList<BatchLiveRoomItemResultDto> results)
+    {
+        var successCount = results.Count(static item => item.Success);
+        return new BatchLiveRoomsResultDto
+        {
+            RequestedCount = requestedCount,
+            SuccessCount = successCount,
+            FailedCount = results.Count - successCount,
+            Items = results
+        };
+    }
+
+    private static bool TryParseImportLine(
+        string rawLine,
+        out string url,
+        out string? anchorName,
+        out string? errorMessage)
+    {
+        url = string.Empty;
+        anchorName = null;
+        errorMessage = null;
+
+        var line = rawLine.Trim();
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            errorMessage = "Import line is empty.";
+            return false;
+        }
+
+        var markerIndex = IndexOfAnchorMarker(line);
+        if (markerIndex >= 0)
+        {
+            var markerLength = line.AsSpan(markerIndex).StartsWith("主播：", StringComparison.OrdinalIgnoreCase)
+                ? "主播：".Length
+                : "主播:".Length;
+            url = line[..markerIndex].Trim().TrimEnd(',', '，', ';', '；', '\t', ' ');
+            anchorName = line[(markerIndex + markerLength)..].Trim().Trim(',', '，', ';', '；', '\t', ' ');
+        }
+        else
+        {
+            url = line.Trim().TrimEnd(',', '，', ';', '；');
+        }
+
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            errorMessage = "Import line does not contain a live room URL.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(anchorName))
+        {
+            anchorName = null;
+        }
+
+        return true;
+    }
+
+    private static int IndexOfAnchorMarker(string line)
+    {
+        var halfWidthIndex = line.IndexOf("主播:", StringComparison.OrdinalIgnoreCase);
+        var fullWidthIndex = line.IndexOf("主播：", StringComparison.OrdinalIgnoreCase);
+
+        if (halfWidthIndex < 0)
+        {
+            return fullWidthIndex;
+        }
+
+        if (fullWidthIndex < 0)
+        {
+            return halfWidthIndex;
+        }
+
+        return Math.Min(halfWidthIndex, fullWidthIndex);
+    }
+
+    private static string FormatExportLine(LiveRoom room)
+    {
+        var url = string.IsNullOrWhiteSpace(room.NormalizedUrl) ? room.SourceUrl : room.NormalizedUrl;
+        var anchorName = NormalizeSingleLine(room.AnchorName);
+        return string.IsNullOrWhiteSpace(anchorName)
+            ? NormalizeSingleLine(url)
+            : $"{NormalizeSingleLine(url)},主播: {anchorName}";
+    }
+
+    private static string NormalizeSingleLine(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : value.Trim().Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
 }

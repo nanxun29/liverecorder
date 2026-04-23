@@ -41,7 +41,13 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.RoomId).HasMaxLength(128);
             builder.Property(static x => x.Title).HasMaxLength(256);
             builder.Property(static x => x.AnchorName).HasMaxLength(128);
+            builder.Property(static x => x.AnchorId).HasMaxLength(128);
+            builder.Property(static x => x.AvatarUrl).HasMaxLength(512);
             builder.Property(static x => x.CoverUrl).HasMaxLength(512);
+            builder.Property(static x => x.PreferredQualityOverride).HasMaxLength(64);
+            builder.Property(static x => x.OutputFormatOverride).HasConversion<int?>();
+            builder.Property(static x => x.SaveModeOverride).HasConversion<int?>();
+            builder.Property(static x => x.RecordingTemplateOverride).HasConversion<int?>();
             builder.Property(static x => x.IsEnabled).HasDefaultValue(true);
             builder.Property(static x => x.HasSentLiveNotificationForCurrentSession).HasDefaultValue(false);
         });

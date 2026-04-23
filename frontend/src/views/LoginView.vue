@@ -3,11 +3,14 @@ import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { Lock, User } from "@element-plus/icons-vue";
+import { getApiErrorMessage, isBackendUnavailableError } from "@/api/client";
+import { useBackendStatus } from "@/composables/useBackendStatus";
 import { useAuthStore } from "@/stores/auth";
 
 const router = useRouter();
 const authStore = useAuthStore();
 const loading = ref(false);
+const { backendUnavailable, backendMessage } = useBackendStatus();
 
 const form = reactive({
   username: "admin",
@@ -22,7 +25,11 @@ async function handleLogin() {
     ElMessage.success("登录成功");
     await router.push({ name: "live-rooms" });
   } catch (error) {
-    ElMessage.error("登录失败，请检查账号密码");
+    ElMessage.error(
+      isBackendUnavailableError(error)
+        ? getApiErrorMessage(error)
+        : "登录失败，请检查账号密码"
+    );
   } finally {
     loading.value = false;
   }
@@ -35,20 +42,30 @@ async function handleLogin() {
       <div class="login-copy__eyebrow">Live Recorder</div>
       <h1>把直播录制做成可长期维护的系统，而不是一次性的脚本。</h1>
       <p>
-        平台适配、后台巡检、录制任务、日志和系统设置统一收口。
+        平台适配、后台巡检、录制任务、系统日志和设置统一管理。
         默认账号为 <span class="monospace">admin / Admin@123</span>。
       </p>
       <div class="login-copy__list">
-        <span>抖音 API 适配</span>
+        <span>多平台直播适配</span>
         <span>自动开播巡检</span>
         <span>ffmpeg 录制编排</span>
-        <span>邮件通知</span>
+        <span>邮件与异常通知</span>
       </div>
     </div>
 
     <el-card class="login-card surface-card" shadow="never">
+      <el-alert
+        v-if="backendUnavailable"
+        class="login-card__alert"
+        type="error"
+        :closable="false"
+        show-icon
+        title="后端服务不可用"
+        :description="backendMessage"
+      />
+
       <h3 class="section-title">登录</h3>
-      <p class="section-subtitle">进入控制台后可管理直播间、录制任务、日志和系统设置。</p>
+      <p class="section-subtitle">登录后即可进入控制台，管理直播间、录制任务、系统日志和基础设置。</p>
 
       <el-form label-position="top" @submit.prevent="handleLogin">
         <el-form-item label="用户名">
@@ -168,6 +185,11 @@ async function handleLogin() {
   padding: 14px;
 }
 
+.login-card__alert {
+  margin-bottom: 16px;
+  border-radius: 14px;
+}
+
 .login-card__submit {
   width: 100%;
   margin-top: 12px;
@@ -187,6 +209,27 @@ async function handleLogin() {
 
   .login-card {
     margin: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .login-page {
+    gap: 22px;
+    padding: 22px 14px;
+  }
+
+  .login-copy h1 {
+    margin-top: 18px;
+    font-size: clamp(30px, 10vw, 40px);
+  }
+
+  .login-copy p {
+    font-size: 14px;
+    line-height: 1.75;
+  }
+
+  .login-card {
+    padding: 8px;
   }
 }
 </style>
