@@ -1,5 +1,5 @@
 pipeline {
-    agent { label 'builder1' }
+    agent { label '构建机1' }
 
     options {
         timestamps()
