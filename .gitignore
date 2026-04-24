@@ -25,3 +25,7 @@ src/LiveRecorder.WebApi/live-recorder.db*
 *.m4s
 *.m3u8
 *.zip
+
+# Frontend source/config TypeScript files must stay trackable.
+!frontend/**/*.ts
+!frontend/**/*.tsx
