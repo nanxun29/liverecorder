@@ -184,6 +184,22 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
                 return;
             }
 
+            var reconciledStaleSessionIds = await ReconcileStaleActiveSessionsAsync(
+                dbContext,
+                ffmpegService,
+                liveRoom.Id,
+                cancellationToken);
+            foreach (var reconciledSessionId in reconciledStaleSessionIds)
+            {
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "Scheduler",
+                    "Recovered a stale active recording session before auto-start check.",
+                    liveRoomId: liveRoom.Id,
+                    recordSessionId: reconciledSessionId,
+                    cancellationToken: cancellationToken);
+            }
+
             var hasRunningSession = await dbContext.RecordSessions.AnyAsync(
                 item => item.LiveRoomId == liveRoom.Id &&
                         (item.Status == RecordSessionStatus.Starting ||
@@ -366,6 +382,41 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
 
             await ffmpegService.TryReconcileInactiveSessionAsync(activeSession.Id, cancellationToken);
         }
+    }
+
+    private static async Task<IReadOnlyList<Guid>> ReconcileStaleActiveSessionsAsync(
+        LiveRecorderDbContext dbContext,
+        IFfmpegService ffmpegService,
+        Guid liveRoomId,
+        CancellationToken cancellationToken)
+    {
+        var activeSessionIds = await dbContext.RecordSessions
+            .Where(item => item.LiveRoomId == liveRoomId &&
+                           (item.Status == RecordSessionStatus.Starting ||
+                            item.Status == RecordSessionStatus.Running ||
+                            item.Status == RecordSessionStatus.Stopping))
+            .ToListAsync(cancellationToken);
+
+        var orderedActiveSessionIds = activeSessionIds
+            .OrderBy(item => item.CreatedAt)
+            .Select(item => item.Id)
+            .ToList();
+
+        if (orderedActiveSessionIds.Count == 0)
+        {
+            return [];
+        }
+
+        var reconciledSessionIds = new List<Guid>();
+        foreach (var activeSessionId in orderedActiveSessionIds)
+        {
+            if (await ffmpegService.TryReconcileInactiveSessionAsync(activeSessionId, cancellationToken))
+            {
+                reconciledSessionIds.Add(activeSessionId);
+            }
+        }
+
+        return reconciledSessionIds;
     }
 
     private static bool IsTransientPollingException(Exception exception, CancellationToken cancellationToken)
