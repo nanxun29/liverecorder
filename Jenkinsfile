@@ -84,9 +84,9 @@ pipeline {
                       sudo docker buildx create \
                         --name ${BUILDER_NAME} \
                         --driver docker-container \
-                        --driver-opt env.http_proxy=${HTTP_PROXY} \
-                        --driver-opt env.https_proxy=${HTTPS_PROXY} \
-                        --driver-opt env.no_proxy=${NO_PROXY_DRIVER} \
+                        --driver-opt "env.http_proxy=${HTTP_PROXY}" \
+                        --driver-opt "env.https_proxy=${HTTPS_PROXY}" \
+                        --driver-opt "env.no_proxy=${NO_PROXY_DRIVER}" \
                         --use
                     fi
                     sudo docker buildx inspect --builder ${BUILDER_NAME} --bootstrap >/dev/null
@@ -120,9 +120,9 @@ pipeline {
                       sudo docker buildx create \
                         --name ${BUILDER_NAME} \
                         --driver docker-container \
-                        --driver-opt env.http_proxy=${HTTP_PROXY} \
-                        --driver-opt env.https_proxy=${HTTPS_PROXY} \
-                        --driver-opt env.no_proxy=${NO_PROXY_DRIVER} \
+                        --driver-opt "env.http_proxy=${HTTP_PROXY}" \
+                        --driver-opt "env.https_proxy=${HTTPS_PROXY}" \
+                        --driver-opt "env.no_proxy=${NO_PROXY_DRIVER}" \
                         --use
                     fi
                     sudo docker buildx inspect --builder ${BUILDER_NAME} --bootstrap >/dev/null
