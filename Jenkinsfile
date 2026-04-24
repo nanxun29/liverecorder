@@ -137,6 +137,8 @@ pipeline {
                       --pull \
                       --network host \
                       --provenance=false \
+                      --build-arg NODE_IMAGE=docker.m.daocloud.io/library/node:22-alpine \
+                      --build-arg NGINX_IMAGE=docker.m.daocloud.io/library/nginx:1.27-alpine \
                       --build-arg HTTP_PROXY=http://192.168.5.200:7890 \
                       --build-arg HTTPS_PROXY=http://192.168.5.200:7890 \
                       --build-arg NO_PROXY=127.0.0.1,localhost,reg.nxsir.cn,gitea.nxsir.cn \
