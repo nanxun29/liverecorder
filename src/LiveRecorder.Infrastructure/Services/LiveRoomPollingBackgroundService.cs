@@ -93,7 +93,14 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
                 try
                 {
                     using var notificationScope = _serviceScopeFactory.CreateScope();
+                    var logService = notificationScope.ServiceProvider.GetRequiredService<ISystemLogService>();
                     var emailNotificationService = notificationScope.ServiceProvider.GetRequiredService<IEmailNotificationService>();
+                    await logService.WriteAsync(
+                        SystemLogLevel.Error,
+                        "Scheduler",
+                        "Background live room polling failed.",
+                        ex.ToString(),
+                        cancellationToken: CancellationToken.None);
                     if (ShouldSendExceptionEmail(BuildExceptionEmailKey("background-loop", ex)))
                     {
                         await emailNotificationService.SendExceptionAsync(
