@@ -80,6 +80,7 @@ pipeline {
                       sudo docker buildx create \
                         --name ${BUILDER_NAME} \
                         --driver docker-container \
+                        --driver-opt network=host \
                         --driver-opt 'env.HTTP_PROXY=http://192.168.5.200:7890' \
                         --driver-opt 'env.HTTPS_PROXY=http://192.168.5.200:7890' \
                         --driver-opt 'env.NO_PROXY=reg.nxsir.cn' \
@@ -119,6 +120,7 @@ pipeline {
                       sudo docker buildx create \
                         --name ${BUILDER_NAME} \
                         --driver docker-container \
+                        --driver-opt network=host \
                         --driver-opt 'env.HTTP_PROXY=http://192.168.5.200:7890' \
                         --driver-opt 'env.HTTPS_PROXY=http://192.168.5.200:7890' \
                         --driver-opt 'env.NO_PROXY=reg.nxsir.cn' \
