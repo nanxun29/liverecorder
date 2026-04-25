@@ -407,11 +407,11 @@ onMounted(loadDetailAndPreview);
   gap: 16px;
   margin-bottom: 18px;
   padding-bottom: 18px;
-  border-bottom: 1px solid rgba(82, 74, 63, 0.08);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .preview-meta {
-  color: #7c7367;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -425,8 +425,8 @@ onMounted(loadDetailAndPreview);
   width: 100%;
   max-height: 560px;
   border-radius: 12px;
-  background: #111;
-  box-shadow: 0 18px 36px rgba(17, 17, 17, 0.18);
+  background: #09121d;
+  box-shadow: var(--shadow-card);
 }
 
 .preview-empty {
@@ -435,9 +435,9 @@ onMounted(loadDetailAndPreview);
   min-height: 260px;
   padding: 24px;
   border-radius: 12px;
-  border: 1px dashed rgba(117, 104, 86, 0.2);
-  color: #766d61;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.76), rgba(246, 243, 238, 0.78));
+  border: 1px dashed var(--border-base);
+  color: var(--text-muted);
+  background: var(--surface-muted);
 }
 
 .detail-postprocess {
@@ -448,18 +448,18 @@ onMounted(loadDetailAndPreview);
 .detail-postprocess__stage {
   font-size: 13px;
   font-weight: 600;
-  color: #31465b;
+  color: var(--text-primary);
 }
 
 .detail-postprocess__detail {
   font-size: 12px;
-  color: #6c7a86;
+  color: var(--text-secondary);
   line-height: 1.4;
 }
 
 .log-detail {
   font-size: 12px;
-  color: #6d665b;
+  color: var(--text-secondary);
 }
 
 @media (max-width: 768px) {

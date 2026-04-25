@@ -28,6 +28,10 @@ export interface LiveRoom {
   effectiveSettings: LiveRoomEffectiveSettings;
   isEnabled: boolean;
   availabilityStatus: number;
+  lastAutoStartDecisionCode?: string;
+  lastAutoStartDecisionSummary?: string;
+  lastAutoStartDecisionDetail?: string;
+  lastAutoStartDecisionAt?: string;
   lastCheckedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -187,7 +191,118 @@ export interface RecordPreviewTicket {
 
 export interface RecordSessionDetail {
   session: RecordSession;
+  timeline: RecordSessionTimeline;
   logs: SystemLog[];
+}
+
+export interface RecordSessionTimeline {
+  anchorAt: string;
+  totalDurationSeconds: number;
+  segments: RecordSessionTimelineSegment[];
+  events: RecordSessionTimelineEvent[];
+  heatBuckets: RecordSessionHeatBucket[];
+}
+
+export interface RecordSessionTimelineSegment {
+  recordTaskId: string;
+  segmentIndex: number;
+  status: number;
+  startedAt: string;
+  endedAt: string;
+  offsetSeconds: number;
+  durationSeconds: number;
+  label?: string;
+  detail?: string;
+}
+
+export interface RecordSessionTimelineEvent {
+  id: string;
+  layer: string;
+  title: string;
+  detail?: string;
+  recordTaskId?: string;
+  segmentIndex?: number;
+  level?: number;
+  occurredAt: string;
+  offsetSeconds: number;
+}
+
+export interface RecordSessionHeatBucket {
+  recordTaskId: string;
+  segmentIndex: number;
+  bucketStartedAt: string;
+  offsetSeconds: number;
+  durationSeconds: number;
+  messageCount: number;
+}
+
+export interface DailyReviewReport {
+  date: string;
+  utcOffsetMinutes: number;
+  windowStartUtc: string;
+  windowEndUtc: string;
+  summary: DailyReviewSummary;
+  rooms: DailyReviewRoom[];
+  highlights: DailyReviewSessionHighlight[];
+  moments: DailyReviewMoment[];
+}
+
+export interface DailyReviewSummary {
+  activeLiveRoomCount: number;
+  sessionCount: number;
+  segmentCount: number;
+  totalDurationSeconds: number;
+  warningCount: number;
+  errorCount: number;
+  totalDanmakuCount: number;
+}
+
+export interface DailyReviewRoom {
+  liveRoomId: string;
+  platformName: string;
+  roomId: string;
+  title?: string;
+  anchorName?: string;
+  sessionCount: number;
+  segmentCount: number;
+  totalDurationSeconds: number;
+  warningCount: number;
+  errorCount: number;
+  danmakuCount: number;
+}
+
+export interface DailyReviewSessionHighlight {
+  key: string;
+  label: string;
+  recordSessionId: string;
+  liveRoomId: string;
+  platformName: string;
+  roomId: string;
+  liveRoomTitle: string;
+  anchorName?: string;
+  status: number;
+  segmentCount: number;
+  durationSeconds: number;
+  danmakuCount: number;
+  warningCount: number;
+  errorCount: number;
+  startedAt?: string;
+  endedAt?: string;
+  summary?: string;
+}
+
+export interface DailyReviewMoment {
+  liveRoomId: string;
+  recordSessionId: string;
+  recordTaskId: string;
+  segmentIndex: number;
+  platformName: string;
+  roomId: string;
+  liveRoomTitle: string;
+  anchorName?: string;
+  bucketStartedAt: string;
+  bucketEndedAt: string;
+  danmakuCount: number;
 }
 
 export interface SystemSettings {
@@ -205,6 +320,9 @@ export interface SystemSettings {
   enableStorageGuard: boolean;
   pauseRecordingWhenFreeSpaceBelowMegabytes: number;
   resumeRecordingWhenFreeSpaceAboveMegabytes: number;
+  enableRetentionCleanup: boolean;
+  retentionDays: number;
+  retentionDeleteFiles: boolean;
   enableAutoReconnect: boolean;
   reconnectDelayMaxSeconds: number;
   readWriteTimeoutMilliseconds: number;
@@ -241,9 +359,88 @@ export interface SystemSettings {
   emailLiveStartedBodyTemplateHtml: string;
   emailExceptionSubjectTemplate: string;
   emailExceptionBodyTemplateHtml: string;
+  enableWebhookNotification: boolean;
+  webhookUrl: string;
+  webhookHeaders: string;
+  webhookTimeoutSeconds: number;
+  notifyWebhookOnLiveStarted: boolean;
+  notifyWebhookOnException: boolean;
   douyinUserAgent: string;
   douyinReferer: string;
   douyinCookie: string;
+}
+
+export interface EventScriptTestResult {
+  success: boolean;
+  message: string;
+  detail?: string;
+  customLogOutput?: string;
+}
+
+export interface WebhookTestResult {
+  success: boolean;
+  message: string;
+  detail?: string;
+}
+
+export interface RetentionCleanupResult {
+  deletedSessionCount: number;
+  deletedTaskCount: number;
+  deletedResultCount: number;
+  deletedLogCount: number;
+  deletedFileCount: number;
+  deletedDanmakuFileCount: number;
+  warnings: string[];
+}
+
+export interface RecoveryOverview {
+  storage: StorageGuardStatus;
+  liveRooms: RecoverableLiveRoom[];
+  finalizations: RecoverableFinalization[];
+}
+
+export interface StorageGuardStatus {
+  isEnabled: boolean;
+  hasEnoughSpace: boolean;
+  checkedPath: string;
+  availableBytes: number;
+  requiredBytes: number;
+  message: string;
+}
+
+export interface RecoverableLiveRoom {
+  liveRoomId: string;
+  platformName: string;
+  roomId: string;
+  title?: string;
+  anchorName?: string;
+  lastAutoStartDecisionCode?: string;
+  lastAutoStartDecisionSummary?: string;
+  lastAutoStartDecisionDetail?: string;
+  lastAutoStartDecisionAt?: string;
+  lastCheckedAt?: string;
+}
+
+export interface RecoverableFinalization {
+  recordTaskId: string;
+  recordSessionId: string;
+  liveRoomId: string;
+  liveRoomTitle: string;
+  roomId: string;
+  platformName: string;
+  segmentIndex: number;
+  status: number;
+  outputFilePath?: string;
+  reason?: string;
+  createdAt: string;
+  endedAt?: string;
+}
+
+export interface RecoveryActionResult {
+  requestedCount: number;
+  successCount: number;
+  failedCount: number;
+  messages: string[];
 }
 
 export const availabilityLabelMap: Record<number, string> = {
@@ -286,4 +483,20 @@ export const recordingTemplateLabelMap: Record<number, string> = {
   0: "Stream Copy",
   1: "Balanced MP4",
   2: "Archive TS"
+};
+
+export const autoStartDecisionLabelMap: Record<string, string> = {
+  started: "Started",
+  skipped_disabled: "Disabled",
+  skipped_storage: "Low Storage",
+  skipped_active_session: "Active Session",
+  skipped_offline: "Offline",
+  failed_startup: "Startup Failed"
+};
+
+export const platformLabelMap: Record<number, string> = {
+  0: "Unknown",
+  1: "Douyin",
+  2: "Bilibili",
+  3: "Huya"
 };

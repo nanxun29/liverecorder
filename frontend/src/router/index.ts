@@ -6,7 +6,10 @@ const MainLayout = () => import("@/components/layout/MainLayout.vue");
 const LiveRoomsView = () => import("@/views/LiveRoomsView.vue");
 const RecordTasksView = () => import("@/views/RecordTasksView.vue");
 const RecordTaskDetailView = () => import("@/views/RecordTaskDetailView.vue");
+const RecordSessionDetailView = () => import("@/views/RecordSessionDetailView.vue");
+const DailyReviewsView = () => import("@/views/DailyReviewsView.vue");
 const LogsView = () => import("@/views/LogsView.vue");
+const RecoveryView = () => import("@/views/RecoveryView.vue");
 const SettingsView = () => import("@/views/SettingsView.vue");
 
 const router = createRouter({
@@ -43,9 +46,25 @@ const router = createRouter({
           props: true
         },
         {
+          path: "record-sessions/:id",
+          name: "record-session-detail",
+          component: RecordSessionDetailView,
+          props: true
+        },
+        {
+          path: "daily-reviews",
+          name: "daily-reviews",
+          component: DailyReviewsView
+        },
+        {
           path: "logs",
           name: "logs",
           component: LogsView
+        },
+        {
+          path: "recovery",
+          name: "recovery",
+          component: RecoveryView
         },
         {
           path: "settings",

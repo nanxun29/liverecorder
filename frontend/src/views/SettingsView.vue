@@ -2,12 +2,33 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import apiClient, { getApiErrorMessage } from "@/api/client";
-import type { SystemSettings } from "@/types";
+import type {
+  EventScriptTestResult,
+  RetentionCleanupResult,
+  SystemSettings,
+  WebhookTestResult
+} from "@/types";
 import { outputFormatLabelMap, recordingTemplateLabelMap, saveModeLabelMap } from "@/types";
+
+type ScriptEventType = "live_started" | "live_ended" | "segment_completed";
 
 const loading = ref(false);
 const saving = ref(false);
 const testingEmail = ref(false);
+const testingWebhook = ref(false);
+const runningRetentionCleanup = ref(false);
+const scriptTesting = reactive<Record<ScriptEventType, boolean>>({
+  live_started: false,
+  live_ended: false,
+  segment_completed: false
+});
+const scriptTestResults = reactive<Record<ScriptEventType, EventScriptTestResult | null>>({
+  live_started: null,
+  live_ended: null,
+  segment_completed: null
+});
+const webhookTestResult = ref<WebhookTestResult | null>(null);
+const retentionCleanupResult = ref<RetentionCleanupResult | null>(null);
 const loadError = ref("");
 
 const form = reactive<SystemSettings>({
@@ -25,6 +46,9 @@ const form = reactive<SystemSettings>({
   enableStorageGuard: true,
   pauseRecordingWhenFreeSpaceBelowMegabytes: 1024,
   resumeRecordingWhenFreeSpaceAboveMegabytes: 4096,
+  enableRetentionCleanup: false,
+  retentionDays: 30,
+  retentionDeleteFiles: false,
   enableAutoReconnect: true,
   reconnectDelayMaxSeconds: 5,
   readWriteTimeoutMilliseconds: 15000000,
@@ -84,6 +108,12 @@ const form = reactive<SystemSettings>({
   </ul>
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>`,
+  enableWebhookNotification: false,
+  webhookUrl: "",
+  webhookHeaders: "",
+  webhookTimeoutSeconds: 15,
+  notifyWebhookOnLiveStarted: true,
+  notifyWebhookOnException: true,
   douyinUserAgent: "",
   douyinReferer: "https://live.douyin.com/",
   douyinCookie: ""
@@ -127,14 +157,27 @@ const eventScriptEnvironmentExamples = [
   { name: "LIVE_RECORDER_LIVE_ROOM_ID", example: "6f73a2f2-1d4c-4e7a-a9b1-3d29d54ed901", scope: "全部事件" },
   { name: "LIVE_RECORDER_ROOM_ID", example: "676493068539", scope: "全部事件" },
   { name: "LIVE_RECORDER_TITLE", example: "今晚划水聊天", scope: "全部事件" },
-  { name: "LIVE_RECORDER_ANCHOR", example: "布莱克", scope: "全部事件" },
+  { name: "LIVE_RECORDER_ANCHOR", example: "布莱克🌊", scope: "全部事件" },
   { name: "LIVE_RECORDER_SOURCE_URL", example: "https://live.douyin.com/676493068539", scope: "全部事件" },
   { name: "LIVE_RECORDER_OCCURRED_AT_UTC", example: "2026-04-25T12:34:56.7890000+00:00", scope: "全部事件" },
+  {
+    name: "LIVE_RECORDER_SCRIPT_LOG_PATH",
+    example: "/tmp/live-recorder-script-log-7a13c2c5e5cd4f2d8ec2c3b2d5f3f1aa.txt",
+    scope: "全部事件"
+  },
   { name: "LIVE_RECORDER_RECORD_SESSION_ID", example: "8e2e9c64-b8f6-4d15-b6cb-1d4ce0adab77", scope: "仅分片完成" },
   { name: "LIVE_RECORDER_RECORD_TASK_ID", example: "2a4810a2-7ef4-4a22-90d4-0211b90cc54c", scope: "仅分片完成" },
   { name: "LIVE_RECORDER_SEGMENT_INDEX", example: "1", scope: "仅分片完成" },
-  { name: "LIVE_RECORDER_SEGMENT_FILE_PATH", example: "/app/records/Douyin/布莱克/2026-04-25/203000_今晚划水聊天__00001.mp4", scope: "仅分片完成" },
-  { name: "LIVE_RECORDER_DANMAKU_FILE_PATH", example: "/app/records/Douyin/布莱克/2026-04-25/203000_今晚划水聊天__00001.xml", scope: "仅分片完成" },
+  {
+    name: "LIVE_RECORDER_SEGMENT_FILE_PATH",
+    example: "/app/records/Douyin/布莱克🌊/2026-04-25/203000_今晚划水聊天__00001.mp4",
+    scope: "仅分片完成"
+  },
+  {
+    name: "LIVE_RECORDER_DANMAKU_FILE_PATH",
+    example: "/app/records/Douyin/布莱克🌊/2026-04-25/203000_今晚划水聊天__00001.xml",
+    scope: "仅分片完成"
+  },
   { name: "LIVE_RECORDER_DURATION_SECONDS", example: "2185.1", scope: "仅分片完成" },
   { name: "LIVE_RECORDER_FILE_SIZE_BYTES", example: "734003200", scope: "仅分片完成" },
   { name: "LIVE_RECORDER_TASK_STATUS", example: "Completed", scope: "仅分片完成" },
@@ -149,6 +192,8 @@ const eventScriptModeOptions = [
 const canSendTestEmail = computed(() =>
   Boolean(form.emailSmtpHost.trim() && form.emailFromAddress.trim() && form.emailToAddresses.trim())
 );
+
+const canSendTestWebhook = computed(() => Boolean(form.webhookUrl.trim()));
 
 const segmentedExamplePath = computed(() => {
   const extension = form.defaultOutputFormat === 1 ? "ts" : "mp4";
@@ -206,12 +251,119 @@ async function sendTestEmail() {
     });
 
     ElMessage.success("测试邮件已发送，请检查收件箱");
-  } catch (error: any) {
-    const message = error?.response?.data?.message ?? error?.message ?? "测试邮件发送失败";
-    ElMessage.error(message);
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "测试邮件发送失败"));
   } finally {
     testingEmail.value = false;
   }
+}
+
+async function testEventScript(eventType: ScriptEventType) {
+  scriptTesting[eventType] = true;
+
+  try {
+    const { data } = await apiClient.post<EventScriptTestResult>("/settings/test-event-script", buildScriptTestRequest(eventType));
+    scriptTestResults[eventType] = data;
+    ElMessage[data.success ? "success" : "warning"](data.message);
+  } catch (error) {
+    const result: EventScriptTestResult = {
+      success: false,
+      message: getApiErrorMessage(error, "事件脚本测试失败")
+    };
+    scriptTestResults[eventType] = result;
+    ElMessage.error(result.message);
+  } finally {
+    scriptTesting[eventType] = false;
+  }
+}
+
+async function testWebhook() {
+  testingWebhook.value = true;
+
+  try {
+    const { data } = await apiClient.post<WebhookTestResult>("/settings/test-webhook", {
+      webhookUrl: form.webhookUrl,
+      webhookHeaders: form.webhookHeaders,
+      webhookTimeoutSeconds: form.webhookTimeoutSeconds
+    });
+    webhookTestResult.value = data;
+    ElMessage[data.success ? "success" : "warning"](data.message);
+  } catch (error) {
+    const result: WebhookTestResult = {
+      success: false,
+      message: getApiErrorMessage(error, "Webhook 测试失败")
+    };
+    webhookTestResult.value = result;
+    ElMessage.error(result.message);
+  } finally {
+    testingWebhook.value = false;
+  }
+}
+
+async function runRetentionCleanup() {
+  runningRetentionCleanup.value = true;
+
+  try {
+    const { data } = await apiClient.post<RetentionCleanupResult>("/settings/retention/run-now");
+    retentionCleanupResult.value = data;
+    ElMessage.success("保留清理已执行");
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "保留清理执行失败"));
+  } finally {
+    runningRetentionCleanup.value = false;
+  }
+}
+
+function buildScriptTestRequest(eventType: ScriptEventType) {
+  if (eventType === "live_started") {
+    return {
+      eventType,
+      scriptMode: form.liveStartedScriptMode,
+      scriptPath: form.liveStartedScriptPath,
+      scriptContent: form.liveStartedScriptContent,
+      timeoutSeconds: form.eventScriptTimeoutSeconds
+    };
+  }
+
+  if (eventType === "live_ended") {
+    return {
+      eventType,
+      scriptMode: form.liveEndedScriptMode,
+      scriptPath: form.liveEndedScriptPath,
+      scriptContent: form.liveEndedScriptContent,
+      timeoutSeconds: form.eventScriptTimeoutSeconds
+    };
+  }
+
+  return {
+    eventType,
+    scriptMode: form.segmentCompletedScriptMode,
+    scriptPath: form.segmentCompletedScriptPath,
+    scriptContent: form.segmentCompletedScriptContent,
+    timeoutSeconds: form.eventScriptTimeoutSeconds
+  };
+}
+
+function canTestScript(eventType: ScriptEventType) {
+  if (eventType === "live_started") {
+    return form.liveStartedScriptMode === "inline"
+      ? Boolean(form.liveStartedScriptContent.trim())
+      : Boolean(form.liveStartedScriptPath.trim());
+  }
+
+  if (eventType === "live_ended") {
+    return form.liveEndedScriptMode === "inline"
+      ? Boolean(form.liveEndedScriptContent.trim())
+      : Boolean(form.liveEndedScriptPath.trim());
+  }
+
+  return form.segmentCompletedScriptMode === "inline"
+    ? Boolean(form.segmentCompletedScriptContent.trim())
+    : Boolean(form.segmentCompletedScriptPath.trim());
+}
+
+function scriptTestStateType(result?: EventScriptTestResult | null) {
+  return result?.success ? "success" : "warning";
 }
 
 onMounted(loadSettings);
@@ -223,7 +375,7 @@ onMounted(loadSettings);
       <div>
         <h1 class="page-title">系统设置</h1>
         <p class="page-subtitle">
-          配置录制参数、路径模板、弹幕录制、后台巡检和邮件通知。测试邮件会直接使用当前表单值，不要求先保存。
+          录制、巡检、脚本、Webhook、邮件和保留清理都集中在这里。脚本测试、Webhook 测试和邮件测试都会直接使用当前表单值，不要求先保存。
         </p>
       </div>
 
@@ -235,7 +387,7 @@ onMounted(loadSettings);
     <div class="settings-grid" v-loading="loading">
       <el-card class="surface-card settings-card" shadow="never">
         <h3 class="section-title">录制基础</h3>
-        <p class="section-subtitle">默认清晰度、输出格式、分段时长、ffmpeg 模板和网络容错参数统一在这里维护。</p>
+        <p class="section-subtitle">默认清晰度、输出格式、分段时长、ffmpeg 模板和网络容错参数统一维护在这里。</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
@@ -245,7 +397,7 @@ onMounted(loadSettings);
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="录制输出根目录">
+              <el-form-item label="输出根目录">
                 <el-input v-model="form.outputRoot" />
               </el-form-item>
             </el-col>
@@ -255,7 +407,7 @@ onMounted(loadSettings);
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="直播保存格式">
+              <el-form-item label="输出格式">
                 <el-select v-model="form.defaultOutputFormat">
                   <el-option
                     v-for="(label, value) in outputFormatLabelMap"
@@ -296,7 +448,7 @@ onMounted(loadSettings);
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="同时转码任务数">
+              <el-form-item label="并发转码任务数">
                 <el-input-number v-model="form.maxConcurrentFfmpegTranscodeTasks" :min="1" :max="16" />
               </el-form-item>
             </el-col>
@@ -326,17 +478,17 @@ onMounted(loadSettings);
 
       <el-card class="surface-card settings-card" shadow="never">
         <h3 class="section-title">存储保护</h3>
-        <p class="section-subtitle">磁盘空间低于暂停阈值时会停止活跃录制并暂停 MP4 转码；空间恢复到恢复阈值后，后台巡检会重新启动录制并补转码。</p>
+        <p class="section-subtitle">低于暂停阈值时暂停录制和 MP4 转码，高于恢复阈值后后台会继续处理。</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="启用存储空间保护">
+              <el-form-item label="启用存储保护">
                 <el-switch v-model="form.enableStorageGuard" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="低于该空间暂停录制（MB）">
+              <el-form-item label="低于此空间暂停（MB）">
                 <el-input-number
                   v-model="form.pauseRecordingWhenFreeSpaceBelowMegabytes"
                   :min="0"
@@ -346,7 +498,7 @@ onMounted(loadSettings);
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="高于该空间恢复录制/转码（MB）">
+              <el-form-item label="高于此空间恢复（MB）">
                 <el-input-number
                   v-model="form.resumeRecordingWhenFreeSpaceAboveMegabytes"
                   :min="0"
@@ -359,13 +511,58 @@ onMounted(loadSettings);
         </el-form>
 
         <div class="helper-panel">
-          恢复阈值建议大于暂停阈值，避免磁盘空间在临界值附近反复暂停和恢复。MP4 转码会额外预留源 TS 文件大小，避免再次出现 No space left on device。
+          恢复阈值建议高于暂停阈值，避免磁盘空间在临界值附近反复抖动。MP4 转码会额外占用中间 TS 文件空间。
+        </div>
+      </el-card>
+
+      <el-card class="surface-card settings-card" shadow="never">
+        <h3 class="section-title">保留清理</h3>
+        <p class="section-subtitle">统一按天数清理非活动会话、任务、结果和系统日志。可选同时删除视频与弹幕文件。</p>
+
+        <el-form label-position="top">
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="启用自动清理">
+                <el-switch v-model="form.enableRetentionCleanup" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="保留天数">
+                <el-input-number v-model="form.retentionDays" :min="1" :max="3650" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="删除磁盘文件">
+                <el-switch v-model="form.retentionDeleteFiles" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </el-form>
+
+        <div class="action-strip">
+          <div class="helper-text">立即执行会直接使用当前表单里的保留天数和是否删文件配置，不要求先保存。</div>
+          <el-button :loading="runningRetentionCleanup" @click="runRetentionCleanup">立即执行一次清理</el-button>
+        </div>
+
+        <div v-if="retentionCleanupResult" class="test-result" :class="retentionCleanupResult.warnings.length ? 'test-result--warning' : 'test-result--success'">
+          <div class="test-result__title">最近一次清理结果</div>
+          <div class="test-result__meta">
+            sessions={{ retentionCleanupResult.deletedSessionCount }} ·
+            tasks={{ retentionCleanupResult.deletedTaskCount }} ·
+            results={{ retentionCleanupResult.deletedResultCount }} ·
+            logs={{ retentionCleanupResult.deletedLogCount }} ·
+            files={{ retentionCleanupResult.deletedFileCount }} ·
+            danmaku={{ retentionCleanupResult.deletedDanmakuFileCount }}
+          </div>
+          <ul v-if="retentionCleanupResult.warnings.length" class="test-result__list">
+            <li v-for="warning in retentionCleanupResult.warnings" :key="warning">{{ warning }}</li>
+          </ul>
         </div>
       </el-card>
 
       <el-card class="surface-card settings-card" shadow="never">
         <h3 class="section-title">弹幕录制</h3>
-        <p class="section-subtitle">控制是否并行录制弹幕 XML、是否保留非聊天事件，以及轮询和失败重连节奏。</p>
+        <p class="section-subtitle">控制是否并行录制弹幕 XML、是否保留非聊天事件，以及轮询与重试节奏。</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
@@ -401,15 +598,11 @@ onMounted(loadSettings);
             </el-col>
           </el-row>
         </el-form>
-
-        <div class="helper-panel">
-          XML 文件会继续与视频同 stem 保存，不额外新增单独的弹幕路径模板。关闭“记录非聊天事件”后，只会保留聊天 <code>&lt;d&gt;</code> 节点。
-        </div>
       </el-card>
 
-      <el-card class="surface-card settings-card" shadow="never">
+      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">路径模板</h3>
-        <p class="section-subtitle">目录层级和文件名都支持变量。分段模式不再强制多建一层目录，是否分出子目录完全由模板决定。</p>
+        <p class="section-subtitle">目录和文件名都支持变量。分段模式下是否额外拆目录，完全由模板自己决定。</p>
 
         <el-form label-position="top">
           <el-form-item label="目录模板">
@@ -438,7 +631,7 @@ onMounted(loadSettings);
         </div>
 
         <div class="helper-panel">
-          `{fileStem}` 只用于目录模板，表示按文件模板渲染后的基础文件名；`{segmentSuffix}` 只用于文件模板，分段模式下会渲染为 `_00001` 这类后缀，单文件模式下为空。
+          <code>{fileStem}</code> 只用于目录模板，表示按文件模板渲染后的基础名；<code>{segmentSuffix}</code> 只用于文件名模板，分段模式下会展开成 <code>_00001</code> 这类后缀，单文件模式下为空。
         </div>
 
         <div class="token-list">
@@ -448,7 +641,7 @@ onMounted(loadSettings);
 
       <el-card class="surface-card settings-card" shadow="never">
         <h3 class="section-title">后台巡检</h3>
-        <p class="section-subtitle">控制是否定时检测直播状态，并在开播后自动创建录制任务。</p>
+        <p class="section-subtitle">控制是否定时检查直播状态，并在发现开播后自动创建录制任务。</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
@@ -473,7 +666,9 @@ onMounted(loadSettings);
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">事件脚本</h3>
-        <p class="section-subtitle">主播开播、下播、分片完成时可执行自定义脚本。脚本通过环境变量获取上下文，分片完成时可读取 LIVE_RECORDER_SEGMENT_FILE_PATH。</p>
+        <p class="section-subtitle">
+          开播、下播、分片完成时都可以执行脚本。脚本支持路径模式和直接填写文本模式；测试按钮会直接用当前表单值执行，不要求先保存。
+        </p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
@@ -484,111 +679,182 @@ onMounted(loadSettings);
             </el-col>
             <el-col :span="8">
               <el-form-item label="脚本超时（秒）">
-                <el-input-number
-                  v-model="form.eventScriptTimeoutSeconds"
-                  :min="1"
-                  :max="3600"
-                  :disabled="!form.enableEventScripts"
-                />
+                <el-input-number v-model="form.eventScriptTimeoutSeconds" :min="1" :max="3600" />
               </el-form-item>
-            </el-col>
-            <el-col :span="24">
-              <div class="event-script-section">
-                <div class="event-script-section__header">
-                  <h4 class="event-script-section__title">开播</h4>
-                  <el-radio-group v-model="form.liveStartedScriptMode" size="small" :disabled="!form.enableEventScripts">
-                    <el-radio-button
-                      v-for="option in eventScriptModeOptions"
-                      :key="`live-started-${option.value}`"
-                      :label="option.value">
-                      {{ option.label }}
-                    </el-radio-button>
-                  </el-radio-group>
-                </div>
-                <el-form-item v-if="form.liveStartedScriptMode === 'path'" label="开播脚本路径">
-                  <el-input
-                    v-model="form.liveStartedScriptPath"
-                    :disabled="!form.enableEventScripts"
-                    placeholder="/app/scripts/live-started.sh" />
-                </el-form-item>
-                <el-form-item v-else label="开播脚本文本">
-                  <el-input
-                    v-model="form.liveStartedScriptContent"
-                    :disabled="!form.enableEventScripts"
-                    type="textarea"
-                    :rows="6"
-                    placeholder='echo "started: $LIVE_RECORDER_ROOM_ID"' />
-                </el-form-item>
-              </div>
-            </el-col>
-            <el-col :span="24">
-              <div class="event-script-section">
-                <div class="event-script-section__header">
-                  <h4 class="event-script-section__title">下播</h4>
-                  <el-radio-group v-model="form.liveEndedScriptMode" size="small" :disabled="!form.enableEventScripts">
-                    <el-radio-button
-                      v-for="option in eventScriptModeOptions"
-                      :key="`live-ended-${option.value}`"
-                      :label="option.value">
-                      {{ option.label }}
-                    </el-radio-button>
-                  </el-radio-group>
-                </div>
-                <el-form-item v-if="form.liveEndedScriptMode === 'path'" label="下播脚本路径">
-                  <el-input
-                    v-model="form.liveEndedScriptPath"
-                    :disabled="!form.enableEventScripts"
-                    placeholder="/app/scripts/live-ended.sh" />
-                </el-form-item>
-                <el-form-item v-else label="下播脚本文本">
-                  <el-input
-                    v-model="form.liveEndedScriptContent"
-                    :disabled="!form.enableEventScripts"
-                    type="textarea"
-                    :rows="6"
-                    placeholder='echo "ended: $LIVE_RECORDER_ROOM_ID"' />
-                </el-form-item>
-              </div>
-            </el-col>
-            <el-col :span="24">
-              <div class="event-script-section">
-                <div class="event-script-section__header">
-                  <h4 class="event-script-section__title">分片完成</h4>
-                  <el-radio-group v-model="form.segmentCompletedScriptMode" size="small" :disabled="!form.enableEventScripts">
-                    <el-radio-button
-                      v-for="option in eventScriptModeOptions"
-                      :key="`segment-completed-${option.value}`"
-                      :label="option.value">
-                      {{ option.label }}
-                    </el-radio-button>
-                  </el-radio-group>
-                </div>
-                <el-form-item v-if="form.segmentCompletedScriptMode === 'path'" label="分片完成脚本路径">
-                  <el-input
-                    v-model="form.segmentCompletedScriptPath"
-                    :disabled="!form.enableEventScripts"
-                    placeholder="/app/scripts/segment-completed.sh" />
-                </el-form-item>
-                <el-form-item v-else label="分片完成脚本文本">
-                  <el-input
-                    v-model="form.segmentCompletedScriptContent"
-                    :disabled="!form.enableEventScripts"
-                    type="textarea"
-                    :rows="8"
-                    placeholder='echo "$LIVE_RECORDER_SEGMENT_FILE_PATH"' />
-                </el-form-item>
-              </div>
             </el-col>
           </el-row>
         </el-form>
 
-        <div class="helper-panel">
-          <div class="event-script-help__intro">
-            开播/下播脚本会带“全部事件”里的变量；分片完成脚本会额外带分片路径、弹幕路径、时长、文件大小、任务状态这些值。取不到时会传空字符串。
+        <div class="event-script-grid">
+          <div class="event-script-section">
+            <div class="event-script-section__header">
+              <div>
+                <h4 class="event-script-section__title">开播</h4>
+                <p class="event-script-section__subtitle">房间首次进入在线状态时触发。</p>
+              </div>
+              <div class="event-script-section__actions">
+                <el-radio-group v-model="form.liveStartedScriptMode" size="small">
+                  <el-radio-button
+                    v-for="option in eventScriptModeOptions"
+                    :key="`live-started-${option.value}`"
+                    :label="option.value"
+                  >
+                    {{ option.label }}
+                  </el-radio-button>
+                </el-radio-group>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="scriptTesting.live_started"
+                  :disabled="!canTestScript('live_started')"
+                  @click="testEventScript('live_started')"
+                >
+                  测试脚本
+                </el-button>
+              </div>
+            </div>
+            <el-form-item v-if="form.liveStartedScriptMode === 'path'" label="脚本路径">
+              <el-input v-model="form.liveStartedScriptPath" placeholder="/app/scripts/live-started.sh" />
+            </el-form-item>
+            <el-form-item v-else label="脚本文本">
+              <el-input
+                v-model="form.liveStartedScriptContent"
+                type="textarea"
+                :rows="6"
+                placeholder='echo "started: $LIVE_RECORDER_ROOM_ID"'
+              />
+            </el-form-item>
+            <div
+              v-if="scriptTestResults.live_started"
+              class="test-result"
+              :class="`test-result--${scriptTestStateType(scriptTestResults.live_started)}`"
+            >
+              <div class="test-result__title">{{ scriptTestResults.live_started?.message }}</div>
+              <div v-if="scriptTestResults.live_started?.detail" class="test-result__detail">
+                {{ scriptTestResults.live_started?.detail }}
+              </div>
+              <div v-if="scriptTestResults.live_started?.customLogOutput" class="test-result__detail">
+                自定义日志输出：{{ scriptTestResults.live_started?.customLogOutput }}
+              </div>
+            </div>
           </div>
 
+          <div class="event-script-section">
+            <div class="event-script-section__header">
+              <div>
+                <h4 class="event-script-section__title">下播</h4>
+                <p class="event-script-section__subtitle">房间从在线切回离线时触发。</p>
+              </div>
+              <div class="event-script-section__actions">
+                <el-radio-group v-model="form.liveEndedScriptMode" size="small">
+                  <el-radio-button
+                    v-for="option in eventScriptModeOptions"
+                    :key="`live-ended-${option.value}`"
+                    :label="option.value"
+                  >
+                    {{ option.label }}
+                  </el-radio-button>
+                </el-radio-group>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="scriptTesting.live_ended"
+                  :disabled="!canTestScript('live_ended')"
+                  @click="testEventScript('live_ended')"
+                >
+                  测试脚本
+                </el-button>
+              </div>
+            </div>
+            <el-form-item v-if="form.liveEndedScriptMode === 'path'" label="脚本路径">
+              <el-input v-model="form.liveEndedScriptPath" placeholder="/app/scripts/live-ended.sh" />
+            </el-form-item>
+            <el-form-item v-else label="脚本文本">
+              <el-input
+                v-model="form.liveEndedScriptContent"
+                type="textarea"
+                :rows="6"
+                placeholder='echo "ended: $LIVE_RECORDER_ROOM_ID"'
+              />
+            </el-form-item>
+            <div
+              v-if="scriptTestResults.live_ended"
+              class="test-result"
+              :class="`test-result--${scriptTestStateType(scriptTestResults.live_ended)}`"
+            >
+              <div class="test-result__title">{{ scriptTestResults.live_ended?.message }}</div>
+              <div v-if="scriptTestResults.live_ended?.detail" class="test-result__detail">
+                {{ scriptTestResults.live_ended?.detail }}
+              </div>
+              <div v-if="scriptTestResults.live_ended?.customLogOutput" class="test-result__detail">
+                自定义日志输出：{{ scriptTestResults.live_ended?.customLogOutput }}
+              </div>
+            </div>
+          </div>
+
+          <div class="event-script-section event-script-section--full">
+            <div class="event-script-section__header">
+              <div>
+                <h4 class="event-script-section__title">分片完成</h4>
+                <p class="event-script-section__subtitle">MP4 转码完成并且分片状态变成 completed 后触发。</p>
+              </div>
+              <div class="event-script-section__actions">
+                <el-radio-group v-model="form.segmentCompletedScriptMode" size="small">
+                  <el-radio-button
+                    v-for="option in eventScriptModeOptions"
+                    :key="`segment-completed-${option.value}`"
+                    :label="option.value"
+                  >
+                    {{ option.label }}
+                  </el-radio-button>
+                </el-radio-group>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="scriptTesting.segment_completed"
+                  :disabled="!canTestScript('segment_completed')"
+                  @click="testEventScript('segment_completed')"
+                >
+                  测试脚本
+                </el-button>
+              </div>
+            </div>
+            <el-form-item v-if="form.segmentCompletedScriptMode === 'path'" label="脚本路径">
+              <el-input v-model="form.segmentCompletedScriptPath" placeholder="/app/scripts/segment-completed.sh" />
+            </el-form-item>
+            <el-form-item v-else label="脚本文本">
+              <el-input
+                v-model="form.segmentCompletedScriptContent"
+                type="textarea"
+                :rows="8"
+                placeholder='printf "segment completed: %s\n" "$LIVE_RECORDER_SEGMENT_FILE_PATH" > "$LIVE_RECORDER_SCRIPT_LOG_PATH"'
+              />
+            </el-form-item>
+            <div
+              v-if="scriptTestResults.segment_completed"
+              class="test-result"
+              :class="`test-result--${scriptTestStateType(scriptTestResults.segment_completed)}`"
+            >
+              <div class="test-result__title">{{ scriptTestResults.segment_completed?.message }}</div>
+              <div v-if="scriptTestResults.segment_completed?.detail" class="test-result__detail">
+                {{ scriptTestResults.segment_completed?.detail }}
+              </div>
+              <div v-if="scriptTestResults.segment_completed?.customLogOutput" class="test-result__detail">
+                自定义日志输出：{{ scriptTestResults.segment_completed?.customLogOutput }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="helper-panel">
           <div class="event-script-help__intro">
-            脚本文本模式在 Linux 或 Docker 中通过 <code>/bin/sh -c</code> 执行，在 Windows 中通过 <code>PowerShell -Command</code> 执行。
+            开播 / 下播脚本会带“全部事件”里的变量；分片完成脚本会额外带分片路径、弹幕路径、时长、文件大小、任务状态这些值。取不到时会传空字符串。
+          </div>
+          <div class="event-script-help__intro">
+            脚本文本模式在 Linux / Docker 中通过 <code>/bin/sh -c</code> 执行，在 Windows 中通过 <code>PowerShell -Command</code> 执行。
+          </div>
+          <div class="event-script-help__intro">
+            如果脚本想把自定义内容写进系统日志，请把文本写入 <code>LIVE_RECORDER_SCRIPT_LOG_PATH</code> 指向的临时文件。
           </div>
 
           <div class="event-script-example">
@@ -603,9 +869,66 @@ onMounted(loadSettings);
           </div>
 
           <div class="event-script-help__usage">
-            <div><strong>Bash:</strong> <code>echo "$LIVE_RECORDER_EVENT $LIVE_RECORDER_SEGMENT_FILE_PATH"</code></div>
-            <div><strong>PowerShell:</strong> <code>Write-Host "$env:LIVE_RECORDER_EVENT $env:LIVE_RECORDER_SEGMENT_FILE_PATH"</code></div>
+            <div><strong>Bash:</strong> <code>printf 'segment completed: %s\n' "$LIVE_RECORDER_SEGMENT_FILE_PATH" &gt; "$LIVE_RECORDER_SCRIPT_LOG_PATH"</code></div>
+            <div><strong>PowerShell:</strong> <code>Set-Content -Path $env:LIVE_RECORDER_SCRIPT_LOG_PATH -Value "segment completed: $env:LIVE_RECORDER_SEGMENT_FILE_PATH"</code></div>
           </div>
+        </div>
+      </el-card>
+
+      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
+        <h3 class="section-title">Webhook 通知</h3>
+        <p class="section-subtitle">固定 JSON POST 形式，支持自定义请求头。当前只发送开播和异常两类事件。</p>
+
+        <el-form label-position="top">
+          <el-row :gutter="16">
+            <el-col :span="6">
+              <el-form-item label="启用 Webhook">
+                <el-switch v-model="form.enableWebhookNotification" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="6">
+              <el-form-item label="开播通知">
+                <el-switch v-model="form.notifyWebhookOnLiveStarted" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="6">
+              <el-form-item label="异常通知">
+                <el-switch v-model="form.notifyWebhookOnException" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="6">
+              <el-form-item label="超时（秒）">
+                <el-input-number v-model="form.webhookTimeoutSeconds" :min="1" :max="300" />
+              </el-form-item>
+            </el-col>
+
+            <el-col :span="24">
+              <el-form-item label="Webhook URL">
+                <el-input v-model="form.webhookUrl" placeholder="https://example.com/live-recorder/webhook" />
+              </el-form-item>
+            </el-col>
+
+            <el-col :span="24">
+              <el-form-item label="自定义请求头">
+                <el-input
+                  v-model="form.webhookHeaders"
+                  type="textarea"
+                  :rows="4"
+                  placeholder="Authorization: Bearer xxx&#10;X-Signature: your-signature"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </el-form>
+
+        <div class="action-strip">
+          <div class="helper-text">测试会发送一份样例 live_started 负载，直接使用当前表单里的 URL、请求头和超时配置。</div>
+          <el-button :loading="testingWebhook" :disabled="!canSendTestWebhook" @click="testWebhook">测试 Webhook</el-button>
+        </div>
+
+        <div v-if="webhookTestResult" class="test-result" :class="webhookTestResult.success ? 'test-result--success' : 'test-result--warning'">
+          <div class="test-result__title">{{ webhookTestResult.message }}</div>
+          <div v-if="webhookTestResult.detail" class="test-result__detail">{{ webhookTestResult.detail }}</div>
         </div>
       </el-card>
 
@@ -703,7 +1026,7 @@ onMounted(loadSettings);
                 <div class="template-section__header">
                   <div>
                     <h4 class="template-section__title">异常提醒模板</h4>
-                    <p class="template-section__subtitle">异常邮件会把错误摘要和任务上下文按变量注入到 HTML 中。</p>
+                    <p class="template-section__subtitle">异常邮件会把来源、摘要、详情和任务上下文按变量注入到 HTML 中。</p>
                   </div>
                 </div>
 
@@ -726,9 +1049,9 @@ onMounted(loadSettings);
           </div>
         </div>
 
-        <div class="email-actions">
-          <div class="helper-text">测试发送不会自动保存配置，邮件中会同时渲染“开播提醒示例”和“异常提醒示例”。</div>
-          <el-button :loading="testingEmail" :disabled="!canSendTestEmail" @click="sendTestEmail">测试发送</el-button>
+        <div class="action-strip">
+          <div class="helper-text">测试发送不会自动保存配置，邮件里会同时渲染“开播提醒示例”和“异常提醒示例”。</div>
+          <el-button :loading="testingEmail" :disabled="!canSendTestEmail" @click="sendTestEmail">测试邮件</el-button>
         </div>
       </el-card>
 
@@ -771,7 +1094,7 @@ onMounted(loadSettings);
 
 .settings-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 0.92fr);
   align-items: start;
   gap: 20px;
 }
@@ -784,18 +1107,45 @@ onMounted(loadSettings);
   padding-top: 20px;
 }
 
+.helper-panel {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.action-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.helper-text {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
 .example-box {
   display: grid;
   gap: 10px;
   padding: 16px 18px;
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(243, 246, 250, 0.92), rgba(255, 255, 255, 0.84));
-  border: 1px solid rgba(91, 110, 129, 0.14);
+  background: linear-gradient(180deg, var(--surface-muted), var(--surface));
+  border: 1px solid var(--border-subtle);
 }
 
 .example-box__label {
   font-size: 12px;
-  color: #6e7883;
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -803,44 +1153,56 @@ onMounted(loadSettings);
 .example-box__value {
   font-size: 12px;
   line-height: 1.7;
-  color: #44505c;
+  color: var(--text-primary);
 }
 
-.helper-panel {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: rgba(245, 248, 251, 0.74);
-  border: 1px solid rgba(91, 110, 129, 0.12);
-  color: #627080;
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.event-script-help__intro {
-  margin-bottom: 12px;
+.event-script-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .event-script-section {
   padding: 16px;
   border-radius: 10px;
-  border: 1px solid rgba(91, 110, 129, 0.12);
-  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+}
+
+.event-script-section--full {
+  grid-column: 1 / -1;
 }
 
 .event-script-section__header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   margin-bottom: 12px;
+}
+
+.event-script-section__actions {
+  display: grid;
+  gap: 10px;
+  justify-items: end;
 }
 
 .event-script-section__title {
   margin: 0;
   font-size: 14px;
   font-weight: 700;
-  color: #1e2937;
+  color: var(--text-primary);
+}
+
+.event-script-section__subtitle {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.event-script-help__intro {
+  margin-bottom: 12px;
 }
 
 .event-script-example {
@@ -849,14 +1211,14 @@ onMounted(loadSettings);
   margin-top: 12px;
   padding: 14px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(91, 110, 129, 0.12);
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
 }
 
 .event-script-example__label {
   font-size: 12px;
   font-weight: 700;
-  color: #687381;
+  color: var(--text-muted);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -876,11 +1238,11 @@ onMounted(loadSettings);
 
 .event-script-example__value {
   overflow-wrap: anywhere;
-  color: #44505c;
+  color: var(--text-primary);
 }
 
 .event-script-example__scope {
-  color: #687381;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
@@ -893,8 +1255,8 @@ onMounted(loadSettings);
 .template-section {
   padding: 18px 18px 4px;
   border-radius: 12px;
-  border: 1px solid rgba(91, 110, 129, 0.12);
-  background: linear-gradient(180deg, rgba(248, 250, 252, 0.94), rgba(255, 255, 255, 0.84));
+  border: 1px solid var(--border-subtle);
+  background: linear-gradient(180deg, var(--surface-muted), var(--surface));
 }
 
 .template-section__header {
@@ -910,45 +1272,89 @@ onMounted(loadSettings);
   font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  color: #1e2937;
+  color: var(--text-primary);
 }
 
 .template-section__subtitle {
   margin: 6px 0 0;
   font-size: 13px;
   line-height: 1.7;
-  color: #697586;
+  color: var(--text-secondary);
 }
 
 .template-help {
   margin-top: 8px;
   padding: 16px 18px;
   border-radius: 12px;
-  border: 1px solid rgba(91, 110, 129, 0.12);
-  background: rgba(245, 248, 251, 0.72);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
 }
 
 .template-help__label {
   margin-bottom: 10px;
   font-size: 12px;
   font-weight: 700;
-  color: #687381;
+  color: var(--text-muted);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
-.email-actions {
+.token-list {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(91, 110, 129, 0.12);
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }
 
-.helper-text {
-  color: #657180;
+.token-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.test-result {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+}
+
+.test-result--success {
+  background: rgba(240, 253, 244, 0.9);
+  border-color: rgba(34, 197, 94, 0.18);
+}
+
+.test-result--warning {
+  background: rgba(255, 247, 237, 0.92);
+  border-color: rgba(245, 158, 11, 0.18);
+}
+
+.test-result__title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.test-result__meta,
+.test-result__detail {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.test-result__list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.7;
 }
@@ -959,19 +1365,30 @@ onMounted(loadSettings);
   }
 }
 
-@media (max-width: 900px) {
-  .page-header :deep(.el-button) {
+@media (max-width: 960px) {
+  .event-script-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .event-script-section--full {
+    grid-column: auto;
+  }
+
+  .event-script-section__header,
+  .action-strip {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .action-strip :deep(.el-button) {
     width: 100%;
   }
+}
 
-  .email-actions {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .event-script-section__header {
-    flex-direction: column;
-    align-items: flex-start;
+@media (max-width: 768px) {
+  .settings-card :deep(.el-col) {
+    flex: 0 0 100%;
+    max-width: 100%;
   }
 
   .event-script-example__row {
@@ -982,20 +1399,9 @@ onMounted(loadSettings);
   .event-script-example__scope {
     white-space: normal;
   }
-}
-
-@media (max-width: 768px) {
-  .settings-card :deep(.el-col) {
-    flex: 0 0 100%;
-    max-width: 100%;
-  }
 
   .template-section {
     padding: 16px 16px 2px;
-  }
-
-  .email-actions :deep(.el-button) {
-    width: 100%;
   }
 }
 </style>

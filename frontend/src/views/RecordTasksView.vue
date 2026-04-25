@@ -215,6 +215,10 @@ function openDetail(task: RecordTask) {
   router.push({ name: "record-task-detail", params: { id: task.id } });
 }
 
+function openSessionDetail(session: RecordSession) {
+  router.push({ name: "record-session-detail", params: { id: session.id } });
+}
+
 function openDeleteTaskDialog(taskIds: string[]) {
   if (taskIds.length === 0) {
     ElMessage.warning("请选择可删除的分片任务。");
@@ -387,13 +391,14 @@ onBeforeUnmount(() => {
   <div class="page-stack">
     <div class="page-header">
       <div>
+        <div class="page-kicker">Recording Workspace</div>
         <h1 class="page-title">录制任务</h1>
         <p class="page-subtitle">
           按直播会话聚合展示分片任务，列表会自动接收状态、转码进度和分片变更；保留手动刷新入口用于兜底。
         </p>
       </div>
 
-      <el-space wrap class="header-actions">
+      <div class="page-toolbar">
         <el-button @click="loadSessions()">刷新列表</el-button>
         <el-button
           type="danger"
@@ -404,7 +409,7 @@ onBeforeUnmount(() => {
         >
           删除已选分片{{ selectedTasks.length > 0 ? `（${selectedTasks.length}）` : "" }}
         </el-button>
-      </el-space>
+      </div>
     </div>
 
     <el-alert
@@ -452,6 +457,116 @@ onBeforeUnmount(() => {
       </div>
 
       <el-empty v-if="!loading && sessions.length === 0" description="暂无录制会话" />
+
+      <div v-else-if="isMobile" class="data-card-list session-card-list">
+        <article v-for="session in sessions" :key="session.id" class="data-card session-card">
+          <div class="data-card__header">
+            <div>
+              <div class="data-card__title">{{ session.liveRoomTitle }}</div>
+              <div class="data-card__subtitle monospace">{{ session.roomId }}</div>
+            </div>
+            <el-tag :type="sessionTagType(session.status)">
+              {{ sessionStatusLabelMap[session.status] }}
+            </el-tag>
+          </div>
+
+          <div class="badge-row">
+            <span class="info-pill">{{ saveModeLabelMap[session.saveMode] }}</span>
+            <span class="info-pill">{{ outputFormatLabelMap[session.outputFormat] }}</span>
+            <span class="info-pill">分片 {{ session.segmentCount }}</span>
+            <span class="info-pill">{{ formatFileSize(session.totalFileSizeBytes) }}</span>
+          </div>
+
+          <div class="data-card__grid">
+            <div>
+              <dt>开始时间</dt>
+              <dd>{{ formatDate(session.startedAt || session.createdAt) }}</dd>
+            </div>
+            <div>
+              <dt>结束时间</dt>
+              <dd>{{ formatDate(session.endedAt) }}</dd>
+            </div>
+            <div>
+              <dt>活动分片</dt>
+              <dd>{{ session.activeSegmentIndex || "-" }}</dd>
+            </div>
+            <div>
+              <dt>弹幕事件</dt>
+              <dd>{{ session.totalDanmakuMessageCount }}</dd>
+            </div>
+          </div>
+
+          <div class="data-card__actions">
+            <el-button size="small" @click.stop="openSessionDetail(session)">查看会话</el-button>
+            <el-button
+              v-if="isActiveStatus(session.status)"
+              size="small"
+              type="danger"
+              plain
+              :loading="stoppingSessionId === session.id"
+              @click.stop="stopSession(session)"
+            >
+              停止会话
+            </el-button>
+            <el-button size="small" type="danger" plain :loading="deleting" @click.stop="openDeleteSessionDialog([session.id])">
+              删除会话
+            </el-button>
+          </div>
+
+          <div class="session-card__tasks">
+            <article v-for="task in session.tasks" :key="task.id" class="session-task-card">
+              <div class="session-task-card__head">
+                <div>
+                  <strong class="monospace">#{{ task.segmentIndex }}</strong>
+                  <div class="cell-subtitle">{{ formatDate(task.startedAt || task.createdAt) }}</div>
+                </div>
+                <el-tag :type="taskTagType(task.status)">{{ taskStatusLabelMap[task.status] }}</el-tag>
+              </div>
+
+              <div v-if="hasPostProcess(task)" class="session-task-card__progress">
+                <div class="cell-subtitle">{{ task.postProcessStage }}</div>
+                <el-progress
+                  :percentage="Math.max(0, Math.min(100, task.postProcessProgressPercent ?? 0))"
+                  :stroke-width="6"
+                  :show-text="false"
+                />
+                <div class="task-status-cell__detail">
+                  {{ task.postProcessDetail || formatProgress(task.postProcessProgressPercent) }}
+                </div>
+              </div>
+
+              <div class="data-card__grid">
+                <div>
+                  <dt>清晰度</dt>
+                  <dd class="monospace">{{ task.preferredQuality }}</dd>
+                </div>
+                <div>
+                  <dt>时长</dt>
+                  <dd>{{ formatDuration(task.durationSeconds) }}</dd>
+                </div>
+                <div style="grid-column: 1 / -1;">
+                  <dt>输出文件</dt>
+                  <dd class="monospace">{{ task.outputFilePath || "-" }}</dd>
+                </div>
+              </div>
+
+              <div class="data-card__actions">
+                <el-button size="small" @click="openDetail(task)">详情</el-button>
+                <el-button
+                  v-if="isDeletableTask(task)"
+                  size="small"
+                  type="danger"
+                  plain
+                  :loading="deleting"
+                  @click="openDeleteTaskDialog([task.id])"
+                >
+                  删除
+                </el-button>
+              </div>
+            </article>
+          </div>
+        </article>
+      </div>
 
       <el-collapse v-else v-model="activeSessionPanels" class="session-collapse">
         <el-collapse-item
@@ -503,6 +618,9 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="session-actions">
+              <el-button @click.stop="openSessionDetail(session)">
+                查看会话
+              </el-button>
               <el-button
                 v-if="isActiveStatus(session.status)"
                 type="danger"
@@ -687,7 +805,7 @@ onBeforeUnmount(() => {
   gap: 16px;
   margin-bottom: 18px;
   padding-bottom: 18px;
-  border-bottom: 1px solid rgba(82, 74, 63, 0.08);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .session-collapse {
@@ -696,16 +814,16 @@ onBeforeUnmount(() => {
 }
 
 .session-panel {
-  border: 1px solid rgba(95, 109, 124, 0.12);
+  border: 1px solid var(--border-base);
   border-radius: 16px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--surface);
 }
 
 .session-panel :deep(.el-collapse-item__header) {
   height: auto;
   padding: 18px 20px;
-  border-bottom: 1px solid rgba(95, 109, 124, 0.08);
+  border-bottom: 1px solid var(--border-subtle);
   background: transparent;
 }
 
@@ -733,14 +851,14 @@ onBeforeUnmount(() => {
 .session-title__name {
   font-size: 16px;
   font-weight: 700;
-  color: #17202b;
+  color: var(--text-primary);
 }
 
 .session-title__meta {
   display: flex;
   gap: 12px;
   margin-top: 6px;
-  color: #6d7781;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -750,7 +868,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
-  color: #61707d;
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
@@ -771,13 +889,13 @@ onBeforeUnmount(() => {
   gap: 4px;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(243, 246, 248, 0.9);
-  border: 1px solid rgba(95, 109, 124, 0.08);
-  color: #243342;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
 }
 
 .session-summary__label {
-  color: #75808a;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -785,6 +903,36 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
+}
+
+.session-card {
+  gap: 16px;
+}
+
+.session-card__tasks {
+  display: grid;
+  gap: 10px;
+}
+
+.session-task-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+}
+
+.session-task-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.session-task-card__progress {
+  display: grid;
+  gap: 8px;
 }
 
 .nested-table {
@@ -802,7 +950,7 @@ onBeforeUnmount(() => {
 
 .path-text {
   font-size: 12px;
-  color: #65717c;
+  color: var(--text-secondary);
   line-height: 1.6;
 }
 
@@ -820,12 +968,12 @@ onBeforeUnmount(() => {
 .task-status-cell__stage {
   font-size: 12px;
   font-weight: 600;
-  color: #31465b;
+  color: var(--text-primary);
 }
 
 .task-status-cell__detail {
   font-size: 12px;
-  color: #6c7a86;
+  color: var(--text-secondary);
   line-height: 1.4;
 }
 
@@ -851,7 +999,7 @@ onBeforeUnmount(() => {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #6e7c88;
+  color: var(--text-muted);
 }
 
 .delete-dialog__title {
@@ -859,7 +1007,7 @@ onBeforeUnmount(() => {
   font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.03em;
-  color: #15202b;
+  color: var(--text-primary);
 }
 
 .delete-dialog__body {
@@ -868,7 +1016,7 @@ onBeforeUnmount(() => {
 }
 
 .delete-dialog__lead {
-  color: #4f5d69;
+  color: var(--text-secondary);
   font-size: 14px;
   line-height: 1.75;
 }
@@ -878,19 +1026,19 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 16px 18px;
   border-radius: 14px;
-  border: 1px solid rgba(183, 80, 70, 0.14);
-  background: rgba(183, 80, 70, 0.06);
+  border: 1px solid rgba(199, 81, 81, 0.18);
+  background: rgba(199, 81, 81, 0.08);
 }
 
 .delete-dialog__note-title {
   font-size: 13px;
   font-weight: 700;
-  color: #8f443a;
+  color: var(--danger);
 }
 
 .delete-dialog__note p {
   margin: 0;
-  color: #6b5d57;
+  color: var(--text-secondary);
   line-height: 1.7;
 }
 
