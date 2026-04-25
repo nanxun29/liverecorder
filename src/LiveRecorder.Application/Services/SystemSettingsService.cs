@@ -33,9 +33,15 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string AutoStartRecordingOnLiveKey = "scheduler.auto_start_recording_on_live";
     private const string PollingIntervalSecondsKey = "scheduler.polling_interval_seconds";
     private const string EnableEventScriptsKey = "event_scripts.enabled";
+    private const string LiveStartedScriptModeKey = "event_scripts.live_started.mode";
     private const string LiveStartedScriptPathKey = "event_scripts.live_started.path";
+    private const string LiveStartedScriptContentKey = "event_scripts.live_started.content";
+    private const string LiveEndedScriptModeKey = "event_scripts.live_ended.mode";
     private const string LiveEndedScriptPathKey = "event_scripts.live_ended.path";
+    private const string LiveEndedScriptContentKey = "event_scripts.live_ended.content";
+    private const string SegmentCompletedScriptModeKey = "event_scripts.segment_completed.mode";
     private const string SegmentCompletedScriptPathKey = "event_scripts.segment_completed.path";
+    private const string SegmentCompletedScriptContentKey = "event_scripts.segment_completed.content";
     private const string EventScriptTimeoutSecondsKey = "event_scripts.timeout_seconds";
     private const string EnableEmailNotificationKey = "notification.email.enabled";
     private const string EmailSmtpHostKey = "notification.email.smtp_host";
@@ -103,9 +109,15 @@ public sealed class SystemSettingsService : ISystemSettingsService
             AutoStartRecordingOnLive = bool.TryParse(GetValue(lookup, AutoStartRecordingOnLiveKey, "true"), out var autoStartRecordingOnLive) && autoStartRecordingOnLive,
             PollingIntervalSeconds = GetIntValue(lookup, PollingIntervalSecondsKey, 60, 10, 3600),
             EnableEventScripts = bool.TryParse(GetValue(lookup, EnableEventScriptsKey, "false"), out var enableEventScripts) && enableEventScripts,
+            LiveStartedScriptMode = GetEventScriptMode(lookup, LiveStartedScriptModeKey, LiveStartedScriptPathKey, LiveStartedScriptContentKey),
             LiveStartedScriptPath = GetValue(lookup, LiveStartedScriptPathKey, string.Empty),
+            LiveStartedScriptContent = GetValue(lookup, LiveStartedScriptContentKey, string.Empty),
+            LiveEndedScriptMode = GetEventScriptMode(lookup, LiveEndedScriptModeKey, LiveEndedScriptPathKey, LiveEndedScriptContentKey),
             LiveEndedScriptPath = GetValue(lookup, LiveEndedScriptPathKey, string.Empty),
+            LiveEndedScriptContent = GetValue(lookup, LiveEndedScriptContentKey, string.Empty),
+            SegmentCompletedScriptMode = GetEventScriptMode(lookup, SegmentCompletedScriptModeKey, SegmentCompletedScriptPathKey, SegmentCompletedScriptContentKey),
             SegmentCompletedScriptPath = GetValue(lookup, SegmentCompletedScriptPathKey, string.Empty),
+            SegmentCompletedScriptContent = GetValue(lookup, SegmentCompletedScriptContentKey, string.Empty),
             EventScriptTimeoutSeconds = GetIntValue(lookup, EventScriptTimeoutSecondsKey, 60, 1, 3600),
             EnableEmailNotification = bool.TryParse(GetValue(lookup, EnableEmailNotificationKey, "false"), out var enableEmailNotification) && enableEmailNotification,
             EmailSmtpHost = GetValue(lookup, EmailSmtpHostKey, string.Empty),
@@ -211,9 +223,15 @@ public sealed class SystemSettingsService : ISystemSettingsService
         await UpsertAsync(AutoStartRecordingOnLiveKey, request.AutoStartRecordingOnLive.ToString(), now, cancellationToken);
         await UpsertAsync(PollingIntervalSecondsKey, request.PollingIntervalSeconds.ToString(), now, cancellationToken);
         await UpsertAsync(EnableEventScriptsKey, request.EnableEventScripts.ToString(), now, cancellationToken);
+        await UpsertAsync(LiveStartedScriptModeKey, NormalizeEventScriptMode(request.LiveStartedScriptMode), now, cancellationToken);
         await UpsertAsync(LiveStartedScriptPathKey, request.LiveStartedScriptPath.Trim(), now, cancellationToken);
+        await UpsertAsync(LiveStartedScriptContentKey, request.LiveStartedScriptContent, now, cancellationToken);
+        await UpsertAsync(LiveEndedScriptModeKey, NormalizeEventScriptMode(request.LiveEndedScriptMode), now, cancellationToken);
         await UpsertAsync(LiveEndedScriptPathKey, request.LiveEndedScriptPath.Trim(), now, cancellationToken);
+        await UpsertAsync(LiveEndedScriptContentKey, request.LiveEndedScriptContent, now, cancellationToken);
+        await UpsertAsync(SegmentCompletedScriptModeKey, NormalizeEventScriptMode(request.SegmentCompletedScriptMode), now, cancellationToken);
         await UpsertAsync(SegmentCompletedScriptPathKey, request.SegmentCompletedScriptPath.Trim(), now, cancellationToken);
+        await UpsertAsync(SegmentCompletedScriptContentKey, request.SegmentCompletedScriptContent, now, cancellationToken);
         await UpsertAsync(EventScriptTimeoutSecondsKey, Math.Clamp(request.EventScriptTimeoutSeconds, 1, 3600).ToString(), now, cancellationToken);
         await UpsertAsync(EnableEmailNotificationKey, request.EnableEmailNotification.ToString(), now, cancellationToken);
         await UpsertAsync(EmailSmtpHostKey, request.EmailSmtpHost.Trim(), now, cancellationToken);
@@ -241,6 +259,24 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private static string GetValue(IReadOnlyDictionary<string, string> lookup, string key, string fallback) =>
         lookup.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : fallback;
 
+    private static string GetEventScriptMode(
+        IReadOnlyDictionary<string, string> lookup,
+        string modeKey,
+        string pathKey,
+        string contentKey)
+    {
+        if (lookup.TryGetValue(modeKey, out var configuredMode) && !string.IsNullOrWhiteSpace(configuredMode))
+        {
+            return NormalizeEventScriptMode(configuredMode);
+        }
+
+        var configuredPath = GetValue(lookup, pathKey, string.Empty);
+        var configuredContent = GetValue(lookup, contentKey, string.Empty);
+        return string.IsNullOrWhiteSpace(configuredContent) || !string.IsNullOrWhiteSpace(configuredPath)
+            ? EventScriptSourceModes.Path
+            : EventScriptSourceModes.Inline;
+    }
+
     private static int GetIntValue(
         IReadOnlyDictionary<string, string> lookup,
         string key,
@@ -256,6 +292,11 @@ public sealed class SystemSettingsService : ISystemSettingsService
 
         return Math.Clamp(parsedValue, minimum, maximum);
     }
+
+    private static string NormalizeEventScriptMode(string? value) =>
+        string.Equals(value?.Trim(), EventScriptSourceModes.Inline, StringComparison.OrdinalIgnoreCase)
+            ? EventScriptSourceModes.Inline
+            : EventScriptSourceModes.Path;
 
     private async Task UpsertAsync(string key, string value, DateTimeOffset updatedAt, CancellationToken cancellationToken)
     {

@@ -2,6 +2,13 @@ using LiveRecorder.Domain.Enums;
 
 namespace LiveRecorder.Application.Models.Settings;
 
+public static class EventScriptSourceModes
+{
+    public const string Path = "path";
+
+    public const string Inline = "inline";
+}
+
 public sealed class SystemSettingsDto
 {
     public string FfmpegPath { get; set; } = "ffmpeg";
@@ -54,11 +61,23 @@ public sealed class SystemSettingsDto
 
     public bool EnableEventScripts { get; set; } = false;
 
+    public string LiveStartedScriptMode { get; set; } = EventScriptSourceModes.Path;
+
     public string LiveStartedScriptPath { get; set; } = string.Empty;
+
+    public string LiveStartedScriptContent { get; set; } = string.Empty;
+
+    public string LiveEndedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
     public string LiveEndedScriptPath { get; set; } = string.Empty;
 
+    public string LiveEndedScriptContent { get; set; } = string.Empty;
+
+    public string SegmentCompletedScriptMode { get; set; } = EventScriptSourceModes.Path;
+
     public string SegmentCompletedScriptPath { get; set; } = string.Empty;
+
+    public string SegmentCompletedScriptContent { get; set; } = string.Empty;
 
     public int EventScriptTimeoutSeconds { get; set; } = 60;
 
@@ -179,11 +198,23 @@ public sealed class UpdateSystemSettingsRequest
 
     public bool EnableEventScripts { get; set; } = false;
 
+    public string LiveStartedScriptMode { get; set; } = EventScriptSourceModes.Path;
+
     public string LiveStartedScriptPath { get; set; } = string.Empty;
+
+    public string LiveStartedScriptContent { get; set; } = string.Empty;
+
+    public string LiveEndedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
     public string LiveEndedScriptPath { get; set; } = string.Empty;
 
+    public string LiveEndedScriptContent { get; set; } = string.Empty;
+
+    public string SegmentCompletedScriptMode { get; set; } = EventScriptSourceModes.Path;
+
     public string SegmentCompletedScriptPath { get; set; } = string.Empty;
+
+    public string SegmentCompletedScriptContent { get; set; } = string.Empty;
 
     public int EventScriptTimeoutSeconds { get; set; } = 60;
 

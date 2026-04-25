@@ -216,9 +216,15 @@ export interface SystemSettings {
   autoStartRecordingOnLive: boolean;
   pollingIntervalSeconds: number;
   enableEventScripts: boolean;
+  liveStartedScriptMode: string;
   liveStartedScriptPath: string;
+  liveStartedScriptContent: string;
+  liveEndedScriptMode: string;
   liveEndedScriptPath: string;
+  liveEndedScriptContent: string;
+  segmentCompletedScriptMode: string;
   segmentCompletedScriptPath: string;
+  segmentCompletedScriptContent: string;
   eventScriptTimeoutSeconds: number;
   enableEmailNotification: boolean;
   emailSmtpHost: string;
