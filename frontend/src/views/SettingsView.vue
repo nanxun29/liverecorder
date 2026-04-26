@@ -1094,17 +1094,25 @@ onMounted(loadSettings);
 
 .settings-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 0.92fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 20px;
+  gap: 18px;
 }
 
 .settings-grid__full {
-  grid-column: 1 / -1;
+  grid-column: auto;
 }
 
 .settings-card :deep(.el-card__body) {
   padding-top: 20px;
+}
+
+.settings-card :deep(.el-form) {
+  max-width: 1120px;
+}
+
+.settings-card :deep(.el-input-number) {
+  width: 100%;
 }
 
 .helper-panel {
@@ -1359,12 +1367,6 @@ onMounted(loadSettings);
   line-height: 1.7;
 }
 
-@media (max-width: 1100px) {
-  .settings-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (max-width: 960px) {
   .event-script-grid {
     grid-template-columns: 1fr;
@@ -1389,6 +1391,10 @@ onMounted(loadSettings);
   .settings-card :deep(.el-col) {
     flex: 0 0 100%;
     max-width: 100%;
+  }
+
+  .settings-card :deep(.el-form) {
+    max-width: none;
   }
 
   .event-script-example__row {
