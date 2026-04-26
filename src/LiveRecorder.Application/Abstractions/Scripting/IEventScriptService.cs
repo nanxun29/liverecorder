@@ -1,4 +1,5 @@
 using LiveRecorder.Domain.Entities;
+using LiveRecorder.Application.Models.Settings;
 
 namespace LiveRecorder.Application.Abstractions.Scripting;
 
@@ -16,5 +17,8 @@ public interface IEventScriptService
         string segmentFilePath,
         DateTimeOffset occurredAt,
         CancellationToken cancellationToken = default);
-}
 
+    Task<EventScriptTestResultDto> TestAsync(
+        TestEventScriptRequest request,
+        CancellationToken cancellationToken = default);
+}

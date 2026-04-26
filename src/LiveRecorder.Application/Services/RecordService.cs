@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Abstractions.Logging;
 using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Abstractions.Persistence;
@@ -25,6 +26,7 @@ public sealed class RecordService
     private readonly ISystemSettingsService _systemSettingsService;
     private readonly ISystemLogService _systemLogService;
     private readonly IEmailNotificationService _emailNotificationService;
+    private readonly IWebhookNotificationService _webhookNotificationService;
     private readonly LiveRoomStatusService _liveRoomStatusService;
     private readonly LiveRoomRecordingSettingsResolver _liveRoomRecordingSettingsResolver;
     private readonly IStorageGuardService _storageGuardService;
@@ -42,6 +44,7 @@ public sealed class RecordService
         ISystemSettingsService systemSettingsService,
         ISystemLogService systemLogService,
         IEmailNotificationService emailNotificationService,
+        IWebhookNotificationService webhookNotificationService,
         LiveRoomStatusService liveRoomStatusService,
         LiveRoomRecordingSettingsResolver liveRoomRecordingSettingsResolver,
         IStorageGuardService storageGuardService,
@@ -58,6 +61,7 @@ public sealed class RecordService
         _systemSettingsService = systemSettingsService;
         _systemLogService = systemLogService;
         _emailNotificationService = emailNotificationService;
+        _webhookNotificationService = webhookNotificationService;
         _liveRoomStatusService = liveRoomStatusService;
         _liveRoomRecordingSettingsResolver = liveRoomRecordingSettingsResolver;
         _storageGuardService = storageGuardService;
@@ -114,7 +118,13 @@ public sealed class RecordService
         };
     }
 
-    public async Task<RecordTaskDto> StartAsync(StartRecordTaskRequest request, CancellationToken cancellationToken = default)
+    public Task<RecordTaskDto> StartAsync(StartRecordTaskRequest request, CancellationToken cancellationToken = default) =>
+        StartAsync(request, trackAutoStartDecision: false, cancellationToken);
+
+    public async Task<RecordTaskDto> StartAsync(
+        StartRecordTaskRequest request,
+        bool trackAutoStartDecision,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -123,6 +133,16 @@ public sealed class RecordService
 
         if (!liveRoom.IsEnabled)
         {
+            if (trackAutoStartDecision)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedDisabled,
+                    "Auto-start skipped because the live room is disabled.",
+                    detail: null,
+                    cancellationToken);
+            }
+
             throw new InvalidOperationException("The live room is disabled. Enable it before starting a recording.");
         }
 
@@ -137,6 +157,17 @@ public sealed class RecordService
                 liveRoomId: liveRoom.Id,
                 recordSessionId: activeSession.Id,
                 cancellationToken: cancellationToken);
+
+            if (trackAutoStartDecision)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedActiveSession,
+                    "Auto-start skipped because an active recording session already exists.",
+                    $"activeSessionId={activeSession.Id}",
+                    cancellationToken);
+            }
+
             throw new InvalidOperationException("An active recording session already exists for the live room.");
         }
 
@@ -151,6 +182,17 @@ public sealed class RecordService
                 storageCheck.Message,
                 liveRoomId: liveRoom.Id,
                 cancellationToken: cancellationToken);
+
+            if (trackAutoStartDecision)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedStorage,
+                    "Auto-start skipped because storage is below threshold.",
+                    storageCheck.Message,
+                    cancellationToken);
+            }
+
             throw new InvalidOperationException(storageCheck.Message);
         }
 
@@ -180,6 +222,15 @@ public sealed class RecordService
             {
                 initialTask.MarkFailed("The live room is currently offline.", now);
                 recordSession.MarkFailed("The live room is currently offline.", now);
+                if (trackAutoStartDecision)
+                {
+                    ApplyAutoStartDecision(
+                        liveRoom,
+                        AutoStartDecisionCodes.SkippedOffline,
+                        "Auto-start skipped because the live room is offline.",
+                        detail: null);
+                }
+
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
                 await _systemLogService.WriteAsync(
                     SystemLogLevel.Warning,
@@ -218,6 +269,16 @@ public sealed class RecordService
             initialTask.MarkRunning(DateTimeOffset.UtcNow);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
 
+            if (trackAutoStartDecision)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.Started,
+                    "Auto-start created a recording session.",
+                    $"sessionId={recordSession.Id}; taskId={initialTask.Id}",
+                    cancellationToken);
+            }
+
             await _systemLogService.WriteAsync(
                 SystemLogLevel.Info,
                 "RecordSession",
@@ -232,6 +293,15 @@ public sealed class RecordService
         {
             initialTask.MarkFailed(ex.Message, DateTimeOffset.UtcNow);
             recordSession.MarkFailed(ex.Message, DateTimeOffset.UtcNow);
+            if (trackAutoStartDecision)
+            {
+                ApplyAutoStartDecision(
+                    liveRoom,
+                    AutoStartDecisionCodes.FailedStartup,
+                    "Auto-start failed while creating a recording session.",
+                    ex.Message);
+            }
+
             await _unitOfWork.SaveChangesAsync(cancellationToken);
 
             await _systemLogService.WriteAsync(
@@ -245,6 +315,13 @@ public sealed class RecordService
                 cancellationToken);
 
             await _emailNotificationService.SendExceptionAsync(
+                "RecordSession",
+                "Recording session startup failed.",
+                ex.ToString(),
+                liveRoom,
+                initialTask,
+                cancellationToken);
+            await _webhookNotificationService.SendExceptionAsync(
                 "RecordSession",
                 "Recording session startup failed.",
                 ex.ToString(),
@@ -484,6 +561,16 @@ public sealed class RecordService
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.AutoStartRecordingOnLive)
         {
+            foreach (var liveRoomId in liveRoomIds)
+            {
+                await TryUpdateAutoStartDecisionAsync(
+                    liveRoomId,
+                    AutoStartDecisionCodes.SkippedDisabled,
+                    "Auto-start skipped because automatic start is disabled.",
+                    detail: null,
+                    cancellationToken);
+            }
+
             return;
         }
 
@@ -492,6 +579,12 @@ public sealed class RecordService
         {
             foreach (var liveRoomId in liveRoomIds)
             {
+                await TryUpdateAutoStartDecisionAsync(
+                    liveRoomId,
+                    AutoStartDecisionCodes.SkippedStorage,
+                    "Auto-start skipped because storage is below threshold.",
+                    storageCheck.Message,
+                    cancellationToken);
                 await _systemLogService.WriteAsync(
                     SystemLogLevel.Warning,
                     "Storage",
@@ -507,13 +600,35 @@ public sealed class RecordService
         foreach (var liveRoomId in liveRoomIds)
         {
             var liveRoom = await _liveRoomRepository.GetByIdAsync(liveRoomId, cancellationToken);
-            if (liveRoom is null || !liveRoom.IsEnabled || liveRoom.AvailabilityStatus != LiveRoomAvailabilityStatus.Live)
+            if (liveRoom is null)
+            {
+                continue;
+            }
+
+            if (!liveRoom.IsEnabled)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedDisabled,
+                    "Auto-start skipped because the live room is disabled.",
+                    detail: null,
+                    cancellationToken);
+                continue;
+            }
+
+            if (liveRoom.AvailabilityStatus != LiveRoomAvailabilityStatus.Live)
             {
                 continue;
             }
 
             if (await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken) is not null)
             {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedActiveSession,
+                    "Auto-start skipped because an active recording session already exists.",
+                    detail: null,
+                    cancellationToken);
                 continue;
             }
 
@@ -531,6 +646,7 @@ public sealed class RecordService
                     {
                         LiveRoomId = liveRoom.Id
                     },
+                    trackAutoStartDecision: true,
                     cancellationToken);
             }
             catch (Exception ex)
@@ -544,6 +660,57 @@ public sealed class RecordService
                     cancellationToken: cancellationToken);
             }
         }
+    }
+
+    private async Task TryUpdateAutoStartDecisionAsync(
+        Guid liveRoomId,
+        string code,
+        string summary,
+        string? detail,
+        CancellationToken cancellationToken)
+    {
+        var liveRoom = await _liveRoomRepository.GetByIdAsync(liveRoomId, cancellationToken);
+        if (liveRoom is null)
+        {
+            return;
+        }
+
+        await UpdateAutoStartDecisionAsync(liveRoom, code, summary, detail, cancellationToken);
+    }
+
+    private async Task UpdateAutoStartDecisionAsync(
+        LiveRoom liveRoom,
+        string code,
+        string summary,
+        string? detail,
+        CancellationToken cancellationToken)
+    {
+        ApplyAutoStartDecision(liveRoom, code, summary, detail);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    private static void ApplyAutoStartDecision(
+        LiveRoom liveRoom,
+        string code,
+        string summary,
+        string? detail)
+    {
+        liveRoom.SetLastAutoStartDecision(
+            Truncate(code, 64),
+            Truncate(summary, 256),
+            Truncate(detail, 2048),
+            DateTimeOffset.UtcNow);
+    }
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
     internal static DeleteCompletedRecordTasksResultDto CreateEmptyDeleteResult() => new()

@@ -48,6 +48,9 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.OutputFormatOverride).HasConversion<int?>();
             builder.Property(static x => x.SaveModeOverride).HasConversion<int?>();
             builder.Property(static x => x.RecordingTemplateOverride).HasConversion<int?>();
+            builder.Property(static x => x.LastAutoStartDecisionCode).HasMaxLength(64);
+            builder.Property(static x => x.LastAutoStartDecisionSummary).HasMaxLength(256);
+            builder.Property(static x => x.LastAutoStartDecisionDetail).HasMaxLength(2048);
             builder.Property(static x => x.IsEnabled).HasDefaultValue(true);
             builder.Property(static x => x.HasSentLiveNotificationForCurrentSession).HasDefaultValue(false);
         });

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Abstractions.Logging;
 using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Abstractions.Platforms;
@@ -95,6 +96,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
                     using var notificationScope = _serviceScopeFactory.CreateScope();
                     var logService = notificationScope.ServiceProvider.GetRequiredService<ISystemLogService>();
                     var emailNotificationService = notificationScope.ServiceProvider.GetRequiredService<IEmailNotificationService>();
+                    var webhookNotificationService = notificationScope.ServiceProvider.GetRequiredService<IWebhookNotificationService>();
                     await logService.WriteAsync(
                         SystemLogLevel.Error,
                         "Scheduler",
@@ -104,6 +106,11 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
                     if (ShouldSendExceptionEmail(BuildExceptionEmailKey("background-loop", ex)))
                     {
                         await emailNotificationService.SendExceptionAsync(
+                            "Scheduler",
+                            "Background live room polling failed.",
+                            ex.ToString(),
+                            cancellationToken: stoppingToken);
+                        await webhookNotificationService.SendExceptionAsync(
                             "Scheduler",
                             "Background live room polling failed.",
                             ex.ToString(),
@@ -133,6 +140,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
         var liveRoomStatusService = scope.ServiceProvider.GetRequiredService<LiveRoomStatusService>();
         var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
         var emailNotificationService = scope.ServiceProvider.GetRequiredService<IEmailNotificationService>();
+        var webhookNotificationService = scope.ServiceProvider.GetRequiredService<IWebhookNotificationService>();
         var storageGuardService = scope.ServiceProvider.GetRequiredService<IStorageGuardService>();
 
         var liveRoom = await dbContext.LiveRooms.FirstOrDefaultAsync(item => item.Id == liveRoomId, cancellationToken);
@@ -175,12 +183,26 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
 
             if (!settings.AutoStartRecordingOnLive)
             {
+                await UpdateAutoStartDecisionAsync(
+                    dbContext,
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedDisabled,
+                    "Auto-start skipped because automatic start is disabled.",
+                    detail: null,
+                    cancellationToken);
                 return;
             }
 
             var startCheck = storageGuardService.CheckCanStartOrResume(settings);
             if (!startCheck.HasEnoughSpace)
             {
+                await UpdateAutoStartDecisionAsync(
+                    dbContext,
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedStorage,
+                    "Auto-start skipped because storage is below threshold.",
+                    startCheck.Message,
+                    cancellationToken);
                 await logService.WriteAsync(
                     SystemLogLevel.Warning,
                     "Storage",
@@ -216,6 +238,13 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
 
             if (hasRunningSession)
             {
+                await UpdateAutoStartDecisionAsync(
+                    dbContext,
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedActiveSession,
+                    "Auto-start skipped because an active recording session already exists.",
+                    detail: null,
+                    cancellationToken);
                 await logService.WriteAsync(
                     SystemLogLevel.Info,
                     "Scheduler",
@@ -238,6 +267,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
                 {
                     LiveRoomId = liveRoom.Id
                 },
+                trackAutoStartDecision: true,
                 cancellationToken);
         }
         catch (Exception ex)
@@ -258,6 +288,12 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
             if (!isTransient && ShouldSendExceptionEmail(BuildExceptionEmailKey("live-room-poll", ex, liveRoom.Id)))
             {
                 await emailNotificationService.SendExceptionAsync(
+                    "Scheduler",
+                    "Background polling failed for a live room.",
+                    ex.ToString(),
+                    liveRoom,
+                    cancellationToken: cancellationToken);
+                await webhookNotificationService.SendExceptionAsync(
                     "Scheduler",
                     "Background polling failed for a live room.",
                     ex.ToString(),
@@ -515,6 +551,22 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
         return exception.InnerException is not null && IsSqliteStorageFullException(exception.InnerException);
     }
 
+    private static async Task UpdateAutoStartDecisionAsync(
+        LiveRecorderDbContext dbContext,
+        Domain.Entities.LiveRoom liveRoom,
+        string code,
+        string summary,
+        string? detail,
+        CancellationToken cancellationToken)
+    {
+        liveRoom.SetLastAutoStartDecision(
+            Truncate(code, 64),
+            Truncate(summary, 256),
+            Truncate(detail, 2048),
+            DateTimeOffset.UtcNow);
+        await SaveChangesWithRetryAsync(dbContext, cancellationToken);
+    }
+
     private static async Task SaveChangesWithRetryAsync(LiveRecorderDbContext dbContext, CancellationToken cancellationToken)
     {
         for (var attempt = 1; attempt <= 5; attempt++)
@@ -539,4 +591,15 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService
         exception.SqliteErrorCode is 5 or 6 ||
         exception.Message.Contains("database is locked", StringComparison.OrdinalIgnoreCase) ||
         exception.Message.Contains("database table is locked", StringComparison.OrdinalIgnoreCase);
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
 }

@@ -1,6 +1,8 @@
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Abstractions.Notifications;
+using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Models.Settings;
+using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LiveRecorder.WebApi.Controllers;
@@ -11,13 +13,22 @@ public sealed class SettingsController : ControllerBase
 {
     private readonly ISystemSettingsService _systemSettingsService;
     private readonly IEmailNotificationService _emailNotificationService;
+    private readonly IEventScriptService _eventScriptService;
+    private readonly IWebhookNotificationService _webhookNotificationService;
+    private readonly RetentionCleanupService _retentionCleanupService;
 
     public SettingsController(
         ISystemSettingsService systemSettingsService,
-        IEmailNotificationService emailNotificationService)
+        IEmailNotificationService emailNotificationService,
+        IEventScriptService eventScriptService,
+        IWebhookNotificationService webhookNotificationService,
+        RetentionCleanupService retentionCleanupService)
     {
         _systemSettingsService = systemSettingsService;
         _emailNotificationService = emailNotificationService;
+        _eventScriptService = eventScriptService;
+        _webhookNotificationService = webhookNotificationService;
+        _retentionCleanupService = retentionCleanupService;
     }
 
     [HttpGet]
@@ -38,4 +49,20 @@ public sealed class SettingsController : ControllerBase
         await _emailNotificationService.SendTestAsync(request, cancellationToken);
         return NoContent();
     }
+
+    [HttpPost("test-event-script")]
+    public async Task<ActionResult<EventScriptTestResultDto>> TestEventScript(
+        [FromBody] TestEventScriptRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _eventScriptService.TestAsync(request, cancellationToken));
+
+    [HttpPost("test-webhook")]
+    public async Task<ActionResult<WebhookTestResultDto>> TestWebhook(
+        [FromBody] SendTestWebhookRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _webhookNotificationService.SendTestAsync(request, cancellationToken));
+
+    [HttpPost("retention/run-now")]
+    public async Task<ActionResult<RetentionCleanupResultDto>> RunRetentionCleanupNow(CancellationToken cancellationToken) =>
+        Ok(await _retentionCleanupService.RunAsync(ignoreEnabledSetting: true, cancellationToken));
 }

@@ -3,6 +3,7 @@ using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Application.Abstractions.Settings;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Models.LiveRooms;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Domain.Entities;
@@ -424,6 +425,13 @@ public sealed class LiveRoomService
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.AutoStartRecordingOnLive)
         {
+            liveRoom.SetLastAutoStartDecision(
+                AutoStartDecisionCodes.SkippedDisabled,
+                "Auto-start skipped because automatic start is disabled.",
+                null,
+                DateTimeOffset.UtcNow);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
             await _systemLogService.WriteAsync(
                 SystemLogLevel.Info,
                 "LiveRoom",
@@ -447,6 +455,7 @@ public sealed class LiveRoomService
                 {
                     LiveRoomId = liveRoom.Id
                 },
+                trackAutoStartDecision: true,
                 cancellationToken);
         }
         catch (Exception ex)
@@ -478,6 +487,10 @@ public sealed class LiveRoomService
         EffectiveSettings = _liveRoomRecordingSettingsResolver.BuildEffectiveDto(effectiveSettings),
         IsEnabled = room.IsEnabled,
         AvailabilityStatus = room.AvailabilityStatus,
+        LastAutoStartDecisionCode = room.LastAutoStartDecisionCode,
+        LastAutoStartDecisionSummary = room.LastAutoStartDecisionSummary,
+        LastAutoStartDecisionDetail = room.LastAutoStartDecisionDetail,
+        LastAutoStartDecisionAt = room.LastAutoStartDecisionAt,
         LastCheckedAt = room.LastCheckedAt,
         CreatedAt = room.CreatedAt,
         UpdatedAt = room.UpdatedAt

@@ -116,6 +116,14 @@ public sealed class LiveRoomDto
 
     public required LiveRoomAvailabilityStatus AvailabilityStatus { get; init; }
 
+    public string? LastAutoStartDecisionCode { get; init; }
+
+    public string? LastAutoStartDecisionSummary { get; init; }
+
+    public string? LastAutoStartDecisionDetail { get; init; }
+
+    public DateTimeOffset? LastAutoStartDecisionAt { get; init; }
+
     public DateTimeOffset? LastCheckedAt { get; init; }
 
     public DateTimeOffset CreatedAt { get; init; }

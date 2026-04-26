@@ -48,7 +48,79 @@ public sealed class RecordSessionDetailDto
 {
     public required RecordSessionDto Session { get; init; }
 
+    public required RecordSessionTimelineDto Timeline { get; init; }
+
     public required IReadOnlyList<SystemLogDto> Logs { get; init; }
+}
+
+public sealed class RecordSessionTimelineDto
+{
+    public DateTimeOffset AnchorAt { get; init; }
+
+    public double TotalDurationSeconds { get; init; }
+
+    public required IReadOnlyList<RecordSessionTimelineSegmentDto> Segments { get; init; }
+
+    public required IReadOnlyList<RecordSessionTimelineEventDto> Events { get; init; }
+
+    public required IReadOnlyList<RecordSessionHeatBucketDto> HeatBuckets { get; init; }
+}
+
+public sealed class RecordSessionTimelineSegmentDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public int SegmentIndex { get; init; }
+
+    public required RecordTaskStatus Status { get; init; }
+
+    public DateTimeOffset StartedAt { get; init; }
+
+    public DateTimeOffset EndedAt { get; init; }
+
+    public double OffsetSeconds { get; init; }
+
+    public double DurationSeconds { get; init; }
+
+    public string? Label { get; init; }
+
+    public string? Detail { get; init; }
+}
+
+public sealed class RecordSessionTimelineEventDto
+{
+    public required string Id { get; init; }
+
+    public required string Layer { get; init; }
+
+    public required string Title { get; init; }
+
+    public string? Detail { get; init; }
+
+    public Guid? RecordTaskId { get; init; }
+
+    public int? SegmentIndex { get; init; }
+
+    public SystemLogLevel? Level { get; init; }
+
+    public DateTimeOffset OccurredAt { get; init; }
+
+    public double OffsetSeconds { get; init; }
+}
+
+public sealed class RecordSessionHeatBucketDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public int SegmentIndex { get; init; }
+
+    public DateTimeOffset BucketStartedAt { get; init; }
+
+    public double OffsetSeconds { get; init; }
+
+    public double DurationSeconds { get; init; }
+
+    public int MessageCount { get; init; }
 }
 
 public sealed class DeleteRecordSessionsRequest

@@ -649,6 +649,7 @@ public sealed partial class FfmpegService
         var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
         var settingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
         var emailNotificationService = scope.ServiceProvider.GetRequiredService<IEmailNotificationService>();
+        var webhookNotificationService = scope.ServiceProvider.GetRequiredService<IWebhookNotificationService>();
         var settings = await settingsService.GetAsync();
 
         var session = await dbContext.RecordSessions
@@ -778,6 +779,12 @@ public sealed partial class FfmpegService
         if (session.Status == RecordSessionStatus.Failed && session.LiveRoom is not null)
         {
             await emailNotificationService.SendExceptionAsync(
+                "FFmpeg",
+                "Recording session exited abnormally.",
+                $"exitCode={process.ExitCode}; output={effectiveOutputPath}",
+                session.LiveRoom,
+                currentTask);
+            await webhookNotificationService.SendExceptionAsync(
                 "FFmpeg",
                 "Recording session exited abnormally.",
                 $"exitCode={process.ExitCode}; output={effectiveOutputPath}",

@@ -225,6 +225,9 @@ public sealed class SystemLogRepository : ISystemLogRepository
     public Task AddAsync(SystemLogEntry entry, CancellationToken cancellationToken = default) =>
         _dbContext.SystemLogEntries.AddAsync(entry, cancellationToken).AsTask();
 
+    public async Task<IReadOnlyList<SystemLogEntry>> ListAllAsync(CancellationToken cancellationToken = default) =>
+        await _dbContext.SystemLogEntries.AsNoTracking().ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<SystemLogEntry>> ListByRecordTaskIdsAsync(
         IReadOnlyCollection<Guid> recordTaskIds,
         CancellationToken cancellationToken = default)

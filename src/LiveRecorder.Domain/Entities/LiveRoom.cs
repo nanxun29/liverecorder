@@ -76,6 +76,14 @@ public class LiveRoom
 
     public LiveRoomAvailabilityStatus AvailabilityStatus { get; private set; }
 
+    public string? LastAutoStartDecisionCode { get; private set; }
+
+    public string? LastAutoStartDecisionSummary { get; private set; }
+
+    public string? LastAutoStartDecisionDetail { get; private set; }
+
+    public DateTimeOffset? LastAutoStartDecisionAt { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
 
     public DateTimeOffset UpdatedAt { get; private set; }
@@ -129,6 +137,18 @@ public class LiveRoom
     {
         HasSentLiveNotificationForCurrentSession = true;
         UpdatedAt = updatedAt;
+    }
+
+    public void SetLastAutoStartDecision(
+        string? code,
+        string? summary,
+        string? detail,
+        DateTimeOffset decidedAt)
+    {
+        LastAutoStartDecisionCode = NormalizeNullable(code);
+        LastAutoStartDecisionSummary = NormalizeNullable(summary);
+        LastAutoStartDecisionDetail = NormalizeNullable(detail);
+        LastAutoStartDecisionAt = decidedAt;
     }
 
     public void UpdateRecordingSettingsOverrides(

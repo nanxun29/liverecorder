@@ -9,13 +9,16 @@ namespace LiveRecorder.Application.Services;
 public sealed class LiveRoomStatusService
 {
     private readonly IEmailNotificationService _emailNotificationService;
+    private readonly IWebhookNotificationService _webhookNotificationService;
     private readonly IEventScriptService _eventScriptService;
 
     public LiveRoomStatusService(
         IEmailNotificationService emailNotificationService,
+        IWebhookNotificationService webhookNotificationService,
         IEventScriptService eventScriptService)
     {
         _emailNotificationService = emailNotificationService;
+        _webhookNotificationService = webhookNotificationService;
         _eventScriptService = eventScriptService;
     }
 
@@ -53,6 +56,7 @@ public sealed class LiveRoomStatusService
         }
 
         await _emailNotificationService.SendLiveStartedAsync(liveRoom, cancellationToken);
+        await _webhookNotificationService.SendLiveStartedAsync(liveRoom, cancellationToken);
         await _eventScriptService.RunLiveStartedAsync(liveRoom, observedAt, cancellationToken);
         liveRoom.MarkLiveNotificationSent(observedAt);
     }

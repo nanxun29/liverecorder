@@ -20,6 +20,7 @@ public sealed class RecordSessionService
     private readonly IFfmpegService _ffmpegService;
     private readonly StoppedOrphanRecordSessionCleanupService _stoppedOrphanRecordSessionCleanupService;
     private readonly ISystemLogService _systemLogService;
+    private readonly SessionAnalyticsService _sessionAnalyticsService;
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly IUnitOfWork _unitOfWork;
 
@@ -31,6 +32,7 @@ public sealed class RecordSessionService
         IFfmpegService ffmpegService,
         StoppedOrphanRecordSessionCleanupService stoppedOrphanRecordSessionCleanupService,
         ISystemLogService systemLogService,
+        SessionAnalyticsService sessionAnalyticsService,
         IServiceScopeFactory serviceScopeFactory,
         IUnitOfWork unitOfWork)
     {
@@ -41,6 +43,7 @@ public sealed class RecordSessionService
         _ffmpegService = ffmpegService;
         _stoppedOrphanRecordSessionCleanupService = stoppedOrphanRecordSessionCleanupService;
         _systemLogService = systemLogService;
+        _sessionAnalyticsService = sessionAnalyticsService;
         _serviceScopeFactory = serviceScopeFactory;
         _unitOfWork = unitOfWork;
     }
@@ -77,13 +80,14 @@ public sealed class RecordSessionService
             }
         }
 
-        var logs = await _systemLogService.ListAsync(recordSessionId: id, take: 500, cancellationToken: cancellationToken);
+        var relatedLogs = await _sessionAnalyticsService.ListRelatedLogsAsync(session, cancellationToken);
         var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
             session.RecordTasks.Select(static item => item.Id).ToArray());
         return new RecordSessionDetailDto
         {
             Session = RecordModelMapper.MapSession(session, runtimeStates),
-            Logs = logs
+            Timeline = await _sessionAnalyticsService.BuildTimelineAsync(session, relatedLogs, cancellationToken),
+            Logs = relatedLogs.Select(MapLog).ToList()
         };
     }
 
@@ -288,4 +292,17 @@ public sealed class RecordSessionService
         var repository = scope.ServiceProvider.GetRequiredService<IRecordSessionRepository>();
         return await repository.GetByIdAsync(id, cancellationToken);
     }
+
+    private static Models.Logs.SystemLogDto MapLog(SystemLogEntry item) => new()
+    {
+        Id = item.Id,
+        Level = item.Level,
+        Category = item.Category,
+        Message = item.Message,
+        Detail = item.Detail,
+        LiveRoomId = item.LiveRoomId,
+        RecordSessionId = item.RecordSessionId,
+        RecordTaskId = item.RecordTaskId,
+        CreatedAt = item.CreatedAt
+    };
 }

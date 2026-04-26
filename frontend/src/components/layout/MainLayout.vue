@@ -263,8 +263,8 @@ async function handleLogout() {
             />
             <div class="app-topbar__copy">
               <div class="app-topbar__eyebrow">Control Room</div>
-              <div class="app-topbar__title">{{ pageMeta.title }}</div>
-              <div class="app-topbar__subtitle">{{ pageMeta.subtitle }}</div>
+              <div class="app-topbar__title">Live Recorder</div>
+              <div class="app-topbar__subtitle">专业直播录制运维控制台</div>
             </div>
           </div>
 

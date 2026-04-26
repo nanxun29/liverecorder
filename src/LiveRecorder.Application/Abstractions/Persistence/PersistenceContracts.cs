@@ -79,6 +79,8 @@ public interface ISystemLogRepository
 {
     Task AddAsync(SystemLogEntry entry, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<SystemLogEntry>> ListAllAsync(CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<SystemLogEntry>> ListByRecordTaskIdsAsync(
         IReadOnlyCollection<Guid> recordTaskIds,
         CancellationToken cancellationToken = default);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
+import axios from "axios";
 import apiClient, { getApiErrorMessage } from "@/api/client";
 import { useViewport } from "@/composables/useViewport";
 import type {
@@ -31,7 +32,10 @@ async function loadOverview() {
     const { data } = await apiClient.get<RecoveryOverview>("/recovery");
     overview.value = data;
   } catch (error) {
-    loadError.value = getApiErrorMessage(error, "恢复中心加载失败，请稍后重试。");
+    loadError.value =
+      axios.isAxiosError(error) && error.response?.status === 404
+        ? "当前后端还没有部署恢复中心接口。请先同步更新并重启后端，再打开这个页面。"
+        : getApiErrorMessage(error, "恢复中心加载失败，请稍后重试。");
   } finally {
     loading.value = false;
   }

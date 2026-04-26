@@ -61,6 +61,9 @@ public sealed class DatabaseInitializer
             ["event_scripts.live_ended.path"] = string.Empty,
             ["event_scripts.segment_completed.path"] = string.Empty,
             ["event_scripts.timeout_seconds"] = "60",
+            ["retention.cleanup.enabled"] = "False",
+            ["retention.cleanup.days"] = "30",
+            ["retention.cleanup.delete_files"] = "False",
             ["notification.email.enabled"] = "False",
             ["notification.email.smtp_host"] = string.Empty,
             ["notification.email.smtp_port"] = "587",
@@ -103,6 +106,12 @@ public sealed class DatabaseInitializer
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>
 """,
+            ["notification.webhook.enabled"] = "False",
+            ["notification.webhook.url"] = string.Empty,
+            ["notification.webhook.headers"] = string.Empty,
+            ["notification.webhook.timeout_seconds"] = "15",
+            ["notification.webhook.notify_live_started"] = "True",
+            ["notification.webhook.notify_exception"] = "True",
             ["douyin.user_agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
             ["douyin.referer"] = "https://live.douyin.com/",
             ["douyin.cookie"] = string.Empty
@@ -158,6 +167,10 @@ public sealed class DatabaseInitializer
         await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN DanmakuIncludeNonChatEventsOverride INTEGER NULL;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN DanmakuMinPollIntervalMillisecondsOverride INTEGER NULL;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN DanmakuRetryDelayMaxSecondsOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionCode TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionSummary TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionDetail TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionAt TEXT NULL;", cancellationToken);
 
         await _dbContext.Database.ExecuteSqlRawAsync(
             """

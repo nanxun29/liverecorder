@@ -81,6 +81,12 @@ public sealed class SystemSettingsDto
 
     public int EventScriptTimeoutSeconds { get; set; } = 60;
 
+    public bool EnableRetentionCleanup { get; set; } = false;
+
+    public int RetentionDays { get; set; } = 30;
+
+    public bool RetentionDeleteFiles { get; set; } = false;
+
     public bool EnableEmailNotification { get; set; } = false;
 
     public string EmailSmtpHost { get; set; } = string.Empty;
@@ -137,6 +143,18 @@ public sealed class SystemSettingsDto
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>
 """;
+
+    public bool EnableWebhookNotification { get; set; } = false;
+
+    public string WebhookUrl { get; set; } = string.Empty;
+
+    public string WebhookHeaders { get; set; } = string.Empty;
+
+    public int WebhookTimeoutSeconds { get; set; } = 15;
+
+    public bool NotifyWebhookOnLiveStarted { get; set; } = true;
+
+    public bool NotifyWebhookOnException { get; set; } = true;
 
     public string DouyinUserAgent { get; set; } =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
@@ -218,6 +236,12 @@ public sealed class UpdateSystemSettingsRequest
 
     public int EventScriptTimeoutSeconds { get; set; } = 60;
 
+    public bool EnableRetentionCleanup { get; set; } = false;
+
+    public int RetentionDays { get; set; } = 30;
+
+    public bool RetentionDeleteFiles { get; set; } = false;
+
     public bool EnableEmailNotification { get; set; } = false;
 
     public string EmailSmtpHost { get; set; } = string.Empty;
@@ -274,6 +298,18 @@ public sealed class UpdateSystemSettingsRequest
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>
 """;
+
+    public bool EnableWebhookNotification { get; set; } = false;
+
+    public string WebhookUrl { get; set; } = string.Empty;
+
+    public string WebhookHeaders { get; set; } = string.Empty;
+
+    public int WebhookTimeoutSeconds { get; set; } = 15;
+
+    public bool NotifyWebhookOnLiveStarted { get; set; } = true;
+
+    public bool NotifyWebhookOnException { get; set; } = true;
 
     public string DouyinUserAgent { get; set; } =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
@@ -335,4 +371,63 @@ public sealed class SendTestEmailRequest
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>
 """;
+}
+
+public sealed class TestEventScriptRequest
+{
+    public string EventType { get; set; } = "live_started";
+
+    public string ScriptMode { get; set; } = EventScriptSourceModes.Path;
+
+    public string ScriptPath { get; set; } = string.Empty;
+
+    public string ScriptContent { get; set; } = string.Empty;
+
+    public int TimeoutSeconds { get; set; } = 60;
+}
+
+public sealed class EventScriptTestResultDto
+{
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? Detail { get; init; }
+
+    public string? CustomLogOutput { get; init; }
+}
+
+public sealed class SendTestWebhookRequest
+{
+    public string WebhookUrl { get; set; } = string.Empty;
+
+    public string WebhookHeaders { get; set; } = string.Empty;
+
+    public int WebhookTimeoutSeconds { get; set; } = 15;
+}
+
+public sealed class WebhookTestResultDto
+{
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? Detail { get; init; }
+}
+
+public sealed class RetentionCleanupResultDto
+{
+    public int DeletedSessionCount { get; init; }
+
+    public int DeletedTaskCount { get; init; }
+
+    public int DeletedResultCount { get; init; }
+
+    public int DeletedLogCount { get; init; }
+
+    public int DeletedFileCount { get; init; }
+
+    public int DeletedDanmakuFileCount { get; init; }
+
+    public required IReadOnlyList<string> Warnings { get; init; }
 }
