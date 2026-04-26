@@ -5,8 +5,10 @@ using System.Text.RegularExpressions;
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Models.Settings;
+using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Platforms.Douyin.Danmaku;
 using LiveRecorder.Infrastructure.Platforms.Douyin.Signing;
+using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -15,8 +17,6 @@ namespace LiveRecorder.Infrastructure.Platforms.Douyin;
 
 public sealed class DouyinHttpClient
 {
-    private const string DefaultClientName = "douyin";
-    private const string DirectClientName = "douyin-direct";
     private const int MaxAttempts = 3;
     private const int MsTokenLength = 184;
     private static readonly Regex PaceStateRegex = new(
@@ -61,20 +61,20 @@ public sealed class DouyinHttpClient
         "\"roomStore\":{[\\s\\S]*?\"roomInfo\":{[\\s\\S]*?\"anchor\":{[\\s\\S]*?\"nickname\":\"(?<nickname>[\\s\\S]*?)\"",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly PlatformHttpClientFactory _platformHttpClientFactory;
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly DouyinXBogusSigner _xBogusSigner;
     private readonly DouyinLiveWsSignatureSigner _liveWsSignatureSigner;
     private readonly ILogger<DouyinHttpClient> _logger;
 
     public DouyinHttpClient(
-        IHttpClientFactory httpClientFactory,
+        PlatformHttpClientFactory platformHttpClientFactory,
         IServiceScopeFactory serviceScopeFactory,
         DouyinXBogusSigner xBogusSigner,
         DouyinLiveWsSignatureSigner liveWsSignatureSigner,
         ILogger<DouyinHttpClient> logger)
     {
-        _httpClientFactory = httpClientFactory;
+        _platformHttpClientFactory = platformHttpClientFactory;
         _serviceScopeFactory = serviceScopeFactory;
         _xBogusSigner = xBogusSigner;
         _liveWsSignatureSigner = liveWsSignatureSigner;
@@ -523,7 +523,10 @@ BootstrapResolved:
         {
             using var request = requestFactory();
             var useDirectConnection = preferDirectConnection;
-            var client = _httpClientFactory.CreateClient(useDirectConnection ? DirectClientName : DefaultClientName);
+            using var client = await _platformHttpClientFactory.CreateAsync(
+                LivePlatformType.Douyin,
+                forceDirectConnection: useDirectConnection,
+                cancellationToken);
 
             try
             {
@@ -537,7 +540,7 @@ BootstrapResolved:
                             attempt);
                     }
 
-                    return response;
+                    return await BufferResponseAsync(response, cancellationToken);
                 }
 
                 if (attempt < MaxAttempts && IsTransientStatusCode(response.StatusCode))
@@ -548,7 +551,7 @@ BootstrapResolved:
                 }
 
                 response.EnsureSuccessStatusCode();
-                return response;
+                return await BufferResponseAsync(response, cancellationToken);
             }
             catch (Exception ex) when (attempt < MaxAttempts && IsTransientTransportException(ex, cancellationToken))
             {
@@ -573,8 +576,44 @@ BootstrapResolved:
         }
 
         using var lastRequest = requestFactory();
-        var finalClient = _httpClientFactory.CreateClient(preferDirectConnection ? DirectClientName : DefaultClientName);
-        return await finalClient.SendAsync(lastRequest, completionOption, cancellationToken);
+        using var finalClient = await _platformHttpClientFactory.CreateAsync(
+            LivePlatformType.Douyin,
+            forceDirectConnection: preferDirectConnection,
+            cancellationToken);
+        var finalResponse = await finalClient.SendAsync(lastRequest, completionOption, cancellationToken);
+        return await BufferResponseAsync(finalResponse, cancellationToken);
+    }
+
+    private static async Task<HttpResponseMessage> BufferResponseAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        await using var buffer = new MemoryStream();
+        await responseStream.CopyToAsync(buffer, cancellationToken);
+
+        var clone = new HttpResponseMessage(response.StatusCode)
+        {
+            ReasonPhrase = response.ReasonPhrase,
+            Version = response.Version,
+            RequestMessage = response.RequestMessage is null
+                ? null
+                : new HttpRequestMessage(response.RequestMessage.Method, response.RequestMessage.RequestUri),
+            Content = new ByteArrayContent(buffer.ToArray())
+        };
+
+        foreach (var header in response.Headers)
+        {
+            clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        foreach (var header in response.Content.Headers)
+        {
+            clone.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        response.Dispose();
+        return clone;
     }
 
     private static void ApplyDefaultHeaders(HttpRequestMessage request, SystemSettingsDto settings, string? refererRoomId)

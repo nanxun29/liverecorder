@@ -4,12 +4,13 @@ import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import apiClient, { getApiErrorMessage } from "@/api/client";
 import { useViewport } from "@/composables/useViewport";
-import type { RecordPreviewTicket, RecordTaskDetail } from "@/types";
+import type { RecordArtifactUploadItemResult, RecordPreviewTicket, RecordTaskDetail } from "@/types";
 import {
   logLevelLabelMap,
   outputFormatLabelMap,
   sessionStatusLabelMap,
-  taskStatusLabelMap
+  taskStatusLabelMap,
+  uploadStatusLabelMap
 } from "@/types";
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const router = useRouter();
 const loading = ref(false);
 const previewLoading = ref(false);
 const manualTranscodeLoading = ref(false);
+const uploadLoading = ref(false);
 const detail = ref<RecordTaskDetail | null>(null);
 const loadError = ref("");
 const previewUrl = ref("");
@@ -127,6 +129,20 @@ async function startManualTranscode() {
   }
 }
 
+async function uploadTaskArtifacts() {
+  uploadLoading.value = true;
+
+  try {
+    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${props.id}/upload`);
+    ElMessage[data.success ? "success" : "warning"](data.message);
+    await loadDetailAndPreview();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "上传任务文件失败，请稍后重试。"));
+  } finally {
+    uploadLoading.value = false;
+  }
+}
+
 function statusTagType(status: number) {
   if (status === 2) {
     return "success";
@@ -204,6 +220,7 @@ onMounted(loadDetailAndPreview);
       <el-space class="header-actions">
         <el-button @click="router.push({ name: 'record-tasks' })">返回列表</el-button>
         <el-button @click="loadDetailAndPreview">刷新</el-button>
+        <el-button :loading="uploadLoading" @click="uploadTaskArtifacts">上传文件</el-button>
       </el-space>
     </div>
 
@@ -291,6 +308,27 @@ onMounted(loadDetailAndPreview);
               </el-descriptions-item>
               <el-descriptions-item label="最终状态">
                 {{ detail.result ? sessionStatusLabelMap[detail.result.finalStatus] : "-" }}
+              </el-descriptions-item>
+              <el-descriptions-item label="上传状态">
+                {{ detail.result ? uploadStatusLabelMap[detail.result.uploadStatus] : "-" }}
+              </el-descriptions-item>
+              <el-descriptions-item label="上传提供方">
+                {{ detail.result?.lastUploadProvider || "-" }}
+              </el-descriptions-item>
+              <el-descriptions-item label="远端视频路径">
+                <span class="monospace">{{ detail.result?.remoteVideoPath || "-" }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="远端弹幕路径">
+                <span class="monospace">{{ detail.result?.remoteDanmakuPath || "-" }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item label="最近上传时间">
+                {{ formatDate(detail.result?.lastUploadedAt) }}
+              </el-descriptions-item>
+              <el-descriptions-item label="上传错误">
+                {{ detail.result?.uploadErrorMessage || "-" }}
+              </el-descriptions-item>
+              <el-descriptions-item label="上传后删本地">
+                {{ detail.result?.deletedLocalFilesAfterUpload ? "是" : "否" }}
               </el-descriptions-item>
               <el-descriptions-item label="创建时间">
                 {{ formatDate(detail.result?.createdAt) }}

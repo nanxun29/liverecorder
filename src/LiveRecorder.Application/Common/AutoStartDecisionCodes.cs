@@ -12,5 +12,7 @@ public static class AutoStartDecisionCodes
 
     public const string SkippedOffline = "skipped_offline";
 
+    public const string SkippedDebounce = "skipped_debounce";
+
     public const string FailedStartup = "failed_startup";
 }

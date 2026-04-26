@@ -30,6 +30,20 @@ public sealed class RecordResultDto
 
     public string? ErrorMessage { get; init; }
 
+    public required RecordArtifactUploadStatus UploadStatus { get; init; }
+
+    public string? LastUploadProvider { get; init; }
+
+    public string? RemoteVideoPath { get; init; }
+
+    public string? RemoteDanmakuPath { get; init; }
+
+    public DateTimeOffset? LastUploadedAt { get; init; }
+
+    public string? UploadErrorMessage { get; init; }
+
+    public bool DeletedLocalFilesAfterUpload { get; init; }
+
     public DateTimeOffset CreatedAt { get; init; }
 }
 
@@ -112,4 +126,32 @@ public sealed class RecordPreviewTicketDto
     public required string Url { get; init; }
 
     public DateTimeOffset ExpiresAt { get; init; }
+}
+
+public sealed class RecordArtifactUploadItemResultDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? Provider { get; init; }
+
+    public string? RemoteVideoPath { get; init; }
+
+    public string? RemoteDanmakuPath { get; init; }
+
+    public bool DeletedLocalFilesAfterUpload { get; init; }
+}
+
+public sealed class RecordArtifactUploadBatchResultDto
+{
+    public int RequestedCount { get; init; }
+
+    public int SuccessCount { get; init; }
+
+    public int FailedCount { get; init; }
+
+    public required IReadOnlyList<RecordArtifactUploadItemResultDto> Items { get; init; }
 }

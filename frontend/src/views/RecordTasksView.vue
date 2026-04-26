@@ -9,7 +9,13 @@ import apiClient, {
 } from "@/api/client";
 import { markBackendAvailable, markBackendUnavailable } from "@/composables/useBackendStatus";
 import { useViewport } from "@/composables/useViewport";
-import type { DeleteCompletedRecordTasksResult, RecordSession, RecordTask } from "@/types";
+import type {
+  DeleteCompletedRecordTasksResult,
+  RecordArtifactUploadBatchResult,
+  RecordArtifactUploadItemResult,
+  RecordSession,
+  RecordTask
+} from "@/types";
 import {
   outputFormatLabelMap,
   saveModeLabelMap,
@@ -21,6 +27,8 @@ const router = useRouter();
 const loading = ref(false);
 const deleting = ref(false);
 const stoppingSessionId = ref<string | null>(null);
+const uploadingSessionId = ref<string | null>(null);
+const uploadingTaskId = ref<string | null>(null);
 const deleteDialogVisible = ref(false);
 const deleteDialogMode = ref<"tasks" | "sessions">("tasks");
 const deleteDialogTaskIds = ref<string[]>([]);
@@ -211,6 +219,36 @@ async function stopSession(session: RecordSession) {
   }
 }
 
+async function uploadSession(session: RecordSession) {
+  uploadingSessionId.value = session.id;
+
+  try {
+    const { data } = await apiClient.post<RecordArtifactUploadBatchResult>(`/record-sessions/${session.id}/upload`);
+    ElMessage[data.failedCount === 0 ? "success" : "warning"](
+      `会话上传完成：成功 ${data.successCount}，失败 ${data.failedCount}。`
+    );
+    await loadSessions({ resetPanels: false, resetSelection: false });
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "会话上传失败，请稍后重试。"));
+  } finally {
+    uploadingSessionId.value = null;
+  }
+}
+
+async function uploadTask(task: RecordTask) {
+  uploadingTaskId.value = task.id;
+
+  try {
+    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${task.id}/upload`);
+    ElMessage[data.success ? "success" : "warning"](data.message);
+    await loadSessions({ resetPanels: false, resetSelection: false });
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "分片上传失败，请稍后重试。"));
+  } finally {
+    uploadingTaskId.value = null;
+  }
+}
+
 function openDetail(task: RecordTask) {
   router.push({ name: "record-task-detail", params: { id: task.id } });
 }
@@ -391,7 +429,7 @@ onBeforeUnmount(() => {
   <div class="page-stack">
     <div class="page-header">
       <div>
-        <div class="page-kicker">Recording Workspace</div>
+        <div class="page-kicker">录制工作台</div>
         <h1 class="page-title">录制任务</h1>
         <p class="page-subtitle">
           按直播会话聚合展示分片任务，列表会自动接收状态、转码进度和分片变更；保留手动刷新入口用于兜底。
@@ -498,6 +536,9 @@ onBeforeUnmount(() => {
 
           <div class="data-card__actions">
             <el-button size="small" @click.stop="openSessionDetail(session)">查看会话</el-button>
+            <el-button size="small" :loading="uploadingSessionId === session.id" @click.stop="uploadSession(session)">
+              上传会话
+            </el-button>
             <el-button
               v-if="isActiveStatus(session.status)"
               size="small"
@@ -552,6 +593,14 @@ onBeforeUnmount(() => {
 
               <div class="data-card__actions">
                 <el-button size="small" @click="openDetail(task)">详情</el-button>
+                <el-button
+                  v-if="isDeletableTask(task)"
+                  size="small"
+                  :loading="uploadingTaskId === task.id"
+                  @click="uploadTask(task)"
+                >
+                  上传
+                </el-button>
                 <el-button
                   v-if="isDeletableTask(task)"
                   size="small"
@@ -620,6 +669,9 @@ onBeforeUnmount(() => {
             <div class="session-actions">
               <el-button @click.stop="openSessionDetail(session)">
                 查看会话
+              </el-button>
+              <el-button :loading="uploadingSessionId === session.id" @click.stop="uploadSession(session)">
+                上传会话
               </el-button>
               <el-button
                 v-if="isActiveStatus(session.status)"
@@ -705,6 +757,14 @@ onBeforeUnmount(() => {
                   <template #default="{ row }">
                     <div class="task-actions-cell">
                       <el-button size="small" @click="openDetail(row)">详情</el-button>
+                      <el-button
+                        v-if="isDeletableTask(row)"
+                        size="small"
+                        :loading="uploadingTaskId === row.id"
+                        @click="uploadTask(row)"
+                      >
+                        上传
+                      </el-button>
                       <el-button
                         v-if="isActiveStatus(row.status) && session.activeSegmentIndex === row.segmentIndex"
                         size="small"

@@ -9,6 +9,41 @@ public static class EventScriptSourceModes
     public const string Inline = "inline";
 }
 
+public sealed class PlatformProxySettingsDto
+{
+    public bool Enabled { get; set; }
+
+    public string ProxyUrl { get; set; } = string.Empty;
+}
+
+public sealed class WebDavUploadSettingsDto
+{
+    public string Endpoint { get; set; } = string.Empty;
+
+    public string BasePath { get; set; } = string.Empty;
+
+    public string Username { get; set; } = string.Empty;
+
+    public string Password { get; set; } = string.Empty;
+}
+
+public sealed class S3UploadSettingsDto
+{
+    public string Endpoint { get; set; } = string.Empty;
+
+    public string Bucket { get; set; } = string.Empty;
+
+    public string Region { get; set; } = string.Empty;
+
+    public string AccessKey { get; set; } = string.Empty;
+
+    public string SecretKey { get; set; } = string.Empty;
+
+    public string Prefix { get; set; } = string.Empty;
+
+    public bool ForcePathStyle { get; set; }
+}
+
 public sealed class SystemSettingsDto
 {
     public string FfmpegPath { get; set; } = "ffmpeg";
@@ -58,6 +93,26 @@ public sealed class SystemSettingsDto
     public bool AutoStartRecordingOnLive { get; set; } = true;
 
     public int PollingIntervalSeconds { get; set; } = 60;
+
+    public bool UseAliasForStorage { get; set; }
+
+    public bool EnableFileUpload { get; set; }
+
+    public bool EnableAutoUpload { get; set; }
+
+    public bool DeleteLocalFilesAfterUpload { get; set; }
+
+    public UploadTargetType UploadTarget { get; set; } = UploadTargetType.None;
+
+    public PlatformProxySettingsDto DouyinProxy { get; set; } = new();
+
+    public PlatformProxySettingsDto BilibiliProxy { get; set; } = new();
+
+    public PlatformProxySettingsDto HuyaProxy { get; set; } = new();
+
+    public WebDavUploadSettingsDto WebDavUpload { get; set; } = new();
+
+    public S3UploadSettingsDto S3Upload { get; set; } = new();
 
     public bool EnableEventScripts { get; set; } = false;
 
@@ -213,6 +268,26 @@ public sealed class UpdateSystemSettingsRequest
     public bool AutoStartRecordingOnLive { get; set; } = true;
 
     public int PollingIntervalSeconds { get; set; } = 60;
+
+    public bool UseAliasForStorage { get; set; }
+
+    public bool EnableFileUpload { get; set; }
+
+    public bool EnableAutoUpload { get; set; }
+
+    public bool DeleteLocalFilesAfterUpload { get; set; }
+
+    public UploadTargetType UploadTarget { get; set; } = UploadTargetType.None;
+
+    public PlatformProxySettingsDto DouyinProxy { get; set; } = new();
+
+    public PlatformProxySettingsDto BilibiliProxy { get; set; } = new();
+
+    public PlatformProxySettingsDto HuyaProxy { get; set; } = new();
+
+    public WebDavUploadSettingsDto WebDavUpload { get; set; } = new();
+
+    public S3UploadSettingsDto S3Upload { get; set; } = new();
 
     public bool EnableEventScripts { get; set; } = false;
 
@@ -430,4 +505,9 @@ public sealed class RetentionCleanupResultDto
     public int DeletedDanmakuFileCount { get; init; }
 
     public required IReadOnlyList<string> Warnings { get; init; }
+}
+
+public sealed class ImportSystemSettingsRequest
+{
+    public SystemSettingsDto? Settings { get; set; }
 }

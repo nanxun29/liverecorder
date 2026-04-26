@@ -418,6 +418,8 @@ public sealed partial class FfmpegService
                     previousResult,
                     previousEffectiveOutputPath,
                     now);
+                var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
+                await recordUploadService.TryAutoUploadTaskAsync(previousTask.Id, CancellationToken.None);
             }
         }
         catch (Exception ex)
@@ -761,6 +763,8 @@ public sealed partial class FfmpegService
                 recordResult,
                 effectiveOutputPath,
                 endedAt);
+            var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
+            await recordUploadService.TryAutoUploadTaskAsync(currentTask.Id, CancellationToken.None);
         }
 
         await logService.WriteAsync(
@@ -894,6 +898,8 @@ public sealed partial class FfmpegService
                     recordResult,
                     effectiveOutputPath,
                     endedAt);
+                var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
+                await recordUploadService.TryAutoUploadTaskAsync(recordTask.Id, CancellationToken.None);
             }
 
             if (!string.IsNullOrWhiteSpace(finalizationError))
@@ -1283,6 +1289,8 @@ public sealed partial class FfmpegService
                     recordResult,
                     effectiveOutputPath,
                     endedAt);
+                var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
+                await recordUploadService.TryAutoUploadTaskAsync(recordTask.Id, CancellationToken.None);
             }
 
             await logService.WriteAsync(

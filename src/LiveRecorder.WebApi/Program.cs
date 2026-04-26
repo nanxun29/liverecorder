@@ -147,6 +147,8 @@ builder.Services.AddScoped<SessionAnalyticsService>();
 builder.Services.AddScoped<RecoveryService>();
 builder.Services.AddScoped<RetentionCleanupService>();
 builder.Services.AddScoped<StoppedOrphanRecordSessionCleanupService>();
+builder.Services.AddScoped<PlatformHttpClientFactory>();
+builder.Services.AddScoped<RecordUploadService>();
 builder.Services.AddScoped<DatabaseInitializer>();
 
 builder.Services.AddSingleton<BilibiliWbiSigner>();

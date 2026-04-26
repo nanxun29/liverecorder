@@ -4,6 +4,8 @@ using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
+using System.Text;
+using System.Text.Json;
 
 namespace LiveRecorder.WebApi.Controllers;
 
@@ -40,6 +42,32 @@ public sealed class SettingsController : ControllerBase
         [FromBody] UpdateSystemSettingsRequest request,
         CancellationToken cancellationToken) =>
         Ok(await _systemSettingsService.UpdateAsync(request, cancellationToken));
+
+    [HttpGet("export")]
+    public async Task<FileContentResult> Export(CancellationToken cancellationToken)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var payload = JsonSerializer.Serialize(settings, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            WriteIndented = true
+        });
+        var fileName = $"live-recorder-settings-{DateTimeOffset.Now:yyyyMMddHHmmss}.json";
+        return File(
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true).GetBytes(payload),
+            "application/json; charset=utf-8",
+            fileName);
+    }
+
+    [HttpPost("import")]
+    public async Task<ActionResult<SystemSettingsDto>> Import(
+        [FromBody] SystemSettingsDto request,
+        CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.Serialize(request);
+        var updateRequest = JsonSerializer.Deserialize<UpdateSystemSettingsRequest>(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            ?? throw new InvalidOperationException("Unable to deserialize imported settings.");
+        return Ok(await _systemSettingsService.UpdateAsync(updateRequest, cancellationToken));
+    }
 
     [HttpPost("test-email")]
     public async Task<IActionResult> SendTestEmail(

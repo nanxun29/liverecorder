@@ -164,7 +164,7 @@ onMounted(loadOverview);
   <div class="page-stack">
     <div class="page-header">
       <div>
-        <div class="page-kicker">Recovery</div>
+        <div class="page-kicker">恢复处理</div>
         <h1 class="page-title">恢复中心</h1>
         <p class="page-subtitle">
           这里集中处理没有自动拉起的直播间和可继续的 MP4 转码任务。上方的存储状态直接复用当前输出目录的保护检查结果。

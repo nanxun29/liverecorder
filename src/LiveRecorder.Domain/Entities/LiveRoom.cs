@@ -46,6 +46,16 @@ public class LiveRoom
 
     public string? CoverUrl { get; private set; }
 
+    public string? Remark { get; private set; }
+
+    public bool IsPinned { get; private set; }
+
+    public string? Alias { get; private set; }
+
+    public bool IsPriority { get; private set; }
+
+    public int? PollingIntervalSecondsOverride { get; private set; }
+
     public string? PreferredQualityOverride { get; private set; }
 
     public RecordOutputFormat? OutputFormatOverride { get; private set; }
@@ -90,6 +100,8 @@ public class LiveRoom
 
     public DateTimeOffset? LastCheckedAt { get; private set; }
 
+    public DateTimeOffset? LastStartRecordingTriggeredAt { get; private set; }
+
     public ICollection<RecordTask> RecordTasks { get; private set; } = new List<RecordTask>();
 
     public void UpdateSource(string sourceUrl, string normalizedUrl, DateTimeOffset updatedAt)
@@ -112,6 +124,7 @@ public class LiveRoom
         AnchorId = PreferIncomingValue(anchorId, AnchorId);
         AvatarUrl = PreferIncomingValue(avatarUrl, AvatarUrl);
         CoverUrl = PreferIncomingValue(coverUrl, CoverUrl);
+        Alias ??= NormalizeNullable(anchorName);
         UpdatedAt = updatedAt;
     }
 
@@ -149,6 +162,28 @@ public class LiveRoom
         LastAutoStartDecisionSummary = NormalizeNullable(summary);
         LastAutoStartDecisionDetail = NormalizeNullable(detail);
         LastAutoStartDecisionAt = decidedAt;
+    }
+
+    public void UpdateManagementMetadata(
+        string? remark,
+        bool isPinned,
+        string? alias,
+        bool isPriority,
+        int? pollingIntervalSecondsOverride,
+        DateTimeOffset updatedAt)
+    {
+        Remark = NormalizeNullable(remark);
+        IsPinned = isPinned;
+        Alias = NormalizeNullable(alias) ?? NormalizeNullable(AnchorName);
+        IsPriority = isPriority;
+        PollingIntervalSecondsOverride = pollingIntervalSecondsOverride;
+        UpdatedAt = updatedAt;
+    }
+
+    public void MarkStartRecordingTriggered(DateTimeOffset triggeredAt)
+    {
+        LastStartRecordingTriggeredAt = triggeredAt;
+        UpdatedAt = triggeredAt;
     }
 
     public void UpdateRecordingSettingsOverrides(

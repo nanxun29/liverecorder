@@ -56,6 +56,28 @@ public sealed class DatabaseInitializer
             ["scheduler.enable_background_polling"] = "True",
             ["scheduler.auto_start_recording_on_live"] = "True",
             ["scheduler.polling_interval_seconds"] = "60",
+            ["recording.use_alias_for_storage"] = "False",
+            ["upload.enabled"] = "False",
+            ["upload.auto_upload"] = "False",
+            ["upload.delete_local_files_after_upload"] = "False",
+            ["upload.target"] = "None",
+            ["upload.webdav.endpoint"] = string.Empty,
+            ["upload.webdav.base_path"] = string.Empty,
+            ["upload.webdav.username"] = string.Empty,
+            ["upload.webdav.password"] = string.Empty,
+            ["upload.s3.endpoint"] = string.Empty,
+            ["upload.s3.bucket"] = string.Empty,
+            ["upload.s3.region"] = string.Empty,
+            ["upload.s3.access_key"] = string.Empty,
+            ["upload.s3.secret_key"] = string.Empty,
+            ["upload.s3.prefix"] = string.Empty,
+            ["upload.s3.force_path_style"] = "False",
+            ["platform_proxy.douyin.enabled"] = "False",
+            ["platform_proxy.douyin.url"] = string.Empty,
+            ["platform_proxy.bilibili.enabled"] = "False",
+            ["platform_proxy.bilibili.url"] = string.Empty,
+            ["platform_proxy.huya.enabled"] = "False",
+            ["platform_proxy.huya.url"] = string.Empty,
             ["event_scripts.enabled"] = "False",
             ["event_scripts.live_started.path"] = string.Empty,
             ["event_scripts.live_ended.path"] = string.Empty,
@@ -171,6 +193,12 @@ public sealed class DatabaseInitializer
         await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionSummary TEXT NULL;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionDetail TEXT NULL;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastAutoStartDecisionAt TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN Remark TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN IsPinned INTEGER NOT NULL DEFAULT 0;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN Alias TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN IsPriority INTEGER NOT NULL DEFAULT 0;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN PollingIntervalSecondsOverride INTEGER NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE LiveRooms ADD COLUMN LastStartRecordingTriggeredAt TEXT NULL;", cancellationToken);
 
         await _dbContext.Database.ExecuteSqlRawAsync(
             """
@@ -199,6 +227,13 @@ public sealed class DatabaseInitializer
         await ExecuteAddColumnAsync("ALTER TABLE RecordTasks ADD COLUMN SegmentIndex INTEGER NOT NULL DEFAULT 1;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN DanmakuFilePath TEXT NULL;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN DanmakuMessageCount INTEGER NOT NULL DEFAULT 0;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN UploadStatus INTEGER NOT NULL DEFAULT 0;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN LastUploadProvider TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN RemoteVideoPath TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN RemoteDanmakuPath TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN LastUploadedAt TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN UploadErrorMessage TEXT NULL;", cancellationToken);
+        await ExecuteAddColumnAsync("ALTER TABLE RecordResults ADD COLUMN DeletedLocalFilesAfterUpload INTEGER NOT NULL DEFAULT 0;", cancellationToken);
         await ExecuteAddColumnAsync("ALTER TABLE SystemLogEntries ADD COLUMN RecordSessionId TEXT NULL;", cancellationToken);
 
         await _dbContext.Database.ExecuteSqlRawAsync(

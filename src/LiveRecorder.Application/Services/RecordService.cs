@@ -15,6 +15,8 @@ namespace LiveRecorder.Application.Services;
 
 public sealed class RecordService
 {
+    private static readonly TimeSpan StartRecordingDebounceWindow = TimeSpan.FromSeconds(10);
+
     private readonly ILiveRoomRepository _liveRoomRepository;
     private readonly IRecordSessionRepository _recordSessionRepository;
     private readonly IRecordTaskRepository _recordTaskRepository;
@@ -146,6 +148,34 @@ public sealed class RecordService
             throw new InvalidOperationException("The live room is disabled. Enable it before starting a recording.");
         }
 
+        var debounceTriggeredAt = DateTimeOffset.UtcNow;
+        if (liveRoom.LastStartRecordingTriggeredAt.HasValue &&
+            debounceTriggeredAt - liveRoom.LastStartRecordingTriggeredAt.Value < StartRecordingDebounceWindow)
+        {
+            if (trackAutoStartDecision)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedDebounce,
+                    "Auto-start skipped because start recording debounce is active.",
+                    $"lastTriggeredAt={liveRoom.LastStartRecordingTriggeredAt:O}",
+                    cancellationToken);
+            }
+
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Info,
+                "RecordSession",
+                "Recording start skipped because the debounce window is still active.",
+                $"windowSeconds={(int)StartRecordingDebounceWindow.TotalSeconds}",
+                liveRoomId: liveRoom.Id,
+                cancellationToken: cancellationToken);
+
+            throw new InvalidOperationException("Recording start was triggered too recently. Please wait a few seconds and try again.");
+        }
+
+        liveRoom.MarkStartRecordingTriggered(debounceTriggeredAt);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
         await ReconcileActiveSessionsAsync(liveRoom.Id, cancellationToken);
         var activeSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken);
         if (activeSession is not null)
@@ -204,6 +234,7 @@ public sealed class RecordService
         var outputFormat = request.OutputFormat ?? effectiveSettings.OutputFormat;
         var saveMode = effectiveSettings.SaveMode;
         var now = DateTimeOffset.UtcNow;
+        var storageAnchorName = GetStorageAnchorName(liveRoom, settings);
 
         var recordSession = new RecordSession(liveRoom.Id, preferredQuality, outputFormat, saveMode, now);
         await _recordSessionRepository.AddAsync(recordSession, cancellationToken);
@@ -251,7 +282,7 @@ public sealed class RecordService
                 settings.OutputFileNameTemplate,
                 liveRoom.Platform,
                 liveRoom.RoomId,
-                liveRoom.AnchorName,
+                storageAnchorName,
                 liveRoom.Title,
                 outputFormat,
                 saveMode,
@@ -772,6 +803,18 @@ public sealed class RecordService
         var folder = Path.Combine(outputRoot, directoryPath);
         var extension = outputFormat == RecordOutputFormat.Ts ? "ts" : "mp4";
         return Path.Combine(folder, $"{fileNameStem}.{extension}");
+    }
+
+    private static string? GetStorageAnchorName(LiveRoom liveRoom, Application.Models.Settings.SystemSettingsDto settings)
+    {
+        if (!settings.UseAliasForStorage)
+        {
+            return liveRoom.AnchorName;
+        }
+
+        return string.IsNullOrWhiteSpace(liveRoom.Alias)
+            ? liveRoom.AnchorName
+            : liveRoom.Alias;
     }
 
     internal static string ResolveSegmentOutputPath(

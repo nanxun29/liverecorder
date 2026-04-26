@@ -32,6 +32,28 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string EnableBackgroundPollingKey = "scheduler.enable_background_polling";
     private const string AutoStartRecordingOnLiveKey = "scheduler.auto_start_recording_on_live";
     private const string PollingIntervalSecondsKey = "scheduler.polling_interval_seconds";
+    private const string UseAliasForStorageKey = "recording.use_alias_for_storage";
+    private const string EnableFileUploadKey = "upload.enabled";
+    private const string EnableAutoUploadKey = "upload.auto_upload";
+    private const string DeleteLocalFilesAfterUploadKey = "upload.delete_local_files_after_upload";
+    private const string UploadTargetKey = "upload.target";
+    private const string WebDavEndpointKey = "upload.webdav.endpoint";
+    private const string WebDavBasePathKey = "upload.webdav.base_path";
+    private const string WebDavUsernameKey = "upload.webdav.username";
+    private const string WebDavPasswordKey = "upload.webdav.password";
+    private const string S3EndpointKey = "upload.s3.endpoint";
+    private const string S3BucketKey = "upload.s3.bucket";
+    private const string S3RegionKey = "upload.s3.region";
+    private const string S3AccessKeyKey = "upload.s3.access_key";
+    private const string S3SecretKeyKey = "upload.s3.secret_key";
+    private const string S3PrefixKey = "upload.s3.prefix";
+    private const string S3ForcePathStyleKey = "upload.s3.force_path_style";
+    private const string DouyinProxyEnabledKey = "platform_proxy.douyin.enabled";
+    private const string DouyinProxyUrlKey = "platform_proxy.douyin.url";
+    private const string BilibiliProxyEnabledKey = "platform_proxy.bilibili.enabled";
+    private const string BilibiliProxyUrlKey = "platform_proxy.bilibili.url";
+    private const string HuyaProxyEnabledKey = "platform_proxy.huya.enabled";
+    private const string HuyaProxyUrlKey = "platform_proxy.huya.url";
     private const string EnableEventScriptsKey = "event_scripts.enabled";
     private const string LiveStartedScriptModeKey = "event_scripts.live_started.mode";
     private const string LiveStartedScriptPathKey = "event_scripts.live_started.path";
@@ -117,6 +139,45 @@ public sealed class SystemSettingsService : ISystemSettingsService
             EnableBackgroundPolling = bool.TryParse(GetValue(lookup, EnableBackgroundPollingKey, "true"), out var enableBackgroundPolling) && enableBackgroundPolling,
             AutoStartRecordingOnLive = bool.TryParse(GetValue(lookup, AutoStartRecordingOnLiveKey, "true"), out var autoStartRecordingOnLive) && autoStartRecordingOnLive,
             PollingIntervalSeconds = GetIntValue(lookup, PollingIntervalSecondsKey, 60, 10, 3600),
+            UseAliasForStorage = bool.TryParse(GetValue(lookup, UseAliasForStorageKey, "false"), out var useAliasForStorage) && useAliasForStorage,
+            EnableFileUpload = bool.TryParse(GetValue(lookup, EnableFileUploadKey, "false"), out var enableFileUpload) && enableFileUpload,
+            EnableAutoUpload = bool.TryParse(GetValue(lookup, EnableAutoUploadKey, "false"), out var enableAutoUpload) && enableAutoUpload,
+            DeleteLocalFilesAfterUpload = bool.TryParse(GetValue(lookup, DeleteLocalFilesAfterUploadKey, "false"), out var deleteLocalFilesAfterUpload) && deleteLocalFilesAfterUpload,
+            UploadTarget = Enum.TryParse(GetValue(lookup, UploadTargetKey, "None"), true, out UploadTargetType uploadTarget)
+                ? uploadTarget
+                : UploadTargetType.None,
+            DouyinProxy = new PlatformProxySettingsDto
+            {
+                Enabled = bool.TryParse(GetValue(lookup, DouyinProxyEnabledKey, "false"), out var douyinProxyEnabled) && douyinProxyEnabled,
+                ProxyUrl = GetValue(lookup, DouyinProxyUrlKey, string.Empty)
+            },
+            BilibiliProxy = new PlatformProxySettingsDto
+            {
+                Enabled = bool.TryParse(GetValue(lookup, BilibiliProxyEnabledKey, "false"), out var bilibiliProxyEnabled) && bilibiliProxyEnabled,
+                ProxyUrl = GetValue(lookup, BilibiliProxyUrlKey, string.Empty)
+            },
+            HuyaProxy = new PlatformProxySettingsDto
+            {
+                Enabled = bool.TryParse(GetValue(lookup, HuyaProxyEnabledKey, "false"), out var huyaProxyEnabled) && huyaProxyEnabled,
+                ProxyUrl = GetValue(lookup, HuyaProxyUrlKey, string.Empty)
+            },
+            WebDavUpload = new WebDavUploadSettingsDto
+            {
+                Endpoint = GetValue(lookup, WebDavEndpointKey, string.Empty),
+                BasePath = GetValue(lookup, WebDavBasePathKey, string.Empty),
+                Username = GetValue(lookup, WebDavUsernameKey, string.Empty),
+                Password = GetValue(lookup, WebDavPasswordKey, string.Empty)
+            },
+            S3Upload = new S3UploadSettingsDto
+            {
+                Endpoint = GetValue(lookup, S3EndpointKey, string.Empty),
+                Bucket = GetValue(lookup, S3BucketKey, string.Empty),
+                Region = GetValue(lookup, S3RegionKey, string.Empty),
+                AccessKey = GetValue(lookup, S3AccessKeyKey, string.Empty),
+                SecretKey = GetValue(lookup, S3SecretKeyKey, string.Empty),
+                Prefix = GetValue(lookup, S3PrefixKey, string.Empty),
+                ForcePathStyle = bool.TryParse(GetValue(lookup, S3ForcePathStyleKey, "false"), out var s3ForcePathStyle) && s3ForcePathStyle
+            },
             EnableEventScripts = bool.TryParse(GetValue(lookup, EnableEventScriptsKey, "false"), out var enableEventScripts) && enableEventScripts,
             LiveStartedScriptMode = GetEventScriptMode(lookup, LiveStartedScriptModeKey, LiveStartedScriptPathKey, LiveStartedScriptContentKey),
             LiveStartedScriptPath = GetValue(lookup, LiveStartedScriptPathKey, string.Empty),
@@ -199,6 +260,11 @@ public sealed class SystemSettingsService : ISystemSettingsService
         ArgumentNullException.ThrowIfNull(request);
 
         var now = DateTimeOffset.UtcNow;
+        var douyinProxy = request.DouyinProxy ?? new PlatformProxySettingsDto();
+        var bilibiliProxy = request.BilibiliProxy ?? new PlatformProxySettingsDto();
+        var huyaProxy = request.HuyaProxy ?? new PlatformProxySettingsDto();
+        var webDavUpload = request.WebDavUpload ?? new WebDavUploadSettingsDto();
+        var s3Upload = request.S3Upload ?? new S3UploadSettingsDto();
 
         await UpsertAsync(FfmpegPathKey, request.FfmpegPath.Trim(), now, cancellationToken);
         await UpsertAsync(OutputRootKey, request.OutputRoot.Trim(), now, cancellationToken);
@@ -240,6 +306,28 @@ public sealed class SystemSettingsService : ISystemSettingsService
         await UpsertAsync(EnableBackgroundPollingKey, request.EnableBackgroundPolling.ToString(), now, cancellationToken);
         await UpsertAsync(AutoStartRecordingOnLiveKey, request.AutoStartRecordingOnLive.ToString(), now, cancellationToken);
         await UpsertAsync(PollingIntervalSecondsKey, request.PollingIntervalSeconds.ToString(), now, cancellationToken);
+        await UpsertAsync(UseAliasForStorageKey, request.UseAliasForStorage.ToString(), now, cancellationToken);
+        await UpsertAsync(EnableFileUploadKey, request.EnableFileUpload.ToString(), now, cancellationToken);
+        await UpsertAsync(EnableAutoUploadKey, request.EnableAutoUpload.ToString(), now, cancellationToken);
+        await UpsertAsync(DeleteLocalFilesAfterUploadKey, request.DeleteLocalFilesAfterUpload.ToString(), now, cancellationToken);
+        await UpsertAsync(UploadTargetKey, request.UploadTarget.ToString(), now, cancellationToken);
+        await UpsertAsync(WebDavEndpointKey, webDavUpload.Endpoint.Trim(), now, cancellationToken);
+        await UpsertAsync(WebDavBasePathKey, webDavUpload.BasePath.Trim(), now, cancellationToken);
+        await UpsertAsync(WebDavUsernameKey, webDavUpload.Username.Trim(), now, cancellationToken);
+        await UpsertAsync(WebDavPasswordKey, webDavUpload.Password, now, cancellationToken);
+        await UpsertAsync(S3EndpointKey, s3Upload.Endpoint.Trim(), now, cancellationToken);
+        await UpsertAsync(S3BucketKey, s3Upload.Bucket.Trim(), now, cancellationToken);
+        await UpsertAsync(S3RegionKey, s3Upload.Region.Trim(), now, cancellationToken);
+        await UpsertAsync(S3AccessKeyKey, s3Upload.AccessKey.Trim(), now, cancellationToken);
+        await UpsertAsync(S3SecretKeyKey, s3Upload.SecretKey, now, cancellationToken);
+        await UpsertAsync(S3PrefixKey, s3Upload.Prefix.Trim(), now, cancellationToken);
+        await UpsertAsync(S3ForcePathStyleKey, s3Upload.ForcePathStyle.ToString(), now, cancellationToken);
+        await UpsertAsync(DouyinProxyEnabledKey, douyinProxy.Enabled.ToString(), now, cancellationToken);
+        await UpsertAsync(DouyinProxyUrlKey, douyinProxy.ProxyUrl.Trim(), now, cancellationToken);
+        await UpsertAsync(BilibiliProxyEnabledKey, bilibiliProxy.Enabled.ToString(), now, cancellationToken);
+        await UpsertAsync(BilibiliProxyUrlKey, bilibiliProxy.ProxyUrl.Trim(), now, cancellationToken);
+        await UpsertAsync(HuyaProxyEnabledKey, huyaProxy.Enabled.ToString(), now, cancellationToken);
+        await UpsertAsync(HuyaProxyUrlKey, huyaProxy.ProxyUrl.Trim(), now, cancellationToken);
         await UpsertAsync(EnableEventScriptsKey, request.EnableEventScripts.ToString(), now, cancellationToken);
         await UpsertAsync(LiveStartedScriptModeKey, NormalizeEventScriptMode(request.LiveStartedScriptMode), now, cancellationToken);
         await UpsertAsync(LiveStartedScriptPathKey, request.LiveStartedScriptPath.Trim(), now, cancellationToken);

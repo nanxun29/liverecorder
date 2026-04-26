@@ -51,6 +51,20 @@ public class RecordResult
 
     public string? ErrorMessage { get; private set; }
 
+    public RecordArtifactUploadStatus UploadStatus { get; private set; }
+
+    public string? LastUploadProvider { get; private set; }
+
+    public string? RemoteVideoPath { get; private set; }
+
+    public string? RemoteDanmakuPath { get; private set; }
+
+    public DateTimeOffset? LastUploadedAt { get; private set; }
+
+    public string? UploadErrorMessage { get; private set; }
+
+    public bool DeletedLocalFilesAfterUpload { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
 
     public void Update(
@@ -70,4 +84,32 @@ public class RecordResult
         FinalStatus = finalStatus;
         ErrorMessage = errorMessage;
     }
+
+    public void MarkUploadSucceeded(
+        string provider,
+        string? remoteVideoPath,
+        string? remoteDanmakuPath,
+        bool deletedLocalFilesAfterUpload,
+        DateTimeOffset uploadedAt)
+    {
+        UploadStatus = RecordArtifactUploadStatus.Succeeded;
+        LastUploadProvider = NormalizeNullable(provider);
+        RemoteVideoPath = NormalizeNullable(remoteVideoPath);
+        RemoteDanmakuPath = NormalizeNullable(remoteDanmakuPath);
+        LastUploadedAt = uploadedAt;
+        UploadErrorMessage = null;
+        DeletedLocalFilesAfterUpload = deletedLocalFilesAfterUpload;
+    }
+
+    public void MarkUploadFailed(string provider, string? errorMessage, DateTimeOffset uploadedAt)
+    {
+        UploadStatus = RecordArtifactUploadStatus.Failed;
+        LastUploadProvider = NormalizeNullable(provider);
+        LastUploadedAt = uploadedAt;
+        UploadErrorMessage = NormalizeNullable(errorMessage);
+        DeletedLocalFilesAfterUpload = false;
+    }
+
+    private static string? NormalizeNullable(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

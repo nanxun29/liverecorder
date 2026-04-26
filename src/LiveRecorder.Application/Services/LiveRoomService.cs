@@ -14,6 +14,7 @@ namespace LiveRecorder.Application.Services;
 public sealed class LiveRoomService
 {
     private readonly ILiveRoomRepository _liveRoomRepository;
+    private readonly IRecordSessionRepository _recordSessionRepository;
     private readonly ILivePlatformAdapterFactory _livePlatformAdapterFactory;
     private readonly LiveRoomStatusService _liveRoomStatusService;
     private readonly LiveRoomRecordingSettingsResolver _liveRoomRecordingSettingsResolver;
@@ -25,6 +26,7 @@ public sealed class LiveRoomService
 
     public LiveRoomService(
         ILiveRoomRepository liveRoomRepository,
+        IRecordSessionRepository recordSessionRepository,
         ILivePlatformAdapterFactory livePlatformAdapterFactory,
         LiveRoomStatusService liveRoomStatusService,
         LiveRoomRecordingSettingsResolver liveRoomRecordingSettingsResolver,
@@ -35,6 +37,7 @@ public sealed class LiveRoomService
         ISystemLogService systemLogService)
     {
         _liveRoomRepository = liveRoomRepository;
+        _recordSessionRepository = recordSessionRepository;
         _livePlatformAdapterFactory = livePlatformAdapterFactory;
         _liveRoomStatusService = liveRoomStatusService;
         _liveRoomRecordingSettingsResolver = liveRoomRecordingSettingsResolver;
@@ -49,9 +52,13 @@ public sealed class LiveRoomService
     {
         var rooms = await _liveRoomRepository.ListAsync(cancellationToken);
         var effectiveSettings = await BuildEffectiveSettingsLookupAsync(rooms, cancellationToken);
+        var activeLiveRoomIds = await _recordSessionRepository.ListActiveLiveRoomIdsAsync(cancellationToken);
         return rooms
-            .OrderByDescending(static item => item.UpdatedAt)
-            .Select(item => Map(item, effectiveSettings[item.Id]))
+            .OrderByDescending(static item => item.IsPinned)
+            .ThenByDescending(static item => item.IsPriority)
+            .ThenByDescending(item => GetCurrentRecordingState(item, activeLiveRoomIds.Contains(item.Id)))
+            .ThenByDescending(static item => item.UpdatedAt)
+            .Select(item => Map(item, effectiveSettings[item.Id], activeLiveRoomIds.Contains(item.Id)))
             .ToList();
     }
 
@@ -64,7 +71,8 @@ public sealed class LiveRoomService
         }
 
         var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
-        return Map(room, effectiveSettings);
+        var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(room.Id, cancellationToken) is not null;
+        return Map(room, effectiveSettings, hasActiveSession);
     }
 
     public async Task<LiveRoomDto> CreateAsync(CreateLiveRoomRequest request, CancellationToken cancellationToken = default)
@@ -77,7 +85,8 @@ public sealed class LiveRoomService
             request.AnchorName,
             cancellationToken);
 
-        return Map(liveRoom, effectiveSettings);
+        var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken) is not null;
+        return Map(liveRoom, effectiveSettings, hasActiveSession);
     }
 
     public async Task<ImportLiveRoomsResultDto> ImportAsync(
@@ -130,7 +139,10 @@ public sealed class LiveRoomService
                     AnchorName = anchorName,
                     Success = true,
                     Created = created,
-                    LiveRoom = Map(liveRoom, effectiveSettings)
+                    LiveRoom = Map(
+                        liveRoom,
+                        effectiveSettings,
+                        await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken) is not null)
                 });
             }
             catch (Exception ex)
@@ -247,7 +259,8 @@ public sealed class LiveRoomService
         await TryAutoStartRecordingAsync(room, liveStatus, cancellationToken);
 
         var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
-        return Map(room, effectiveSettings);
+        var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(room.Id, cancellationToken) is not null;
+        return Map(room, effectiveSettings, hasActiveSession);
     }
 
     public async Task<LiveRoomDto> SetEnabledAsync(Guid id, bool isEnabled, CancellationToken cancellationToken = default)
@@ -268,7 +281,8 @@ public sealed class LiveRoomService
             cancellationToken: cancellationToken);
 
         var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
-        return Map(room, effectiveSettings);
+        var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(room.Id, cancellationToken) is not null;
+        return Map(room, effectiveSettings, hasActiveSession);
     }
 
     public async Task<BatchLiveRoomsResultDto> SetEnabledBatchAsync(
@@ -340,7 +354,40 @@ public sealed class LiveRoomService
             cancellationToken: cancellationToken);
 
         var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
-        return Map(room, effectiveSettings);
+        var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(room.Id, cancellationToken) is not null;
+        return Map(room, effectiveSettings, hasActiveSession);
+    }
+
+    public async Task<LiveRoomDto> UpdateMetadataAsync(
+        Guid id,
+        UpdateLiveRoomMetadataRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var room = await _liveRoomRepository.GetByIdAsync(id, cancellationToken)
+            ?? throw new KeyNotFoundException("Live room was not found.");
+
+        room.UpdateManagementMetadata(
+            request.Remark,
+            request.IsPinned,
+            request.Alias,
+            request.IsPriority,
+            ClampNullable(request.PollingIntervalSecondsOverride, 10, 3600),
+            DateTimeOffset.UtcNow);
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        await _systemLogService.WriteAsync(
+            SystemLogLevel.Info,
+            "LiveRoom",
+            $"Live room metadata updated for room {room.RoomId}.",
+            liveRoomId: room.Id,
+            cancellationToken: cancellationToken);
+
+        var effectiveSettings = await _liveRoomRecordingSettingsResolver.ResolveAsync(room, cancellationToken);
+        var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(room.Id, cancellationToken) is not null;
+        return Map(room, effectiveSettings, hasActiveSession);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
@@ -470,7 +517,7 @@ public sealed class LiveRoomService
         }
     }
 
-    private LiveRoomDto Map(LiveRoom room, RecordingExecutionSettings effectiveSettings) => new()
+    private LiveRoomDto Map(LiveRoom room, RecordingExecutionSettings effectiveSettings, bool hasActiveSession) => new()
     {
         Id = room.Id,
         Platform = room.Platform,
@@ -483,10 +530,17 @@ public sealed class LiveRoomService
         AnchorId = room.AnchorId,
         AvatarUrl = room.AvatarUrl,
         CoverUrl = room.CoverUrl,
+        Remark = room.Remark,
+        IsPinned = room.IsPinned,
+        Alias = room.Alias,
+        IsPriority = room.IsPriority,
+        PollingIntervalSecondsOverride = room.PollingIntervalSecondsOverride,
+        OriginalLiveRoomUrl = string.IsNullOrWhiteSpace(room.NormalizedUrl) ? room.SourceUrl : room.NormalizedUrl,
         Overrides = _liveRoomRecordingSettingsResolver.BuildOverridesDto(room),
         EffectiveSettings = _liveRoomRecordingSettingsResolver.BuildEffectiveDto(effectiveSettings),
         IsEnabled = room.IsEnabled,
         AvailabilityStatus = room.AvailabilityStatus,
+        CurrentRecordingState = GetCurrentRecordingState(room, hasActiveSession),
         LastAutoStartDecisionCode = room.LastAutoStartDecisionCode,
         LastAutoStartDecisionSummary = room.LastAutoStartDecisionSummary,
         LastAutoStartDecisionDetail = room.LastAutoStartDecisionDetail,
@@ -495,6 +549,18 @@ public sealed class LiveRoomService
         CreatedAt = room.CreatedAt,
         UpdatedAt = room.UpdatedAt
     };
+
+    private static LiveRoomCurrentRecordingState GetCurrentRecordingState(LiveRoom room, bool hasActiveSession)
+    {
+        if (room.AvailabilityStatus != LiveRoomAvailabilityStatus.Live)
+        {
+            return LiveRoomCurrentRecordingState.Offline;
+        }
+
+        return hasActiveSession
+            ? LiveRoomCurrentRecordingState.Recording
+            : LiveRoomCurrentRecordingState.Live;
+    }
 
     private static int? ClampNullable(int? value, int min, int max) =>
         value.HasValue ? Math.Clamp(value.Value, min, max) : null;

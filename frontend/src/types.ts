@@ -24,10 +24,17 @@ export interface LiveRoom {
   anchorId?: string;
   avatarUrl?: string;
   coverUrl?: string;
+  remark?: string;
+  isPinned: boolean;
+  alias?: string;
+  isPriority: boolean;
+  pollingIntervalSecondsOverride?: number;
+  originalLiveRoomUrl: string;
   overrides: LiveRoomSettingsOverrides;
   effectiveSettings: LiveRoomEffectiveSettings;
   isEnabled: boolean;
   availabilityStatus: number;
+  currentRecordingState: number;
   lastAutoStartDecisionCode?: string;
   lastAutoStartDecisionSummary?: string;
   lastAutoStartDecisionDetail?: string;
@@ -100,6 +107,14 @@ export interface LiveRoomEffectiveSettings {
   danmakuRetryDelayMaxSeconds: number;
 }
 
+export interface UpdateLiveRoomMetadataRequest {
+  remark?: string | null;
+  isPinned: boolean;
+  alias?: string | null;
+  isPriority: boolean;
+  pollingIntervalSecondsOverride?: number | null;
+}
+
 export interface RecordTask {
   id: string;
   liveRoomId: string;
@@ -133,6 +148,13 @@ export interface RecordResult {
   danmakuMessageCount: number;
   finalStatus: number;
   errorMessage?: string;
+  uploadStatus: number;
+  lastUploadProvider?: string;
+  remoteVideoPath?: string;
+  remoteDanmakuPath?: string;
+  lastUploadedAt?: string;
+  uploadErrorMessage?: string;
+  deletedLocalFilesAfterUpload: boolean;
   createdAt: string;
 }
 
@@ -182,6 +204,23 @@ export interface DeleteCompletedRecordTasksResult {
   deletedDanmakuPaths: string[];
   deletedSessionIds: string[];
   warnings: string[];
+}
+
+export interface RecordArtifactUploadItemResult {
+  recordTaskId: string;
+  success: boolean;
+  message: string;
+  provider?: string;
+  remoteVideoPath?: string;
+  remoteDanmakuPath?: string;
+  deletedLocalFilesAfterUpload: boolean;
+}
+
+export interface RecordArtifactUploadBatchResult {
+  requestedCount: number;
+  successCount: number;
+  failedCount: number;
+  items: RecordArtifactUploadItemResult[];
 }
 
 export interface RecordPreviewTicket {
@@ -333,6 +372,16 @@ export interface SystemSettings {
   enableBackgroundPolling: boolean;
   autoStartRecordingOnLive: boolean;
   pollingIntervalSeconds: number;
+  useAliasForStorage: boolean;
+  enableFileUpload: boolean;
+  enableAutoUpload: boolean;
+  deleteLocalFilesAfterUpload: boolean;
+  uploadTarget: number;
+  douyinProxy: PlatformProxySettings;
+  bilibiliProxy: PlatformProxySettings;
+  huyaProxy: PlatformProxySettings;
+  webDavUpload: WebDavUploadSettings;
+  s3Upload: S3UploadSettings;
   enableEventScripts: boolean;
   liveStartedScriptMode: string;
   liveStartedScriptPath: string;
@@ -368,6 +417,28 @@ export interface SystemSettings {
   douyinUserAgent: string;
   douyinReferer: string;
   douyinCookie: string;
+}
+
+export interface PlatformProxySettings {
+  enabled: boolean;
+  proxyUrl: string;
+}
+
+export interface WebDavUploadSettings {
+  endpoint: string;
+  basePath: string;
+  username: string;
+  password: string;
+}
+
+export interface S3UploadSettings {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  accessKey: string;
+  secretKey: string;
+  prefix: string;
+  forcePathStyle: boolean;
 }
 
 export interface EventScriptTestResult {
@@ -444,29 +515,35 @@ export interface RecoveryActionResult {
 }
 
 export const availabilityLabelMap: Record<number, string> = {
-  0: "Unknown",
-  1: "Offline",
-  2: "Live"
+  0: "未知",
+  1: "未开播",
+  2: "开播中"
+};
+
+export const currentRecordingStateLabelMap: Record<number, string> = {
+  0: "未开播",
+  1: "开播中",
+  2: "录制中"
 };
 
 export const taskStatusLabelMap: Record<number, string> = {
-  0: "Pending",
-  1: "Starting",
-  2: "Running",
-  3: "Stopping",
-  4: "Completed",
-  5: "Failed",
-  6: "Stopped",
-  7: "Processing"
+  0: "待处理",
+  1: "启动中",
+  2: "录制中",
+  3: "停止中",
+  4: "已完成",
+  5: "失败",
+  6: "已停止",
+  7: "处理中"
 };
 
 export const sessionStatusLabelMap = taskStatusLabelMap;
 
 export const logLevelLabelMap: Record<number, string> = {
-  0: "Trace",
-  1: "Info",
-  2: "Warning",
-  3: "Error"
+  0: "跟踪",
+  1: "信息",
+  2: "警告",
+  3: "错误"
 };
 
 export const outputFormatLabelMap: Record<number, string> = {
@@ -475,28 +552,41 @@ export const outputFormatLabelMap: Record<number, string> = {
 };
 
 export const saveModeLabelMap: Record<number, string> = {
-  0: "Single File",
-  1: "Segmented"
+  0: "单文件",
+  1: "分段"
 };
 
 export const recordingTemplateLabelMap: Record<number, string> = {
-  0: "Stream Copy",
-  1: "Balanced MP4",
-  2: "Archive TS"
+  0: "直接封装",
+  1: "均衡 MP4",
+  2: "归档 TS"
 };
 
 export const autoStartDecisionLabelMap: Record<string, string> = {
-  started: "Started",
-  skipped_disabled: "Disabled",
-  skipped_storage: "Low Storage",
-  skipped_active_session: "Active Session",
-  skipped_offline: "Offline",
-  failed_startup: "Startup Failed"
+  started: "已启动",
+  skipped_disabled: "已禁用",
+  skipped_storage: "存储不足",
+  skipped_active_session: "已有活动会话",
+  skipped_offline: "房间未开播",
+  skipped_debounce: "触发防抖中",
+  failed_startup: "启动失败"
 };
 
 export const platformLabelMap: Record<number, string> = {
-  0: "Unknown",
+  0: "未知",
   1: "Douyin",
   2: "Bilibili",
   3: "Huya"
+};
+
+export const uploadTargetLabelMap: Record<number, string> = {
+  0: "不上传",
+  1: "WebDAV",
+  2: "S3"
+};
+
+export const uploadStatusLabelMap: Record<number, string> = {
+  0: "未上传",
+  1: "已上传",
+  2: "上传失败"
 };

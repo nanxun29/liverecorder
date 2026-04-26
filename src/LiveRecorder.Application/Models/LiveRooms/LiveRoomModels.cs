@@ -108,6 +108,18 @@ public sealed class LiveRoomDto
 
     public string? CoverUrl { get; init; }
 
+    public string? Remark { get; init; }
+
+    public bool IsPinned { get; init; }
+
+    public string? Alias { get; init; }
+
+    public bool IsPriority { get; init; }
+
+    public int? PollingIntervalSecondsOverride { get; init; }
+
+    public required string OriginalLiveRoomUrl { get; init; }
+
     public required LiveRoomSettingsOverridesDto Overrides { get; init; }
 
     public required LiveRoomEffectiveSettingsDto EffectiveSettings { get; init; }
@@ -115,6 +127,8 @@ public sealed class LiveRoomDto
     public bool IsEnabled { get; init; }
 
     public required LiveRoomAvailabilityStatus AvailabilityStatus { get; init; }
+
+    public required LiveRoomCurrentRecordingState CurrentRecordingState { get; init; }
 
     public string? LastAutoStartDecisionCode { get; init; }
 
@@ -129,6 +143,19 @@ public sealed class LiveRoomDto
     public DateTimeOffset CreatedAt { get; init; }
 
     public DateTimeOffset UpdatedAt { get; init; }
+}
+
+public sealed class UpdateLiveRoomMetadataRequest
+{
+    public string? Remark { get; set; }
+
+    public bool IsPinned { get; set; }
+
+    public string? Alias { get; set; }
+
+    public bool IsPriority { get; set; }
+
+    public int? PollingIntervalSecondsOverride { get; set; }
 }
 
 public sealed class SetLiveRoomEnabledRequest

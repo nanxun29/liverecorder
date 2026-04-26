@@ -42,6 +42,13 @@ internal static class RecordModelMapper
         DanmakuMessageCount = recordResult.DanmakuMessageCount,
         FinalStatus = recordResult.FinalStatus,
         ErrorMessage = recordResult.ErrorMessage,
+        UploadStatus = recordResult.UploadStatus,
+        LastUploadProvider = recordResult.LastUploadProvider,
+        RemoteVideoPath = recordResult.RemoteVideoPath,
+        RemoteDanmakuPath = recordResult.RemoteDanmakuPath,
+        LastUploadedAt = recordResult.LastUploadedAt,
+        UploadErrorMessage = recordResult.UploadErrorMessage,
+        DeletedLocalFilesAfterUpload = recordResult.DeletedLocalFilesAfterUpload,
         CreatedAt = recordResult.CreatedAt
     };
 

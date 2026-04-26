@@ -1,5 +1,6 @@
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
+using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
 
@@ -12,10 +13,14 @@ public sealed class RecordSessionsController : ControllerBase
     private static readonly TimeSpan StreamInterval = TimeSpan.FromSeconds(2);
     private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly RecordSessionService _recordSessionService;
+    private readonly RecordUploadService _recordUploadService;
 
-    public RecordSessionsController(RecordSessionService recordSessionService)
+    public RecordSessionsController(
+        RecordSessionService recordSessionService,
+        RecordUploadService recordUploadService)
     {
         _recordSessionService = recordSessionService;
+        _recordUploadService = recordUploadService;
     }
 
     [HttpGet]
@@ -75,4 +80,8 @@ public sealed class RecordSessionsController : ControllerBase
         [FromBody] DeleteRecordSessionsRequest request,
         CancellationToken cancellationToken) =>
         Ok(await _recordSessionService.DeleteAsync(request, cancellationToken));
+
+    [HttpPost("{id:guid}/upload")]
+    public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
+        Ok(await _recordUploadService.UploadSessionAsync(id, cancellationToken));
 }

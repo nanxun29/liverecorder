@@ -2,6 +2,8 @@ using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LiveRecorder.Application.Abstractions.Platforms;
+using LiveRecorder.Domain.Enums;
+using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
 
@@ -13,17 +15,17 @@ public sealed class BilibiliHttpClient
         """^(?:(?:https?:\/\/)?live\.bilibili\.com\/(?:blanc\/|h5\/)?)?(?<id>\d+)\/?(?:[#\?].*)?$""",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly PlatformHttpClientFactory _platformHttpClientFactory;
     private readonly BilibiliWbiSigner _wbiSigner;
     private readonly ILogger<BilibiliHttpClient> _logger;
     private readonly string _buvid3 = BilibiliRequestDefaults.GenerateBuvid3();
 
     public BilibiliHttpClient(
-        IHttpClientFactory httpClientFactory,
+        PlatformHttpClientFactory platformHttpClientFactory,
         BilibiliWbiSigner wbiSigner,
         ILogger<BilibiliHttpClient> logger)
     {
-        _httpClientFactory = httpClientFactory;
+        _platformHttpClientFactory = platformHttpClientFactory;
         _wbiSigner = wbiSigner;
         _logger = logger;
     }
@@ -350,9 +352,11 @@ public sealed class BilibiliHttpClient
         {
             try
             {
-                var response = await _httpClientFactory
-                    .CreateClient(BilibiliRequestDefaults.ClientName)
-                    .SendAsync(requestFactory(), completionOption, cancellationToken);
+                using var client = await _platformHttpClientFactory.CreateAsync(
+                    LivePlatformType.Bilibili,
+                    forceDirectConnection: false,
+                    cancellationToken);
+                var response = await client.SendAsync(requestFactory(), completionOption, cancellationToken);
 
                 if (attempt < 3 && IsTransientStatusCode(response.StatusCode))
                 {
@@ -362,7 +366,7 @@ public sealed class BilibiliHttpClient
                 }
 
                 response.EnsureSuccessStatusCode();
-                return response;
+                return await BufferResponseAsync(response, cancellationToken);
             }
             catch (Exception ex) when (attempt < 3 && IsTransientException(ex, cancellationToken))
             {
@@ -373,6 +377,38 @@ public sealed class BilibiliHttpClient
         }
 
         throw lastException ?? new InvalidOperationException("Bilibili request failed.");
+    }
+
+    private static async Task<HttpResponseMessage> BufferResponseAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        await using var buffer = new MemoryStream();
+        await responseStream.CopyToAsync(buffer, cancellationToken);
+
+        var clone = new HttpResponseMessage(response.StatusCode)
+        {
+            ReasonPhrase = response.ReasonPhrase,
+            Version = response.Version,
+            RequestMessage = response.RequestMessage is null
+                ? null
+                : new HttpRequestMessage(response.RequestMessage.Method, response.RequestMessage.RequestUri),
+            Content = new ByteArrayContent(buffer.ToArray())
+        };
+
+        foreach (var header in response.Headers)
+        {
+            clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        foreach (var header in response.Content.Headers)
+        {
+            clone.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        response.Dispose();
+        return clone;
     }
 
     private static string? ExtractRoomReference(string input)

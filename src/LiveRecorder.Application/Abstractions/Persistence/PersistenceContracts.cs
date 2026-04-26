@@ -55,6 +55,8 @@ public interface IRecordSessionRepository
 
     Task<IReadOnlyList<RecordSession>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyCollection<Guid>> ListActiveLiveRoomIdsAsync(CancellationToken cancellationToken = default);
+
     Task<RecordSession?> GetActiveByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default);
 
     Task AddAsync(RecordSession recordSession, CancellationToken cancellationToken = default);

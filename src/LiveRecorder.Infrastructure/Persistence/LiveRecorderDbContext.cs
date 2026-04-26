@@ -44,6 +44,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.AnchorId).HasMaxLength(128);
             builder.Property(static x => x.AvatarUrl).HasMaxLength(512);
             builder.Property(static x => x.CoverUrl).HasMaxLength(512);
+            builder.Property(static x => x.Remark).HasMaxLength(512);
+            builder.Property(static x => x.Alias).HasMaxLength(128);
             builder.Property(static x => x.PreferredQualityOverride).HasMaxLength(64);
             builder.Property(static x => x.OutputFormatOverride).HasConversion<int?>();
             builder.Property(static x => x.SaveModeOverride).HasConversion<int?>();
@@ -53,6 +55,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.LastAutoStartDecisionDetail).HasMaxLength(2048);
             builder.Property(static x => x.IsEnabled).HasDefaultValue(true);
             builder.Property(static x => x.HasSentLiveNotificationForCurrentSession).HasDefaultValue(false);
+            builder.Property(static x => x.IsPinned).HasDefaultValue(false);
+            builder.Property(static x => x.IsPriority).HasDefaultValue(false);
         });
 
         modelBuilder.Entity<RecordTask>(builder =>
@@ -98,9 +102,14 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.ToTable("RecordResults");
             builder.HasKey(static x => x.Id);
             builder.Property(static x => x.FinalStatus).HasConversion<int>();
+            builder.Property(static x => x.UploadStatus).HasConversion<int>();
             builder.Property(static x => x.FilePath).HasMaxLength(2048);
             builder.Property(static x => x.DanmakuFilePath).HasMaxLength(2048);
             builder.Property(static x => x.ErrorMessage).HasMaxLength(2048);
+            builder.Property(static x => x.LastUploadProvider).HasMaxLength(32);
+            builder.Property(static x => x.RemoteVideoPath).HasMaxLength(2048);
+            builder.Property(static x => x.RemoteDanmakuPath).HasMaxLength(2048);
+            builder.Property(static x => x.UploadErrorMessage).HasMaxLength(2048);
             builder.HasIndex(static x => x.RecordTaskId).IsUnique();
             builder.HasOne(static x => x.RecordTask)
                 .WithOne(static x => x.Result)

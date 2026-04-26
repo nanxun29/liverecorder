@@ -78,6 +78,13 @@ public sealed class LiveRoomsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.UpdateSettingsAsync(id, request, cancellationToken));
 
+    [HttpPut("{id:guid}/metadata")]
+    public async Task<ActionResult<LiveRoomDto>> UpdateMetadata(
+        Guid id,
+        [FromBody] UpdateLiveRoomMetadataRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _liveRoomService.UpdateMetadataAsync(id, request, cancellationToken));
+
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {

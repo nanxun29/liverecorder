@@ -1,5 +1,6 @@
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
+using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LiveRecorder.WebApi.Controllers;
@@ -9,11 +10,16 @@ namespace LiveRecorder.WebApi.Controllers;
 public sealed class RecordTasksController : ControllerBase
 {
     private readonly RecordService _recordService;
+    private readonly RecordUploadService _recordUploadService;
     private readonly LinkGenerator _linkGenerator;
 
-    public RecordTasksController(RecordService recordService, LinkGenerator linkGenerator)
+    public RecordTasksController(
+        RecordService recordService,
+        RecordUploadService recordUploadService,
+        LinkGenerator linkGenerator)
     {
         _recordService = recordService;
+        _recordUploadService = recordUploadService;
         _linkGenerator = linkGenerator;
     }
 
@@ -65,4 +71,8 @@ public sealed class RecordTasksController : ControllerBase
     [HttpPost("{id:guid}/transcode")]
     public async Task<ActionResult<RecordTaskDetailDto>> StartManualTranscode(Guid id, CancellationToken cancellationToken) =>
         Ok(await _recordService.StartManualTranscodeAsync(id, cancellationToken));
+
+    [HttpPost("{id:guid}/upload")]
+    public async Task<ActionResult<RecordArtifactUploadItemResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
+        Ok(await _recordUploadService.UploadTaskAsync(id, cancellationToken));
 }
