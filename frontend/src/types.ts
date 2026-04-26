@@ -383,12 +383,15 @@ export interface SystemSettings {
   webDavUpload: WebDavUploadSettings;
   s3Upload: S3UploadSettings;
   enableEventScripts: boolean;
+  enableLiveStartedScript: boolean;
   liveStartedScriptMode: string;
   liveStartedScriptPath: string;
   liveStartedScriptContent: string;
+  enableLiveEndedScript: boolean;
   liveEndedScriptMode: string;
   liveEndedScriptPath: string;
   liveEndedScriptContent: string;
+  enableSegmentCompletedScript: boolean;
   segmentCompletedScriptMode: string;
   segmentCompletedScriptPath: string;
   segmentCompletedScriptContent: string;

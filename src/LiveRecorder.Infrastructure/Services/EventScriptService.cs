@@ -35,7 +35,7 @@ public sealed class EventScriptService : IEventScriptService
         var environment = BuildLiveRoomEnvironment(liveRoom, occurredAt);
         environment["LIVE_RECORDER_EVENT"] = "live_started";
         await RunAsync(
-            settings.EnableEventScripts,
+            settings.EnableEventScripts && settings.EnableLiveStartedScript,
             settings.LiveStartedScriptMode,
             settings.LiveStartedScriptPath,
             settings.LiveStartedScriptContent,
@@ -55,7 +55,7 @@ public sealed class EventScriptService : IEventScriptService
         var environment = BuildLiveRoomEnvironment(liveRoom, occurredAt);
         environment["LIVE_RECORDER_EVENT"] = "live_ended";
         await RunAsync(
-            settings.EnableEventScripts,
+            settings.EnableEventScripts && settings.EnableLiveEndedScript,
             settings.LiveEndedScriptMode,
             settings.LiveEndedScriptPath,
             settings.LiveEndedScriptContent,
@@ -92,7 +92,7 @@ public sealed class EventScriptService : IEventScriptService
         environment["LIVE_RECORDER_SESSION_STATUS"] = recordSession.Status.ToString();
 
         await RunAsync(
-            settings.EnableEventScripts,
+            settings.EnableEventScripts && settings.EnableSegmentCompletedScript,
             settings.SegmentCompletedScriptMode,
             settings.SegmentCompletedScriptPath,
             settings.SegmentCompletedScriptContent,

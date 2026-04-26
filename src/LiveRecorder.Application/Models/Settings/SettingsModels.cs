@@ -116,17 +116,23 @@ public sealed class SystemSettingsDto
 
     public bool EnableEventScripts { get; set; } = false;
 
+    public bool EnableLiveStartedScript { get; set; } = false;
+
     public string LiveStartedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
     public string LiveStartedScriptPath { get; set; } = string.Empty;
 
     public string LiveStartedScriptContent { get; set; } = string.Empty;
 
+    public bool EnableLiveEndedScript { get; set; } = false;
+
     public string LiveEndedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
     public string LiveEndedScriptPath { get; set; } = string.Empty;
 
     public string LiveEndedScriptContent { get; set; } = string.Empty;
+
+    public bool EnableSegmentCompletedScript { get; set; } = false;
 
     public string SegmentCompletedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
@@ -291,17 +297,23 @@ public sealed class UpdateSystemSettingsRequest
 
     public bool EnableEventScripts { get; set; } = false;
 
+    public bool EnableLiveStartedScript { get; set; } = false;
+
     public string LiveStartedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
     public string LiveStartedScriptPath { get; set; } = string.Empty;
 
     public string LiveStartedScriptContent { get; set; } = string.Empty;
 
+    public bool EnableLiveEndedScript { get; set; } = false;
+
     public string LiveEndedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
     public string LiveEndedScriptPath { get; set; } = string.Empty;
 
     public string LiveEndedScriptContent { get; set; } = string.Empty;
+
+    public bool EnableSegmentCompletedScript { get; set; } = false;
 
     public string SegmentCompletedScriptMode { get; set; } = EventScriptSourceModes.Path;
 
