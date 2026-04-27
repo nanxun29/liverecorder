@@ -181,7 +181,7 @@ public sealed class SystemSettingsDto
     <li><strong>Room ID:</strong> {{roomId}}</li>
     <li><strong>Title:</strong> {{title}}</li>
     <li><strong>Anchor:</strong> {{anchor}}</li>
-    <li><strong>Detected At (UTC):</strong> {{detectedAtUtc}}</li>
+    <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
 </div>
@@ -199,7 +199,7 @@ public sealed class SystemSettingsDto
     <li><strong>Room ID:</strong> {{roomId}}</li>
     <li><strong>Record Task ID:</strong> {{recordTaskId}}</li>
     <li><strong>Task Status:</strong> {{taskStatus}}</li>
-    <li><strong>Occurred At (UTC):</strong> {{occurredAtUtc}}</li>
+    <li><strong>Occurred At (Beijing Time):</strong> {{occurredAtUtc}}</li>
   </ul>
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>
@@ -362,7 +362,7 @@ public sealed class UpdateSystemSettingsRequest
     <li><strong>Room ID:</strong> {{roomId}}</li>
     <li><strong>Title:</strong> {{title}}</li>
     <li><strong>Anchor:</strong> {{anchor}}</li>
-    <li><strong>Detected At (UTC):</strong> {{detectedAtUtc}}</li>
+    <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
 </div>
@@ -380,7 +380,7 @@ public sealed class UpdateSystemSettingsRequest
     <li><strong>Room ID:</strong> {{roomId}}</li>
     <li><strong>Record Task ID:</strong> {{recordTaskId}}</li>
     <li><strong>Task Status:</strong> {{taskStatus}}</li>
-    <li><strong>Occurred At (UTC):</strong> {{occurredAtUtc}}</li>
+    <li><strong>Occurred At (Beijing Time):</strong> {{occurredAtUtc}}</li>
   </ul>
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>
@@ -435,7 +435,7 @@ public sealed class SendTestEmailRequest
     <li><strong>Room ID:</strong> {{roomId}}</li>
     <li><strong>Title:</strong> {{title}}</li>
     <li><strong>Anchor:</strong> {{anchor}}</li>
-    <li><strong>Detected At (UTC):</strong> {{detectedAtUtc}}</li>
+    <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
 </div>
@@ -453,7 +453,7 @@ public sealed class SendTestEmailRequest
     <li><strong>Room ID:</strong> {{roomId}}</li>
     <li><strong>Record Task ID:</strong> {{recordTaskId}}</li>
     <li><strong>Task Status:</strong> {{taskStatus}}</li>
-    <li><strong>Occurred At (UTC):</strong> {{occurredAtUtc}}</li>
+    <li><strong>Occurred At (Beijing Time):</strong> {{occurredAtUtc}}</li>
   </ul>
   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
 </div>

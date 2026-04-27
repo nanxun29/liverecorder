@@ -15,4 +15,8 @@ public static class AutoStartDecisionCodes
     public const string SkippedDebounce = "skipped_debounce";
 
     public const string FailedStartup = "failed_startup";
+
+    public const string PollFailedTransient = "poll_failed_transient";
+
+    public const string PollFailed = "poll_failed";
 }

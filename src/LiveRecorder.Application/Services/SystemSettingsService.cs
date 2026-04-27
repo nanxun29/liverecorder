@@ -225,7 +225,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
             NotifyOnLiveStarted = bool.TryParse(GetValue(lookup, NotifyOnLiveStartedKey, "true"), out var notifyOnLiveStarted) && notifyOnLiveStarted,
             NotifyOnException = bool.TryParse(GetValue(lookup, NotifyOnExceptionKey, "true"), out var notifyOnException) && notifyOnException,
             EmailLiveStartedSubjectTemplate = GetValue(lookup, EmailLiveStartedSubjectTemplateKey, "[{{appName}}] Live started: {{anchor}} {{title}} ({{roomId}})"),
-            EmailLiveStartedBodyTemplateHtml = GetValue(
+            EmailLiveStartedBodyTemplateHtml = NormalizeBeijingTimeTemplate(GetValue(
                 lookup,
                 EmailLiveStartedBodyTemplateHtmlKey,
                 """
@@ -237,13 +237,13 @@ public sealed class SystemSettingsService : ISystemSettingsService
                     <li><strong>Room ID:</strong> {{roomId}}</li>
                     <li><strong>Title:</strong> {{title}}</li>
                     <li><strong>Anchor:</strong> {{anchor}}</li>
-                    <li><strong>Detected At (UTC):</strong> {{detectedAtUtc}}</li>
+                    <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
                   </ul>
                   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
                 </div>
-                """),
+                """)),
             EmailExceptionSubjectTemplate = GetValue(lookup, EmailExceptionSubjectTemplateKey, "[{{appName}}] Exception: {{source}}"),
-            EmailExceptionBodyTemplateHtml = GetValue(
+            EmailExceptionBodyTemplateHtml = NormalizeBeijingTimeTemplate(GetValue(
                 lookup,
                 EmailExceptionBodyTemplateHtmlKey,
                 """
@@ -256,11 +256,11 @@ public sealed class SystemSettingsService : ISystemSettingsService
                     <li><strong>Room ID:</strong> {{roomId}}</li>
                     <li><strong>Record Task ID:</strong> {{recordTaskId}}</li>
                     <li><strong>Task Status:</strong> {{taskStatus}}</li>
-                    <li><strong>Occurred At (UTC):</strong> {{occurredAtUtc}}</li>
+                    <li><strong>Occurred At (Beijing Time):</strong> {{occurredAtUtc}}</li>
                   </ul>
                   <div style="margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{detail}}</div>
                 </div>
-                """),
+                """)),
             EnableWebhookNotification = bool.TryParse(GetValue(lookup, EnableWebhookNotificationKey, "false"), out var enableWebhookNotification) && enableWebhookNotification,
             WebhookUrl = GetValue(lookup, WebhookUrlKey, string.Empty),
             WebhookHeaders = GetValue(lookup, WebhookHeadersKey, string.Empty),
@@ -436,6 +436,11 @@ public sealed class SystemSettingsService : ISystemSettingsService
         string.Equals(value?.Trim(), EventScriptSourceModes.Inline, StringComparison.OrdinalIgnoreCase)
             ? EventScriptSourceModes.Inline
             : EventScriptSourceModes.Path;
+
+    private static string NormalizeBeijingTimeTemplate(string value) =>
+        value
+            .Replace("Detected At (UTC)", "Detected At (Beijing Time)", StringComparison.Ordinal)
+            .Replace("Occurred At (UTC)", "Occurred At (Beijing Time)", StringComparison.Ordinal);
 
     private async Task UpsertAsync(string key, string value, DateTimeOffset updatedAt, CancellationToken cancellationToken)
     {

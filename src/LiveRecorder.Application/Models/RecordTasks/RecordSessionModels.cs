@@ -129,3 +129,8 @@ public sealed class DeleteRecordSessionsRequest
 
     public bool DeleteFiles { get; set; }
 }
+
+public sealed class DeleteMissingFileRecordSessionsRequest
+{
+    public bool DeleteFiles { get; set; }
+}

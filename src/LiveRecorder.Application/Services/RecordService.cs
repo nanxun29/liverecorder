@@ -774,6 +774,7 @@ public sealed class RecordService
         RecordSaveMode saveMode,
         DateTimeOffset now)
     {
+        var localNow = ChinaTime.ToBeijingTime(now);
         var safeRoomId = SanitizeFileName(roomId, "room");
         var effectiveFileNameTemplate = EnsureSegmentSuffixTemplate(outputFileNameTemplate, saveMode);
         var baseFileStem = BuildFileNameStem(
@@ -782,7 +783,7 @@ public sealed class RecordService
             safeRoomId,
             anchorName,
             title,
-            now,
+            localNow,
             segmentSuffix: string.Empty);
         var directoryPath = BuildDirectoryPath(
             outputDirectoryTemplate,
@@ -790,7 +791,7 @@ public sealed class RecordService
             safeRoomId,
             anchorName,
             title,
-            now,
+            localNow,
             baseFileStem);
         var fileNameStem = BuildFileNameStem(
             effectiveFileNameTemplate,
@@ -798,7 +799,7 @@ public sealed class RecordService
             safeRoomId,
             anchorName,
             title,
-            now,
+            localNow,
             saveMode == RecordSaveMode.Segmented ? "_%05d" : string.Empty);
         var folder = Path.Combine(outputRoot, directoryPath);
         var extension = outputFormat == RecordOutputFormat.Ts ? "ts" : "mp4";

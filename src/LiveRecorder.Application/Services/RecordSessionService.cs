@@ -253,6 +253,36 @@ public sealed class RecordSessionService
         };
     }
 
+    public async Task<DeleteCompletedRecordTasksResultDto> DeleteMissingFilesAsync(
+        DeleteMissingFileRecordSessionsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
+        await ReconcileActiveSessionsAsync(null, cancellationToken);
+
+        var sessions = await _recordSessionRepository.ListAsync(null, cancellationToken);
+        var missingFileSessionIds = sessions
+            .Where(CanDeleteMissingFileSession)
+            .Select(static item => item.Id)
+            .Distinct()
+            .ToArray();
+
+        if (missingFileSessionIds.Length == 0)
+        {
+            return RecordService.CreateEmptyDeleteResult();
+        }
+
+        return await DeleteAsync(
+            new DeleteRecordSessionsRequest
+            {
+                SessionIds = missingFileSessionIds,
+                DeleteFiles = request.DeleteFiles
+            },
+            cancellationToken);
+    }
+
     private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)
     {
         var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
@@ -270,6 +300,39 @@ public sealed class RecordSessionService
 
     private static bool IsActiveStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+
+    private static bool CanDeleteMissingFileSession(RecordSession session)
+    {
+        if (IsActiveStatus(session.Status))
+        {
+            return false;
+        }
+
+        if (session.RecordTasks.Count == 0)
+        {
+            return true;
+        }
+
+        return session.RecordTasks.All(static task => !HasExistingVideoFile(task));
+    }
+
+    private static bool HasExistingVideoFile(RecordTask task)
+    {
+        var candidatePath = !string.IsNullOrWhiteSpace(task.Result?.FilePath)
+            ? task.Result!.FilePath
+            : task.OutputFilePath;
+
+        if (string.IsNullOrWhiteSpace(candidatePath))
+        {
+            return false;
+        }
+
+        var resolvedPath = Path.IsPathRooted(candidatePath)
+            ? candidatePath
+            : Path.GetFullPath(candidatePath, AppContext.BaseDirectory);
+
+        return File.Exists(resolvedPath);
+    }
 
     private async Task<IReadOnlyList<SystemLogEntry>> ListRelatedLogsAsync(
         Guid recordSessionId,

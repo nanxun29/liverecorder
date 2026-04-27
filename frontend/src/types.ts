@@ -572,7 +572,9 @@ export const autoStartDecisionLabelMap: Record<string, string> = {
   skipped_active_session: "已有活动会话",
   skipped_offline: "房间未开播",
   skipped_debounce: "触发防抖中",
-  failed_startup: "启动失败"
+  failed_startup: "启动失败",
+  poll_failed_transient: "轮询临时失败",
+  poll_failed: "轮询失败"
 };
 
 export const platformLabelMap: Record<number, string> = {

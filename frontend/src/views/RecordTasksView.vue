@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
@@ -30,12 +30,13 @@ const stoppingSessionId = ref<string | null>(null);
 const uploadingSessionId = ref<string | null>(null);
 const uploadingTaskId = ref<string | null>(null);
 const deleteDialogVisible = ref(false);
-const deleteDialogMode = ref<"tasks" | "sessions">("tasks");
+const deleteDialogMode = ref<"tasks" | "sessions" | "missing-sessions">("tasks");
 const deleteDialogTaskIds = ref<string[]>([]);
 const deleteDialogSessionIds = ref<string[]>([]);
 const sessions = ref<RecordSession[]>([]);
 const loadError = ref("");
 const activeSessionPanels = ref<string[]>([]);
+const selectedSessionIds = ref<string[]>([]);
 const selectedTaskMap = ref<Record<string, RecordTask>>({});
 const realtimeConnected = ref(false);
 const realtimeError = ref("");
@@ -47,22 +48,54 @@ const selectedTasks = computed(() => Object.values(selectedTaskMap.value));
 const activeSessionCount = computed(() => sessions.value.filter((item) => isActiveStatus(item.status)).length);
 const totalTaskCount = computed(() => sessions.value.reduce((sum, item) => sum + item.tasks.length, 0));
 const totalDanmakuCount = computed(() => sessions.value.reduce((sum, item) => sum + item.totalDanmakuMessageCount, 0));
+const selectedSessionCount = computed(() => selectedSessionIds.value.length);
 const deleteDialogTaskCount = computed(() => deleteDialogTaskIds.value.length);
 const deleteDialogSessionCount = computed(() => deleteDialogSessionIds.value.length);
 const deleteDialogWidth = computed(() => (isMobile.value ? "min(100vw - 24px, 560px)" : "clamp(480px, 48vw, 560px)"));
-const deleteDialogEyebrow = computed(() => (deleteDialogMode.value === "sessions" ? "会话删除" : "删除确认"));
-const deleteDialogTitle = computed(() => (deleteDialogMode.value === "sessions" ? "删除录制会话" : "删除分片任务"));
-const deleteDialogLead = computed(() =>
-  deleteDialogMode.value === "sessions"
-    ? `将删除 ${deleteDialogSessionCount.value} 个录制会话。删除会先停止当前录制，再清理该会话下的分片记录；你也可以选择同时删除本地视频和弹幕 XML 文件。`
-    : `将删除 ${deleteDialogTaskCount.value} 个已选择分片任务。你可以只移除数据库记录，也可以同时清理本地视频和弹幕 XML 文件。`
-);
-const deleteDialogNote = computed(() =>
-  deleteDialogMode.value === "sessions"
-    ? "活跃会话会先尝试优雅停止，超时后再强制结束 ffmpeg 进程。直播间仍保持启用时，后台巡检后续可能重新创建新会话。"
-    : "“记录 + 文件”会尝试删除视频文件和对应弹幕 XML。文件不存在时不会阻断删除，但会返回警告信息。"
-);
+const deleteDialogEyebrow = computed(() => {
+  if (deleteDialogMode.value === "sessions") {
+    return "会话删除";
+  }
 
+  if (deleteDialogMode.value === "missing-sessions") {
+    return "无文件清理";
+  }
+
+  return "删除确认";
+});
+const deleteDialogTitle = computed(() => {
+  if (deleteDialogMode.value === "sessions") {
+    return "删除录制会话";
+  }
+
+  if (deleteDialogMode.value === "missing-sessions") {
+    return "清理无实体文件会话";
+  }
+
+  return "删除分片任务";
+});
+const deleteDialogLead = computed(() => {
+  if (deleteDialogMode.value === "sessions") {
+    return `将删除 ${deleteDialogSessionCount.value} 个录制会话。删除会先停止当前录制，再清理该会话下的分片记录；你也可以选择同时删除本地视频和弹幕 XML 文件。`;
+  }
+
+  if (deleteDialogMode.value === "missing-sessions") {
+    return "将自动筛出所有“分片视频文件都不存在”的录制会话，并批量清理这些会话及其分片记录。你也可以选择同时尝试删除残留的 XML 或其他本地文件。";
+  }
+
+  return `将删除 ${deleteDialogTaskCount.value} 个已选择分片任务。你可以只移除数据库记录，也可以同时清理本地视频和弹幕 XML 文件。`;
+});
+const deleteDialogNote = computed(() => {
+  if (deleteDialogMode.value === "sessions") {
+    return "活跃会话会先尝试优雅停止，超时后再强制结束 ffmpeg 进程。直播间仍保持启用时，后台巡检后续可能重新创建新会话。";
+  }
+
+  if (deleteDialogMode.value === "missing-sessions") {
+    return "只有当会话下所有分片都找不到实体视频文件时，才会命中这类清理。只要仍有任意一个视频文件存在，该会话就不会被误删。";
+  }
+
+  return "“记录 + 文件”会尝试删除视频文件和对应弹幕 XML。文件不存在时不会阻断删除，但会返回警告信息。";
+});
 function isActiveStatus(status: number) {
   return status === 1 || status === 2 || status === 3 || status === 7;
 }
@@ -73,6 +106,22 @@ function isDeletableTask(task: RecordTask) {
 
 function selectableTask(row: RecordTask) {
   return isDeletableTask(row);
+}
+
+function isSessionSelected(sessionId: string) {
+  return selectedSessionIds.value.includes(sessionId);
+}
+
+function setSessionSelected(sessionId: string, selected: boolean) {
+  if (selected) {
+    if (!selectedSessionIds.value.includes(sessionId)) {
+      selectedSessionIds.value = [...selectedSessionIds.value, sessionId];
+    }
+
+    return;
+  }
+
+  selectedSessionIds.value = selectedSessionIds.value.filter((value) => value !== sessionId);
 }
 
 function applySessionsSnapshot(
@@ -103,9 +152,12 @@ function applySessionsSnapshot(
   }
 
   if (options?.resetSelection) {
+    selectedSessionIds.value = [];
     selectedTaskMap.value = {};
     return;
   }
+
+  selectedSessionIds.value = selectedSessionIds.value.filter((sessionId) => nextSessionIds.has(sessionId));
 
   selectedTaskMap.value = Object.fromEntries(
     Object.entries(selectedTaskMap.value)
@@ -281,6 +333,13 @@ function openDeleteSessionDialog(sessionIds: string[]) {
   deleteDialogVisible.value = true;
 }
 
+function openDeleteMissingSessionsDialog() {
+  deleteDialogMode.value = "missing-sessions";
+  deleteDialogSessionIds.value = [];
+  deleteDialogTaskIds.value = [];
+  deleteDialogVisible.value = true;
+}
+
 function closeDeleteDialog() {
   if (deleting.value) {
     return;
@@ -308,6 +367,7 @@ function applyDeleteResult(data: DeleteCompletedRecordTasksResult) {
     }));
 
   activeSessionPanels.value = activeSessionPanels.value.filter((sessionId) => !deletedSessionIds.has(sessionId));
+  selectedSessionIds.value = selectedSessionIds.value.filter((sessionId) => !deletedSessionIds.has(sessionId));
   selectedTaskMap.value = Object.fromEntries(
     Object.entries(selectedTaskMap.value).filter(([taskId]) => !deletedTaskIds.has(taskId))
   );
@@ -315,8 +375,9 @@ function applyDeleteResult(data: DeleteCompletedRecordTasksResult) {
 
 async function confirmDelete(deleteFiles: boolean) {
   const deletingSessions = deleteDialogMode.value === "sessions";
+  const deletingMissingSessions = deleteDialogMode.value === "missing-sessions";
   const selectedIds = deletingSessions ? deleteDialogSessionIds.value : deleteDialogTaskIds.value;
-  if (selectedIds.length === 0) {
+  if (!deletingMissingSessions && selectedIds.length === 0) {
     closeDeleteDialog();
     return;
   }
@@ -324,21 +385,29 @@ async function confirmDelete(deleteFiles: boolean) {
   deleting.value = true;
 
   try {
-    const { data } = deletingSessions
-      ? await apiClient.post<DeleteCompletedRecordTasksResult>("/record-sessions/delete", {
-          sessionIds: deleteDialogSessionIds.value,
+    const { data } = deletingMissingSessions
+      ? await apiClient.post<DeleteCompletedRecordTasksResult>("/record-sessions/delete-missing-files", {
           deleteFiles
         })
-      : await apiClient.post<DeleteCompletedRecordTasksResult>("/record-tasks/delete", {
-          taskIds: deleteDialogTaskIds.value,
-          deleteFiles
-        });
+      : deletingSessions
+        ? await apiClient.post<DeleteCompletedRecordTasksResult>("/record-sessions/delete", {
+            sessionIds: deleteDialogSessionIds.value,
+            deleteFiles
+          })
+        : await apiClient.post<DeleteCompletedRecordTasksResult>("/record-tasks/delete", {
+            taskIds: deleteDialogTaskIds.value,
+            deleteFiles
+          });
 
-    ElMessage.success(
-      deletingSessions
-        ? `已删除 ${data.deletedSessionIds.length} 个录制会话。`
-        : `已删除 ${data.deletedTaskIds.length} 个分片任务。`
-    );
+    if (deletingMissingSessions && data.deletedSessionIds.length === 0) {
+      ElMessage.info("没有找到符合条件的无实体文件会话。");
+    } else {
+      ElMessage.success(
+        deletingSessions || deletingMissingSessions
+          ? `已删除 ${data.deletedSessionIds.length} 个录制会话。`
+          : `已删除 ${data.deletedTaskIds.length} 个分片任务。`
+      );
+    }
 
     applyDeleteResult(data);
 
@@ -492,6 +561,21 @@ onBeforeUnmount(() => {
             会话层代表整场录制，分片层代表单个视频文件。停止入口作用于整个会话，详情入口作用于单个分片。
           </p>
         </div>
+        <div class="toolbar-row__actions">
+          <span class="batch-actions__count">已选 {{ selectedSessionCount }} 个</span>
+          <el-button
+            type="danger"
+            plain
+            :disabled="selectedSessionCount === 0"
+            :loading="deleting"
+            @click="openDeleteSessionDialog(selectedSessionIds)"
+          >
+            删除已选会话{{ selectedSessionCount > 0 ? `（${selectedSessionCount}）` : "" }}
+          </el-button>
+          <el-button plain :loading="deleting" @click="openDeleteMissingSessionsDialog()">
+            清理无文件会话
+          </el-button>
+        </div>
       </div>
 
       <el-empty v-if="!loading && sessions.length === 0" description="暂无录制会话" />
@@ -626,6 +710,12 @@ onBeforeUnmount(() => {
         >
           <template #title>
             <div class="session-title">
+              <div class="session-title__select" @click.stop>
+                <el-checkbox
+                  :model-value="isSessionSelected(session.id)"
+                  @change="setSessionSelected(session.id, Boolean($event))"
+                />
+              </div>
               <div class="session-title__main">
                 <div class="session-title__name">{{ session.liveRoomTitle }}</div>
                 <div class="session-title__meta">
@@ -692,7 +782,7 @@ onBeforeUnmount(() => {
               </el-button>
             </div>
 
-            <div class="table-scroll-shell tasks-table-shell">
+            <div class="tasks-table-shell">
               <el-table
                 :data="session.tasks"
                 row-key="id"
@@ -850,8 +940,7 @@ onBeforeUnmount(() => {
 }
 
 .tasks-table-shell {
-  margin-inline: -4px;
-  padding-inline: 4px;
+  overflow: visible;
 }
 
 .sessions-card :deep(.el-card__body) {
@@ -866,6 +955,14 @@ onBeforeUnmount(() => {
   margin-bottom: 18px;
   padding-bottom: 18px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.toolbar-row__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .session-collapse {
@@ -904,8 +1001,15 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
+.session-title__select {
+  display: inline-flex;
+  align-items: center;
+  padding-right: 4px;
+}
+
 .session-title__main {
   min-width: 0;
+  flex: 1;
 }
 
 .session-title__name {
@@ -1187,3 +1291,4 @@ onBeforeUnmount(() => {
   }
 }
 </style>
+

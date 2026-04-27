@@ -81,6 +81,12 @@ public sealed class RecordSessionsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _recordSessionService.DeleteAsync(request, cancellationToken));
 
+    [HttpPost("delete-missing-files")]
+    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> DeleteMissingFiles(
+        [FromBody] DeleteMissingFileRecordSessionsRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _recordSessionService.DeleteMissingFilesAsync(request, cancellationToken));
+
     [HttpPost("{id:guid}/upload")]
     public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
         Ok(await _recordUploadService.UploadSessionAsync(id, cancellationToken));

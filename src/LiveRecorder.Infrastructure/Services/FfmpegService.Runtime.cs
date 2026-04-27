@@ -780,6 +780,11 @@ public sealed partial class FfmpegService
             session.Id,
             currentTask.Id);
 
+        if (!runtime.StopRequested && session.LiveRoomId != Guid.Empty)
+        {
+            _liveRoomPollingSignal.RequestImmediatePoll(session.LiveRoomId, TimeSpan.FromSeconds(2));
+        }
+
         if (session.Status == RecordSessionStatus.Failed && session.LiveRoom is not null)
         {
             await emailNotificationService.SendExceptionAsync(
