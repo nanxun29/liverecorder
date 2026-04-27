@@ -103,7 +103,33 @@ public sealed class DouyinLivePlatformAdapter : ILivePlatformAdapter
         var coverUrl = GetCoverUrl(room);
 
         var isLive = statusCode == 2 || GetInt(room, "live_status") is 1 or 2;
+        if (!isLive)
+        {
+            var pageStatus = await TryDetectLiveStatusFromPageAsync(roomId, cancellationToken);
+            if (pageStatus is 1 or 2)
+            {
+                isLive = true;
+                statusCode ??= pageStatus;
+            }
+        }
+
         return new LiveStatusSnapshot(isLive, title, anchorName, anchorId, avatarUrl, coverUrl, statusCode, statusCode?.ToString());
+    }
+
+    private async Task<int?> TryDetectLiveStatusFromPageAsync(string roomId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (_, html) = await _douyinHttpClient.ResolvePageAsync(
+                $"https://live.douyin.com/{roomId}",
+                cancellationToken);
+
+            return DouyinHttpClient.TryExtractLiveStatusIntFromHtml(html);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public async Task<StreamUrlResult> GetStreamUrlAsync(

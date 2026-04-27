@@ -61,6 +61,10 @@ public sealed class DouyinHttpClient
         "\"roomStore\":{[\\s\\S]*?\"roomInfo\":{[\\s\\S]*?\"anchor\":{[\\s\\S]*?\"nickname\":\"(?<nickname>[\\s\\S]*?)\"",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex HtmlStatusRegex = new(
+        "\"roomStore\":{[\\s\\S]*?\"roomInfo\":{[\\s\\S]*?\"room\":{[\\s\\S]*?\"status\":(?<status>\\d+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private readonly PlatformHttpClientFactory _platformHttpClientFactory;
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly DouyinXBogusSigner _xBogusSigner;
@@ -127,6 +131,23 @@ public sealed class DouyinHttpClient
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+    }
+
+    public static int? TryExtractLiveStatusIntFromHtml(string? html)
+    {
+        var normalized = TryExtractNormalizedStatePayload(html);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return null;
+        }
+
+        var match = HtmlStatusRegex.Match(normalized);
+        if (match.Success && int.TryParse(match.Groups["status"].Value, out var status))
+        {
+            return status;
+        }
+
+        return null;
     }
 
     public async Task<StreamInputHeaders> GetStreamInputHeadersAsync(string roomId, CancellationToken cancellationToken = default)
