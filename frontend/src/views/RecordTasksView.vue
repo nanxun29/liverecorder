@@ -940,7 +940,7 @@ onBeforeUnmount(() => {
 }
 
 .tasks-table-shell {
-  overflow: visible;
+  overflow-x: auto;
 }
 
 .sessions-card :deep(.el-card__body) {
@@ -1040,6 +1040,7 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 16px;
   padding: 18px 20px 20px;
+  overflow-x: hidden;
 }
 
 .session-summary {

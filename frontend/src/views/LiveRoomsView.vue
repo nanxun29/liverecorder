@@ -1247,7 +1247,8 @@ onBeforeUnmount(() => {
 }
 
 .rooms-table-shell {
-  overflow: visible;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .rooms-table {

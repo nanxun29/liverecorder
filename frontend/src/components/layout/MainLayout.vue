@@ -756,6 +756,7 @@ async function handleLogout() {
 .app-main {
   padding: var(--content-padding);
   min-height: 0;
+  overflow-x: hidden;
 }
 
 .backend-alert {
