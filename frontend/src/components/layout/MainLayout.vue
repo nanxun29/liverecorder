@@ -393,7 +393,18 @@ async function handleLogout() {
 }
 
 :global(html[data-theme="dark"]) .app-sidebar {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0));
+  background: var(--bg-subtle);
+  border-right-color: var(--border-base);
+}
+
+:global(html[data-theme="dark"]) .app-nav-menu :deep(.el-menu-item.is-active) {
+  background: linear-gradient(180deg, rgba(91, 168, 255, 0.18), rgba(91, 168, 255, 0.1));
+  box-shadow: inset 0 0 0 1px rgba(91, 168, 255, 0.2);
+}
+
+:global(html[data-theme="dark"]) .app-nav-icon-item.is-active {
+  background: linear-gradient(180deg, rgba(91, 168, 255, 0.18), rgba(91, 168, 255, 0.1));
+  box-shadow: inset 0 0 0 1px rgba(91, 168, 255, 0.2);
 }
 
 .app-sidebar--collapsed {
