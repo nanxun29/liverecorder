@@ -109,6 +109,8 @@ public interface IUserAccountRepository
     Task<UserAccount?> GetByUsernameAsync(string username, CancellationToken cancellationToken = default);
 
     Task AddAsync(UserAccount userAccount, CancellationToken cancellationToken = default);
+
+    void Update(UserAccount userAccount);
 }
 
 public interface IUserSessionRepository

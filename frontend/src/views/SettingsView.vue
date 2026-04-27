@@ -9,11 +9,15 @@ import type {
   WebhookTestResult
 } from "@/types";
 import { outputFormatLabelMap, recordingTemplateLabelMap, saveModeLabelMap } from "@/types";
+import { useAuthStore } from "@/stores/auth";
 
 type ScriptEventType = "live_started" | "live_ended" | "segment_completed";
 
+const authStore = useAuthStore();
+
 const loading = ref(false);
 const saving = ref(false);
+const changingPassword = ref(false);
 const testingEmail = ref(false);
 const testingWebhook = ref(false);
 const runningRetentionCleanup = ref(false);
@@ -260,6 +264,54 @@ async function loadSettings() {
     loadError.value = getApiErrorMessage(error, "系统设置加载失败，请稍后重试。");
   } finally {
     loading.value = false;
+  }
+}
+
+const pwdForm = reactive({
+  currentPassword: "",
+  newPassword: "",
+  confirmPassword: ""
+});
+
+const pwdRules = {
+  currentPassword: [{ required: true, message: "请输入当前密码", trigger: "blur" }],
+  newPassword: [
+    { required: true, message: "请输入新密码", trigger: "blur" },
+    { min: 6, message: "新密码长度不能少于 6 位", trigger: "blur" }
+  ],
+  confirmPassword: [
+    { required: true, message: "请再次输入新密码", trigger: "blur" },
+    {
+      validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
+        if (value !== pwdForm.newPassword) {
+          callback(new Error("两次输入的密码不一致"));
+        } else {
+          callback();
+        }
+      },
+      trigger: "blur"
+    }
+  ]
+};
+
+const pwdFormRef = ref<InstanceType<typeof import("element-plus").ElForm> | null>(null);
+
+async function changePassword() {
+  const valid = await pwdFormRef.value?.validate().catch(() => false);
+  if (!valid) return;
+
+  changingPassword.value = true;
+  try {
+    await authStore.changePassword(pwdForm.currentPassword, pwdForm.newPassword);
+    ElMessage.success("密码已修改，请妥善保管新密码。");
+    pwdForm.currentPassword = "";
+    pwdForm.newPassword = "";
+    pwdForm.confirmPassword = "";
+    pwdFormRef.value?.resetFields();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "密码修改失败，请稍后重试。"));
+  } finally {
+    changingPassword.value = false;
   }
 }
 
@@ -1368,6 +1420,30 @@ onMounted(loadSettings);
           <div class="helper-text">测试发送不会自动保存配置，邮件里会同时渲染“开播提醒示例”和“异常提醒示例”。</div>
           <el-button :loading="testingEmail" :disabled="!canSendTestEmail" @click="sendTestEmail">测试邮件</el-button>
         </div>
+      </el-card>
+
+      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
+        <h3 class="section-title">管理员密码</h3>
+        <p class="section-subtitle">修改当前登录账户的密码，修改后立即生效。</p>
+
+        <el-form
+          ref="pwdFormRef"
+          :model="pwdForm"
+          :rules="pwdRules"
+          label-position="top"
+          style="max-width: 480px;"
+        >
+          <el-form-item label="当前密码" prop="currentPassword">
+            <el-input v-model="pwdForm.currentPassword" type="password" show-password />
+          </el-form-item>
+          <el-form-item label="新密码" prop="newPassword">
+            <el-input v-model="pwdForm.newPassword" type="password" show-password />
+          </el-form-item>
+          <el-form-item label="确认新密码" prop="confirmPassword">
+            <el-input v-model="pwdForm.confirmPassword" type="password" show-password />
+          </el-form-item>
+          <el-button type="primary" :loading="changingPassword" @click="changePassword">修改密码</el-button>
+        </el-form>
       </el-card>
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">

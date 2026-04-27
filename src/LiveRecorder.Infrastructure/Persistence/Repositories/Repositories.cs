@@ -323,6 +323,9 @@ public sealed class UserAccountRepository : IUserAccountRepository
 
     public Task AddAsync(UserAccount userAccount, CancellationToken cancellationToken = default) =>
         _dbContext.UserAccounts.AddAsync(userAccount, cancellationToken).AsTask();
+
+    public void Update(UserAccount userAccount) =>
+        _dbContext.UserAccounts.Update(userAccount);
 }
 
 public sealed class UserSessionRepository : IUserSessionRepository

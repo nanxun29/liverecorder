@@ -33,4 +33,14 @@ public sealed class AuthController : ControllerBase
         await _authService.LogoutAsync(token, cancellationToken);
         return NoContent();
     }
+
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken cancellationToken)
+    {
+        var currentUser = HttpContext.Items["CurrentUser"] as AuthenticatedUser
+            ?? throw new InvalidOperationException("未登录。");
+
+        await _authService.ChangePasswordAsync(currentUser.UserId, request, cancellationToken);
+        return NoContent();
+    }
 }
