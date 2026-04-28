@@ -89,31 +89,36 @@ public sealed class DouyinLivePlatformAdapter : ILivePlatformAdapter
 
     public async Task<LiveStatusSnapshot> GetLiveStatusAsync(string roomId, CancellationToken cancellationToken = default)
     {
-        using var document = await _douyinHttpClient.GetRoomEnterAsync(roomId, cancellationToken);
-        var room = GetRoomNode(document.RootElement);
-
-        var statusCode = GetInt(room, "status") ?? GetInt(room, "live_status");
-        var (anchorMatch, titleMatch) = TryExtractAnchorAndTitleFromHtml(document.RootElement);
-        var title = titleMatch ?? GetString(room, "title");
-        var anchorName = anchorMatch ?? GetNestedString(room, "owner", "nickname")
-                         ?? GetNestedString(room, "anchor", "nickname")
-                         ?? GetNestedString(room, "user", "nickname");
-        var anchorId = GetAnchorId(room);
-        var avatarUrl = GetAvatarUrl(room);
-        var coverUrl = GetCoverUrl(room);
-
-        var isLive = statusCode == 2 || GetInt(room, "live_status") is 1 or 2;
-        if (!isLive)
+        try
         {
+            using var document = await _douyinHttpClient.GetRoomEnterAsync(roomId, cancellationToken);
+            var room = GetRoomNode(document.RootElement);
+
+            var statusCode = GetInt(room, "status") ?? GetInt(room, "live_status");
+            var (anchorMatch, titleMatch) = TryExtractAnchorAndTitleFromHtml(document.RootElement);
+            var title = titleMatch ?? GetString(room, "title");
+            var anchorName = anchorMatch ?? GetNestedString(room, "owner", "nickname")
+                             ?? GetNestedString(room, "anchor", "nickname")
+                             ?? GetNestedString(room, "user", "nickname");
+            var anchorId = GetAnchorId(room);
+            var avatarUrl = GetAvatarUrl(room);
+            var coverUrl = GetCoverUrl(room);
+
+            var isLive = statusCode is 1 or 2 || GetInt(room, "live_status") is 1 or 2;
             var pageStatus = await TryDetectLiveStatusFromPageAsync(roomId, cancellationToken);
             if (pageStatus is 1 or 2)
             {
                 isLive = true;
                 statusCode ??= pageStatus;
             }
-        }
 
-        return new LiveStatusSnapshot(isLive, title, anchorName, anchorId, avatarUrl, coverUrl, statusCode, statusCode?.ToString());
+            return new LiveStatusSnapshot(isLive, title, anchorName, anchorId, avatarUrl, coverUrl, statusCode, statusCode?.ToString());
+        }
+        catch (Exception)
+        {
+            var pageStatus = await TryDetectLiveStatusFromPageAsync(roomId, cancellationToken);
+            return new LiveStatusSnapshot(pageStatus is 1 or 2, null, null, null, null, null, pageStatus, pageStatus?.ToString());
+        }
     }
 
     private async Task<int?> TryDetectLiveStatusFromPageAsync(string roomId, CancellationToken cancellationToken)

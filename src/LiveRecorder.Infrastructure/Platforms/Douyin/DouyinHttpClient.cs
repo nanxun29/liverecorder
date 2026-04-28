@@ -62,7 +62,7 @@ public sealed class DouyinHttpClient
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex HtmlStatusRegex = new(
-        "\"roomStore\":{[\\s\\S]*?\"roomInfo\":{[\\s\\S]*?\"room\":{[\\s\\S]*?\"status\":(?<status>\\d+)",
+        "\"roomStore\":{[\\s\\S]*?\"roomInfo\":{[\\s\\S]*?\"room\":{[\\s\\S]*?\"status\":\"?(?<status>\\d+)\"?",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly PlatformHttpClientFactory _platformHttpClientFactory;
@@ -140,6 +140,8 @@ public sealed class DouyinHttpClient
         {
             return null;
         }
+
+        normalized = EscapedQuoteRegex.Replace(normalized, "\"");
 
         var match = HtmlStatusRegex.Match(normalized);
         if (match.Success && int.TryParse(match.Groups["status"].Value, out var status))

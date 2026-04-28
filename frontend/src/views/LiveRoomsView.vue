@@ -129,7 +129,6 @@ function shouldAutoRefreshRooms() {
     !recordDialogVisible.value &&
     !settingsDialogVisible.value &&
     !deleteDialogVisible.value &&
-    selectedRooms.value.length === 0 &&
     !submitLoading.value &&
     !importLoading.value &&
     !exportLoading.value &&
