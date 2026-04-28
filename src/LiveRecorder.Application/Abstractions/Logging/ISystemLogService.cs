@@ -20,6 +20,7 @@ public interface ISystemLogService
         Guid? recordSessionId = null,
         Guid? recordTaskId = null,
         SystemLogLevel? level = null,
+        string? content = null,
         int take = 200,
         CancellationToken cancellationToken = default);
 }

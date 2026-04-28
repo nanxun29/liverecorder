@@ -37,6 +37,7 @@ const scriptTestResults = reactive<Record<ScriptEventType, EventScriptTestResult
 const webhookTestResult = ref<WebhookTestResult | null>(null);
 const retentionCleanupResult = ref<RetentionCleanupResult | null>(null);
 const loadError = ref("");
+const activeSettingTab = ref("recording");
 
 const form = reactive<SystemSettings>({
   ffmpegPath: "ffmpeg",
@@ -558,6 +559,8 @@ onMounted(loadSettings);
     <el-alert v-if="loadError" class="page-error-alert" type="error" :closable="false" show-icon :title="loadError" />
 
     <div class="settings-grid" v-loading="loading">
+      <el-tabs v-model="activeSettingTab" type="border-card" class="settings-tabs">
+        <el-tab-pane label="录制" name="recording">
       <el-card class="surface-card settings-card" shadow="never">
         <h3 class="section-title">录制基础</h3>
         <p class="section-subtitle">默认清晰度、输出格式、分段时长、ffmpeg 模板和网络容错参数统一维护在这里。</p>
@@ -816,6 +819,9 @@ onMounted(loadSettings);
         </div>
       </el-card>
 
+        </el-tab-pane>
+        <el-tab-pane label="巡检与上传" name="polling">
+
       <el-card class="surface-card settings-card" shadow="never">
         <h3 class="section-title">后台巡检</h3>
         <p class="section-subtitle">控制是否定时检查直播状态，并在发现开播后自动创建录制任务。</p>
@@ -1015,6 +1021,9 @@ onMounted(loadSettings);
           </div>
         </div>
       </el-card>
+
+        </el-tab-pane>
+        <el-tab-pane label="事件脚本" name="scripts">
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">事件脚本</h3>
@@ -1238,6 +1247,9 @@ onMounted(loadSettings);
         </div>
       </el-card>
 
+        </el-tab-pane>
+        <el-tab-pane label="通知" name="notifications">
+
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">Webhook 通知</h3>
         <p class="section-subtitle">固定 JSON POST 形式，支持自定义请求头。当前只发送开播和异常两类事件。</p>
@@ -1422,6 +1434,9 @@ onMounted(loadSettings);
         </div>
       </el-card>
 
+        </el-tab-pane>
+        <el-tab-pane label="安全与平台" name="security">
+
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">管理员密码</h3>
         <p class="section-subtitle">修改当前登录账户的密码，修改后立即生效。</p>
@@ -1469,6 +1484,8 @@ onMounted(loadSettings);
           </el-form-item>
         </el-form>
       </el-card>
+        </el-tab-pane>
+      </el-tabs>
     </div>
   </div>
 </template>

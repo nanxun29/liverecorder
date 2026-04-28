@@ -22,7 +22,8 @@ public sealed class LogsController : ControllerBase
         [FromQuery] Guid? recordSessionId,
         [FromQuery] Guid? recordTaskId,
         [FromQuery] SystemLogLevel? level,
+        [FromQuery] string? content,
         [FromQuery] int take = 200,
         CancellationToken cancellationToken = default) =>
-        Ok(await _systemLogService.ListAsync(liveRoomId, recordSessionId, recordTaskId, level, take, cancellationToken));
+        Ok(await _systemLogService.ListAsync(liveRoomId, recordSessionId, recordTaskId, level, content, take, cancellationToken));
 }

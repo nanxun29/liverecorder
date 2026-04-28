@@ -16,6 +16,7 @@ const filters = reactive({
   liveRoomId: "",
   level: undefined as number | undefined,
   recordTaskId: "",
+  content: "",
   take: 200
 });
 
@@ -44,6 +45,7 @@ async function loadLogs() {
         liveRoomId: filters.liveRoomId || undefined,
         level: typeof filters.level === "number" ? filters.level : undefined,
         recordTaskId: filters.recordTaskId || undefined,
+        content: filters.content || undefined,
         take: filters.take
       }
     });
@@ -177,6 +179,9 @@ onBeforeUnmount(() => {
         </el-form-item>
         <el-form-item label="任务 ID">
           <el-input v-model="filters.recordTaskId" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="内容关键词">
+          <el-input v-model="filters.content" placeholder="按消息或详情内容搜索" />
         </el-form-item>
         <el-form-item label="数量">
           <el-input-number v-model="filters.take" :min="1" :max="500" />

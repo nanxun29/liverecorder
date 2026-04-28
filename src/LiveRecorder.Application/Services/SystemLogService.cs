@@ -64,6 +64,7 @@ public sealed class SystemLogService : ISystemLogService
         Guid? recordSessionId = null,
         Guid? recordTaskId = null,
         SystemLogLevel? level = null,
+        string? content = null,
         int take = 200,
         CancellationToken cancellationToken = default)
     {
@@ -72,6 +73,7 @@ public sealed class SystemLogService : ISystemLogService
             recordSessionId,
             recordTaskId,
             level,
+            content,
             take,
             cancellationToken);
         return entries

@@ -283,6 +283,29 @@ public sealed class RecordSessionService
             cancellationToken);
     }
 
+    public async Task<DeleteCompletedRecordTasksResultDto> DeleteEmptyAsync(
+        bool deleteFiles,
+        CancellationToken cancellationToken = default)
+    {
+        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
+        await ReconcileActiveSessionsAsync(null, cancellationToken);
+
+        var emptySessionIds = await _systemLogRepository.ListSessionIdsWithoutTasksAsync(cancellationToken);
+
+        if (emptySessionIds.Count == 0)
+        {
+            return RecordService.CreateEmptyDeleteResult();
+        }
+
+        return await DeleteAsync(
+            new DeleteRecordSessionsRequest
+            {
+                SessionIds = emptySessionIds.ToArray(),
+                DeleteFiles = deleteFiles
+            },
+            cancellationToken);
+    }
+
     private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)
     {
         var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);

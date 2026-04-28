@@ -271,6 +271,7 @@ public sealed class SystemLogRepository : ISystemLogRepository
         Guid? recordSessionId = null,
         Guid? recordTaskId = null,
         SystemLogLevel? level = null,
+        string? content = null,
         int take = 200,
         CancellationToken cancellationToken = default)
     {
@@ -296,6 +297,13 @@ public sealed class SystemLogRepository : ISystemLogRepository
             query = query.Where(item => item.Level == level.Value);
         }
 
+        if (!string.IsNullOrWhiteSpace(content))
+        {
+            query = query.Where(item =>
+                item.Message.Contains(content) ||
+                (item.Detail != null && item.Detail.Contains(content)));
+        }
+
         var items = await query.ToListAsync(cancellationToken);
         return items
             .OrderByDescending(static item => item.CreatedAt)
@@ -304,6 +312,20 @@ public sealed class SystemLogRepository : ISystemLogRepository
     }
 
     public void RemoveRange(IEnumerable<SystemLogEntry> entries) => _dbContext.SystemLogEntries.RemoveRange(entries);
+
+    public async Task<IReadOnlyList<Guid>> ListSessionIdsWithoutTasksAsync(CancellationToken cancellationToken = default)
+    {
+        var sessionIdsWithTasks = await _dbContext.RecordTasks
+            .Select(item => item.RecordSessionId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var allSessionIds = await _dbContext.RecordSessions
+            .Select(item => item.Id)
+            .ToListAsync(cancellationToken);
+
+        return allSessionIds.Except(sessionIdsWithTasks).ToList();
+    }
 }
 
 public sealed class UserAccountRepository : IUserAccountRepository

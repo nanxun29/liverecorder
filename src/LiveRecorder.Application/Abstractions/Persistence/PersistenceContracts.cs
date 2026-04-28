@@ -96,10 +96,13 @@ public interface ISystemLogRepository
         Guid? recordSessionId = null,
         Guid? recordTaskId = null,
         SystemLogLevel? level = null,
+        string? content = null,
         int take = 200,
         CancellationToken cancellationToken = default);
 
     void RemoveRange(IEnumerable<SystemLogEntry> entries);
+
+    Task<IReadOnlyList<Guid>> ListSessionIdsWithoutTasksAsync(CancellationToken cancellationToken = default);
 }
 
 public interface IUserAccountRepository
