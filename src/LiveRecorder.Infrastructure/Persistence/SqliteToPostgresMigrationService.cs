@@ -37,6 +37,8 @@ public sealed class SqliteToPostgresMigrationService
         string sqliteDbPath,
         CancellationToken cancellationToken = default)
     {
+        SQLitePCL.Batteries_V2.Init();
+
         if (string.IsNullOrWhiteSpace(sqliteDbPath))
         {
             throw new ArgumentException("SQLite database path is required.", nameof(sqliteDbPath));
