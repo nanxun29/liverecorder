@@ -388,13 +388,8 @@ async function handleLogout() {
   overflow-y: auto;
   padding: 20px 16px;
   border-right: 1px solid var(--border-subtle);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.16));
+  background: var(--sidebar-shell-bg);
   backdrop-filter: blur(18px);
-}
-
-:global(html[data-theme="dark"]) .app-sidebar {
-  background: var(--bg-subtle);
-  border-right-color: var(--border-base);
 }
 
 :global(html[data-theme="dark"]) .app-nav-menu :deep(.el-menu-item.is-active) {
@@ -671,13 +666,9 @@ async function handleLogout() {
   padding: 18px 20px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--topbar-shell-bg);
   backdrop-filter: blur(16px);
   box-shadow: var(--shadow-soft);
-}
-
-:global(html[data-theme="dark"]) .app-topbar__main {
-  background: rgba(15, 27, 41, 0.78);
 }
 
 .app-topbar__lead {

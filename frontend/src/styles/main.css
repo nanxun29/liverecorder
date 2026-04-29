@@ -28,6 +28,10 @@
   --shadow-soft: 0 10px 30px rgba(15, 23, 38, 0.06);
   --shadow-card: 0 18px 42px rgba(15, 23, 38, 0.08);
   --shadow-float: 0 24px 60px rgba(15, 23, 38, 0.12);
+  --sidebar-shell-bg:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.18)),
+    var(--bg-emphasis);
+  --topbar-shell-bg: rgba(255, 255, 255, 0.56);
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
@@ -101,6 +105,10 @@ html[data-theme="dark"] {
   --shadow-soft: 0 12px 30px rgba(2, 6, 12, 0.32);
   --shadow-card: 0 18px 40px rgba(2, 6, 12, 0.4);
   --shadow-float: 0 24px 60px rgba(2, 6, 12, 0.52);
+  --sidebar-shell-bg:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0)),
+    var(--bg-subtle);
+  --topbar-shell-bg: rgba(15, 27, 41, 0.78);
 
   --el-color-primary: var(--accent);
   --el-color-primary-light-3: #7db9ff;
