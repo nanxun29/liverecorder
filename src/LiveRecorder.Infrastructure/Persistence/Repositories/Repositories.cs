@@ -304,11 +304,10 @@ public sealed class SystemLogRepository : ISystemLogRepository
                 (item.Detail != null && item.Detail.Contains(content)));
         }
 
-        var items = await query.ToListAsync(cancellationToken);
-        return items
+        return await query
             .OrderByDescending(static item => item.CreatedAt)
             .Take(Math.Clamp(take, 1, 500))
-            .ToList();
+            .ToListAsync(cancellationToken);
     }
 
     public void RemoveRange(IEnumerable<SystemLogEntry> entries) => _dbContext.SystemLogEntries.RemoveRange(entries);
