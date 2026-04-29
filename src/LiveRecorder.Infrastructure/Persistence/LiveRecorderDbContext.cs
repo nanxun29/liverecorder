@@ -124,7 +124,6 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.Level).HasConversion<int>();
             builder.Property(static x => x.Category).HasMaxLength(128);
             builder.Property(static x => x.Message).HasMaxLength(512);
-            builder.Property(static x => x.Detail).HasMaxLength(4000);
             builder.HasIndex(static x => x.CreatedAt);
             builder.HasIndex(static x => x.RecordSessionId);
         });
@@ -134,7 +133,6 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.ToTable("AppSettings");
             builder.HasKey(static x => x.Id);
             builder.Property(static x => x.Key).HasMaxLength(128);
-            builder.Property(static x => x.Value).HasMaxLength(4000);
             builder.HasIndex(static x => x.Key).IsUnique();
         });
 
