@@ -26,6 +26,7 @@ public sealed class LiveRoomStatusService
         LiveRoom liveRoom,
         LiveStatusSnapshot liveStatus,
         DateTimeOffset observedAt,
+        bool updateMetadata = true,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(liveRoom);
@@ -33,13 +34,17 @@ public sealed class LiveRoomStatusService
 
         var wasLive = liveRoom.AvailabilityStatus == LiveRoomAvailabilityStatus.Live;
 
-        liveRoom.UpdateMetadata(
-            liveStatus.Title,
-            liveStatus.AnchorName,
-            liveStatus.AnchorId,
-            liveStatus.AvatarUrl,
-            liveStatus.CoverUrl,
-            observedAt);
+        if (updateMetadata)
+        {
+            liveRoom.UpdateMetadata(
+                liveStatus.Title,
+                liveStatus.AnchorName,
+                liveStatus.AnchorId,
+                liveStatus.AvatarUrl,
+                liveStatus.CoverUrl,
+                observedAt);
+        }
+
         liveRoom.UpdateAvailability(
             liveStatus.IsLive ? LiveRoomAvailabilityStatus.Live : LiveRoomAvailabilityStatus.Offline,
             observedAt);

@@ -292,7 +292,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
             var liveStatus = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
             var now = DateTimeOffset.UtcNow;
 
-            await liveRoomStatusService.ApplySnapshotAsync(liveRoom, liveStatus, now, cancellationToken);
+            await liveRoomStatusService.ApplySnapshotAsync(liveRoom, liveStatus, now, cancellationToken: cancellationToken);
             await SaveChangesWithRetryAsync(dbContext, cancellationToken);
 
             if (!liveStatus.IsLive)

@@ -16,6 +16,10 @@ public sealed class ImportLiveRoomsRequest
     public string Content { get; set; } = string.Empty;
 
     public LivePlatformType? PlatformOverride { get; set; }
+
+    public bool DetectRoomMetadata { get; set; } = true;
+
+    public bool DetectLiveStatus { get; set; } = true;
 }
 
 public sealed class ImportLiveRoomsResultDto

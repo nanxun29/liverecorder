@@ -53,6 +53,13 @@ export interface ImportLiveRoomsResult {
   items: ImportLiveRoomItemResult[];
 }
 
+export interface ImportLiveRoomsRequest {
+  content: string;
+  platformOverride?: number | null;
+  detectRoomMetadata: boolean;
+  detectLiveStatus: boolean;
+}
+
 export interface ImportLiveRoomItemResult {
   lineNumber: number;
   rawLine: string;
