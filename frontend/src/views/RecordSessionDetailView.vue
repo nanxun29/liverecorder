@@ -12,6 +12,7 @@ import type {
   RecordSessionTimelineSegment
 } from "@/types";
 import {
+  formatQualityLabel,
   logLevelLabelMap,
   outputFormatLabelMap,
   platformLabelMap,
@@ -277,7 +278,7 @@ onMounted(loadDetail);
                 {{ outputFormatLabelMap[detail.session.outputFormat] }}
               </el-descriptions-item>
               <el-descriptions-item label="清晰度">
-                <span class="monospace">{{ detail.session.preferredQuality }}</span>
+                <span>{{ formatQualityLabel(detail.session.preferredQuality) }}</span>
               </el-descriptions-item>
               <el-descriptions-item label="分片数量">
                 {{ detail.session.segmentCount }}

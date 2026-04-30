@@ -17,6 +17,7 @@ import type {
   RecordTask
 } from "@/types";
 import {
+  formatQualityLabel,
   outputFormatLabelMap,
   saveModeLabelMap,
   sessionStatusLabelMap,
@@ -747,7 +748,7 @@ onBeforeUnmount(() => {
               <div class="data-card__grid">
                 <div>
                   <dt>清晰度</dt>
-                  <dd class="monospace">{{ task.preferredQuality }}</dd>
+                  <dd>{{ formatQualityLabel(task.preferredQuality) }}</dd>
                 </div>
                 <div>
                   <dt>时长</dt>
@@ -905,7 +906,7 @@ onBeforeUnmount(() => {
 
                 <el-table-column label="清晰度" width="120">
                   <template #default="{ row }">
-                    <span class="monospace">{{ row.preferredQuality }}</span>
+                    <span>{{ formatQualityLabel(row.preferredQuality) }}</span>
                   </template>
                 </el-table-column>
 
@@ -1435,4 +1436,3 @@ onBeforeUnmount(() => {
   }
 }
 </style>
-

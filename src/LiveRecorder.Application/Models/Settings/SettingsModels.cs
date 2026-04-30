@@ -52,7 +52,7 @@ public sealed class SystemSettingsDto
 
     public string OutputDirectoryTemplate { get; set; } = "{platform}/{yyyy}/{MM}/{dd}/{anchor}";
 
-    public string OutputFileNameTemplate { get; set; } = "{HHmmss}_{anchor}_{title}_{roomId}";
+    public string OutputFileNameTemplate { get; set; } = "{HHmmss}_{quality}_{anchor}_{title}_{roomId}{segmentSuffix}";
 
     public string DefaultQuality { get; set; } = "origin";
 
@@ -233,7 +233,7 @@ public sealed class UpdateSystemSettingsRequest
 
     public string OutputDirectoryTemplate { get; set; } = "{platform}/{yyyy}/{MM}/{dd}/{anchor}";
 
-    public string OutputFileNameTemplate { get; set; } = "{HHmmss}_{anchor}_{title}_{roomId}";
+    public string OutputFileNameTemplate { get; set; } = "{HHmmss}_{quality}_{anchor}_{title}_{roomId}{segmentSuffix}";
 
     public string DefaultQuality { get; set; } = "origin";
 

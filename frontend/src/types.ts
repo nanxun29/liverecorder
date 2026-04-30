@@ -572,6 +572,28 @@ export const recordingTemplateLabelMap: Record<number, string> = {
   2: "归档 TS"
 };
 
+export const qualityLabelMap: Record<string, string> = {
+  origin: "原画",
+  FULL_HD: "超清",
+  HD: "高清",
+  SD: "标清"
+};
+
+export const qualityOptionList = [
+  { value: "origin", label: qualityLabelMap.origin },
+  { value: "FULL_HD", label: qualityLabelMap.FULL_HD },
+  { value: "HD", label: qualityLabelMap.HD },
+  { value: "SD", label: qualityLabelMap.SD }
+] as const;
+
+export function formatQualityLabel(value?: string | null) {
+  if (!value) {
+    return "-";
+  }
+
+  return qualityLabelMap[value] ?? value;
+}
+
 export const autoStartDecisionLabelMap: Record<string, string> = {
   started: "已启动",
   skipped_disabled: "已禁用",

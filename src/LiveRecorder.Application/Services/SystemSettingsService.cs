@@ -115,7 +115,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
             FfmpegPath = GetValue(lookup, FfmpegPathKey, "ffmpeg"),
             OutputRoot = GetValue(lookup, OutputRootKey, "records"),
             OutputDirectoryTemplate = GetValue(lookup, OutputDirectoryTemplateKey, "{platform}/{yyyy}/{MM}/{dd}/{anchor}"),
-            OutputFileNameTemplate = GetValue(lookup, OutputFileNameTemplateKey, "{HHmmss}_{anchor}_{title}_{roomId}{segmentSuffix}"),
+            OutputFileNameTemplate = GetValue(lookup, OutputFileNameTemplateKey, "{HHmmss}_{quality}_{anchor}_{title}_{roomId}{segmentSuffix}"),
             DefaultQuality = GetValue(lookup, DefaultQualityKey, "origin"),
             DefaultOutputFormat = Enum.TryParse(GetValue(lookup, DefaultOutputFormatKey, "Mp4"), true, out RecordOutputFormat outputFormat)
                 ? outputFormat

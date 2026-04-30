@@ -6,6 +6,7 @@ import apiClient, { getApiErrorMessage } from "@/api/client";
 import { useViewport } from "@/composables/useViewport";
 import type { RecordArtifactUploadItemResult, RecordPreviewTicket, RecordTaskDetail } from "@/types";
 import {
+  formatQualityLabel,
   logLevelLabelMap,
   outputFormatLabelMap,
   sessionStatusLabelMap,
@@ -249,7 +250,7 @@ onMounted(loadDetailAndPreview);
                 <span class="monospace">#{{ detail.task.segmentIndex }}</span>
               </el-descriptions-item>
               <el-descriptions-item label="RoomId">{{ detail.task.roomId }}</el-descriptions-item>
-              <el-descriptions-item label="清晰度">{{ detail.task.preferredQuality }}</el-descriptions-item>
+              <el-descriptions-item label="清晰度">{{ formatQualityLabel(detail.task.preferredQuality) }}</el-descriptions-item>
               <el-descriptions-item label="输出格式">
                 {{ outputFormatLabelMap[detail.task.outputFormat] }}
               </el-descriptions-item>
