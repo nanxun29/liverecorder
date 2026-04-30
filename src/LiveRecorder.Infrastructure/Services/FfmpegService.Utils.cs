@@ -852,9 +852,9 @@ public sealed partial class FfmpegService
         // RecordTaskId unique constraint races between scoped DbContext instances.
         await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "RecordResults"
-                ("Id", "RecordTaskId", "FilePath", "FileSizeBytes", "DurationSeconds", "DanmakuFilePath", "DanmakuMessageCount", "FinalStatus", "ErrorMessage", "CreatedAt")
+                ("Id", "RecordTaskId", "FilePath", "FileSizeBytes", "DurationSeconds", "DanmakuFilePath", "DanmakuMessageCount", "FinalStatus", "ErrorMessage", "UploadStatus", "DeletedLocalFilesAfterUpload", "CreatedAt")
             VALUES
-                ({resultId}, {recordTask.Id}, {effectiveOutputPath}, {fileSize}, {durationSeconds}, {danmakuFilePath}, {normalizedDanmakuCount}, {finalStatus}, {recordTask.ErrorMessage}, {endedAt})
+                ({resultId}, {recordTask.Id}, {effectiveOutputPath}, {fileSize}, {durationSeconds}, {danmakuFilePath}, {normalizedDanmakuCount}, {finalStatus}, {recordTask.ErrorMessage}, {(int)RecordArtifactUploadStatus.NotUploaded}, {false}, {endedAt})
             ON CONFLICT("RecordTaskId") DO UPDATE SET
                 "FilePath" = excluded."FilePath",
                 "FileSizeBytes" = excluded."FileSizeBytes",
@@ -862,7 +862,9 @@ public sealed partial class FfmpegService
                 "DanmakuFilePath" = excluded."DanmakuFilePath",
                 "DanmakuMessageCount" = excluded."DanmakuMessageCount",
                 "FinalStatus" = excluded."FinalStatus",
-                "ErrorMessage" = excluded."ErrorMessage";
+                "ErrorMessage" = excluded."ErrorMessage",
+                "UploadStatus" = COALESCE("RecordResults"."UploadStatus", excluded."UploadStatus"),
+                "DeletedLocalFilesAfterUpload" = COALESCE("RecordResults"."DeletedLocalFilesAfterUpload", excluded."DeletedLocalFilesAfterUpload");
             """, cancellationToken);
     }
 

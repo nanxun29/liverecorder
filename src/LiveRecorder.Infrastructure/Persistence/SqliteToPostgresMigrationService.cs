@@ -490,13 +490,13 @@ public sealed class SqliteToPostgresMigrationService
                 SetParameter(command, "@DanmakuMessageCount", reader.GetInt32(i++));
                 SetParameter(command, "@FinalStatus", reader.GetInt32(i++));
                 SetParameter(command, "@ErrorMessage", GetNullableString(reader, i++));
-                SetParameter(command, "@UploadStatus", reader.GetInt32(i++));
+                SetParameter(command, "@UploadStatus", GetNullableInt32(reader, i++) ?? 0);
                 SetParameter(command, "@LastUploadProvider", GetNullableString(reader, i++));
                 SetParameter(command, "@RemoteVideoPath", GetNullableString(reader, i++));
                 SetParameter(command, "@RemoteDanmakuPath", GetNullableString(reader, i++));
                 SetParameter(command, "@LastUploadedAt", GetNullableDateTimeOffset(reader, i++));
                 SetParameter(command, "@UploadErrorMessage", GetNullableString(reader, i++));
-                SetParameter(command, "@DeletedLocalFilesAfterUpload", GetBoolean(reader, i++));
+                SetParameter(command, "@DeletedLocalFilesAfterUpload", GetNullableBoolean(reader, i++) ?? false);
                 SetParameter(command, "@CreatedAt", GetDateTimeOffset(reader, i++));
             },
             cancellationToken);
