@@ -1,5 +1,6 @@
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Application.Models.Settings;
+using LiveRecorder.Application.Models.Reports;
 
 namespace LiveRecorder.Application.Abstractions.Notifications;
 
@@ -16,4 +17,6 @@ public interface IEmailNotificationService
         CancellationToken cancellationToken = default);
 
     Task SendTestAsync(SendTestEmailRequest request, CancellationToken cancellationToken = default);
+
+    Task SendDailyReviewAsync(DailyReviewReportDto report, CancellationToken cancellationToken = default);
 }

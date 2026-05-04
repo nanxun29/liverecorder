@@ -211,6 +211,8 @@ public sealed class SystemSettingsDto
 
     public string WebhookHeaders { get; set; } = string.Empty;
 
+    public string WebhookBodyTemplate { get; set; } = string.Empty;
+
     public int WebhookTimeoutSeconds { get; set; } = 15;
 
     public bool NotifyWebhookOnLiveStarted { get; set; } = true;
@@ -392,6 +394,8 @@ public sealed class UpdateSystemSettingsRequest
 
     public string WebhookHeaders { get; set; } = string.Empty;
 
+    public string WebhookBodyTemplate { get; set; } = string.Empty;
+
     public int WebhookTimeoutSeconds { get; set; } = 15;
 
     public bool NotifyWebhookOnLiveStarted { get; set; } = true;
@@ -489,6 +493,8 @@ public sealed class SendTestWebhookRequest
     public string WebhookUrl { get; set; } = string.Empty;
 
     public string WebhookHeaders { get; set; } = string.Empty;
+
+    public string WebhookBodyTemplate { get; set; } = string.Empty;
 
     public int WebhookTimeoutSeconds { get; set; } = 15;
 }

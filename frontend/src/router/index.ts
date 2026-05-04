@@ -5,8 +5,10 @@ const LoginView = () => import("@/views/LoginView.vue");
 const MainLayout = () => import("@/components/layout/MainLayout.vue");
 const LiveRoomsView = () => import("@/views/LiveRoomsView.vue");
 const RecordTasksView = () => import("@/views/RecordTasksView.vue");
+const TranscodeTasksView = () => import("@/views/TranscodeTasksView.vue");
 const RecordTaskDetailView = () => import("@/views/RecordTaskDetailView.vue");
 const RecordSessionDetailView = () => import("@/views/RecordSessionDetailView.vue");
+const MediaBrowserView = () => import("@/views/MediaBrowserView.vue");
 const DailyReviewsView = () => import("@/views/DailyReviewsView.vue");
 const LogsView = () => import("@/views/LogsView.vue");
 const RecoveryView = () => import("@/views/RecoveryView.vue");
@@ -38,6 +40,16 @@ const router = createRouter({
           path: "record-tasks",
           name: "record-tasks",
           component: RecordTasksView
+        },
+        {
+          path: "transcode-tasks",
+          name: "transcode-tasks",
+          component: TranscodeTasksView
+        },
+        {
+          path: "media-browser",
+          name: "media-browser",
+          component: MediaBrowserView
         },
         {
           path: "record-tasks/:id",

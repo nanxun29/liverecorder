@@ -588,6 +588,8 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="page-toolbar">
+        <el-button @click="router.push({ name: 'transcode-tasks' })">转码任务</el-button>
+        <el-button @click="router.push({ name: 'media-browser' })">录制目录</el-button>
         <el-button @click="loadSessions()">刷新列表</el-button>
         <el-button
           type="danger"

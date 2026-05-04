@@ -1,5 +1,6 @@
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
+using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,15 +12,18 @@ public sealed class RecordTasksController : ControllerBase
 {
     private readonly RecordService _recordService;
     private readonly RecordUploadService _recordUploadService;
+    private readonly IRecordMediaService _recordMediaService;
     private readonly LinkGenerator _linkGenerator;
 
     public RecordTasksController(
         RecordService recordService,
         RecordUploadService recordUploadService,
+        IRecordMediaService recordMediaService,
         LinkGenerator linkGenerator)
     {
         _recordService = recordService;
         _recordUploadService = recordUploadService;
+        _recordMediaService = recordMediaService;
         _linkGenerator = linkGenerator;
     }
 
@@ -57,15 +61,19 @@ public sealed class RecordTasksController : ControllerBase
     [HttpPost("{id:guid}/preview-ticket")]
     public async Task<ActionResult<RecordPreviewTicketDto>> CreatePreviewTicket(Guid id, CancellationToken cancellationToken)
     {
-        var baseUrl = _linkGenerator.GetUriByAction(
-                          HttpContext,
-                          action: nameof(MediaController.GetRecordTaskMedia),
-                          controller: "Media",
-                          values: new { ticket = "placeholder" })
-                      ?? $"{Request.Scheme}://{Request.Host}/media/record-tasks/placeholder";
+        var previewTicket = await _recordMediaService.CreatePreviewTicketAsync(id, cancellationToken);
+        var mediaUrl = _linkGenerator.GetUriByAction(
+                           HttpContext,
+                           action: nameof(MediaController.GetRecordTaskMedia),
+                           controller: "Media",
+                           values: new { ticket = previewTicket.Ticket })
+                       ?? $"{Request.Scheme}://{Request.Host}/media/record-tasks/{previewTicket.Ticket}";
 
-        var mediaBaseUrl = baseUrl[..baseUrl.LastIndexOf('/')];
-        return Ok(await _recordService.CreatePreviewTicketAsync(id, mediaBaseUrl, cancellationToken));
+        return Ok(new RecordPreviewTicketDto
+        {
+            Url = mediaUrl,
+            ExpiresAt = previewTicket.ExpiresAt
+        });
     }
 
     [HttpPost("{id:guid}/transcode")]

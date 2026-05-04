@@ -1,0 +1,221 @@
+using LiveRecorder.Application.Abstractions.Recording;
+using LiveRecorder.Application.Abstractions.Settings;
+using LiveRecorder.Application.Models.Media;
+
+namespace LiveRecorder.Application.Services;
+
+public sealed class MediaBrowserService
+{
+    private static readonly string[] PreviewableExtensions = [".mp4"];
+    private static readonly string[] TranscodableExtensions = [".ts"];
+
+    private readonly ISystemSettingsService _systemSettingsService;
+    private readonly IFfmpegService _ffmpegService;
+
+    public MediaBrowserService(
+        ISystemSettingsService systemSettingsService,
+        IFfmpegService ffmpegService)
+    {
+        _systemSettingsService = systemSettingsService;
+        _ffmpegService = ffmpegService;
+    }
+
+    public async Task<MediaBrowserResponseDto> BrowseAsync(string? relativePath, CancellationToken cancellationToken = default)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var rootPath = ResolveOutputRoot(settings.OutputRoot);
+        var normalizedRelativePath = NormalizeRelativePath(relativePath);
+        var targetPath = ResolveScopedPath(rootPath, normalizedRelativePath);
+
+        if (!Directory.Exists(targetPath))
+        {
+            throw new DirectoryNotFoundException("The requested media directory does not exist.");
+        }
+
+        var directories = Directory
+            .EnumerateDirectories(targetPath)
+            .Select(directoryPath =>
+            {
+                var info = new DirectoryInfo(directoryPath);
+                return new MediaBrowserItemDto
+                {
+                    Name = info.Name,
+                    RelativePath = Path.GetRelativePath(rootPath, info.FullName).Replace('\\', '/'),
+                    Type = "directory",
+                    ModifiedAt = info.LastWriteTimeUtc == DateTime.MinValue
+                        ? null
+                        : new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
+                    CanPreview = false,
+                    CanTranscode = false
+                };
+            });
+
+        var files = Directory
+            .EnumerateFiles(targetPath)
+            .Select(filePath =>
+            {
+                var info = new FileInfo(filePath);
+                var extension = info.Extension.ToLowerInvariant();
+                return new MediaBrowserItemDto
+                {
+                    Name = info.Name,
+                    RelativePath = Path.GetRelativePath(rootPath, info.FullName).Replace('\\', '/'),
+                    Type = ResolveItemType(extension),
+                    SizeBytes = info.Length,
+                    ModifiedAt = info.LastWriteTimeUtc == DateTime.MinValue
+                        ? null
+                        : new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
+                    CanPreview = PreviewableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase),
+                    CanTranscode = TranscodableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)
+                };
+            });
+
+        var items = directories
+            .Concat(files)
+            .OrderBy(static item => item.Type != "directory")
+            .ThenBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return new MediaBrowserResponseDto
+        {
+            CurrentPath = normalizedRelativePath,
+            ParentPath = string.IsNullOrWhiteSpace(normalizedRelativePath)
+                ? null
+                : GetParentRelativePath(normalizedRelativePath),
+            Breadcrumbs = BuildBreadcrumbs(normalizedRelativePath),
+            Items = items
+        };
+    }
+
+    public async Task<TranscodeMediaFileResultDto> TranscodeFileAsync(
+        TranscodeMediaFileRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var rootPath = ResolveOutputRoot(settings.OutputRoot);
+        var normalizedRelativePath = NormalizeRelativePath(request.RelativePath);
+        var sourcePath = ResolveScopedPath(rootPath, normalizedRelativePath);
+
+        if (!File.Exists(sourcePath))
+        {
+            throw new FileNotFoundException("The selected .ts file does not exist.", normalizedRelativePath);
+        }
+
+        if (!sourcePath.EndsWith(".ts", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Only .ts files can be transcoded from the media browser.");
+        }
+
+        return await _ffmpegService.StartManualFinalizeFileAsync(sourcePath, cancellationToken);
+    }
+
+    public async Task<string> ResolveFilePathAsync(string? relativePath, CancellationToken cancellationToken = default)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var rootPath = ResolveOutputRoot(settings.OutputRoot);
+        var normalizedRelativePath = NormalizeRelativePath(relativePath);
+        var filePath = ResolveScopedPath(rootPath, normalizedRelativePath);
+
+        if (!File.Exists(filePath))
+        {
+            throw new FileNotFoundException("The requested file does not exist.", normalizedRelativePath);
+        }
+
+        return filePath;
+    }
+
+    internal static string ResolveOutputRoot(string outputRoot) =>
+        Path.IsPathRooted(outputRoot)
+            ? outputRoot
+            : Path.GetFullPath(outputRoot, AppContext.BaseDirectory);
+
+    internal static string NormalizeRelativePath(string? relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return string.Empty;
+        }
+
+        return relativePath
+            .Replace('\\', '/')
+            .Trim('/')
+            .Trim();
+    }
+
+    internal static string ResolveScopedPath(string rootPath, string relativePath)
+    {
+        var combinedPath = string.IsNullOrWhiteSpace(relativePath)
+            ? rootPath
+            : Path.GetFullPath(Path.Combine(rootPath, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
+        var normalizedRoot = Path.GetFullPath(rootPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalizedCombined = Path.GetFullPath(combinedPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        var isRoot = string.Equals(normalizedCombined, normalizedRoot, StringComparison.OrdinalIgnoreCase);
+        var isChild = normalizedCombined.StartsWith(
+            normalizedRoot + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+        if (!isRoot && !isChild)
+        {
+            throw new InvalidOperationException("The requested path is outside the recording output root.");
+        }
+
+        return normalizedCombined;
+    }
+
+    private static string ResolveItemType(string extension) =>
+        extension switch
+        {
+            ".mp4" => "mp4",
+            ".ts" => "ts",
+            ".xml" => "xml",
+            _ => "other"
+        };
+
+    private static string? GetParentRelativePath(string relativePath)
+    {
+        var parts = relativePath
+            .Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (parts.Length <= 1)
+        {
+            return string.Empty;
+        }
+
+        return string.Join('/', parts.Take(parts.Length - 1));
+    }
+
+    private static IReadOnlyList<MediaBrowserBreadcrumbDto> BuildBreadcrumbs(string relativePath)
+    {
+        var breadcrumbs = new List<MediaBrowserBreadcrumbDto>
+        {
+            new()
+            {
+                Label = "平台目录",
+                RelativePath = string.Empty
+            }
+        };
+
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return breadcrumbs;
+        }
+
+        var current = string.Empty;
+        foreach (var part in relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            current = string.IsNullOrWhiteSpace(current) ? part : $"{current}/{part}";
+            breadcrumbs.Add(new MediaBrowserBreadcrumbDto
+            {
+                Label = part,
+                RelativePath = current
+            });
+        }
+
+        return breadcrumbs;
+    }
+}

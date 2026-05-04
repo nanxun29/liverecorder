@@ -89,6 +89,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string EnableWebhookNotificationKey = "notification.webhook.enabled";
     private const string WebhookUrlKey = "notification.webhook.url";
     private const string WebhookHeadersKey = "notification.webhook.headers";
+    private const string WebhookBodyTemplateKey = "notification.webhook.body_template";
     private const string WebhookTimeoutSecondsKey = "notification.webhook.timeout_seconds";
     private const string NotifyWebhookOnLiveStartedKey = "notification.webhook.notify_live_started";
     private const string NotifyWebhookOnExceptionKey = "notification.webhook.notify_exception";
@@ -264,6 +265,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
             EnableWebhookNotification = bool.TryParse(GetValue(lookup, EnableWebhookNotificationKey, "false"), out var enableWebhookNotification) && enableWebhookNotification,
             WebhookUrl = GetValue(lookup, WebhookUrlKey, string.Empty),
             WebhookHeaders = GetValue(lookup, WebhookHeadersKey, string.Empty),
+            WebhookBodyTemplate = GetValue(lookup, WebhookBodyTemplateKey, string.Empty),
             WebhookTimeoutSeconds = GetIntValue(lookup, WebhookTimeoutSecondsKey, 15, 1, 300),
             NotifyWebhookOnLiveStarted = bool.TryParse(GetValue(lookup, NotifyWebhookOnLiveStartedKey, "true"), out var notifyWebhookOnLiveStarted) && notifyWebhookOnLiveStarted,
             NotifyWebhookOnException = bool.TryParse(GetValue(lookup, NotifyWebhookOnExceptionKey, "true"), out var notifyWebhookOnException) && notifyWebhookOnException,
@@ -384,6 +386,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
         await UpsertAsync(EnableWebhookNotificationKey, request.EnableWebhookNotification.ToString(), now, cancellationToken);
         await UpsertAsync(WebhookUrlKey, request.WebhookUrl.Trim(), now, cancellationToken);
         await UpsertAsync(WebhookHeadersKey, request.WebhookHeaders, now, cancellationToken);
+        await UpsertAsync(WebhookBodyTemplateKey, request.WebhookBodyTemplate, now, cancellationToken);
         await UpsertAsync(WebhookTimeoutSecondsKey, Math.Clamp(request.WebhookTimeoutSeconds, 1, 300).ToString(), now, cancellationToken);
         await UpsertAsync(NotifyWebhookOnLiveStartedKey, request.NotifyWebhookOnLiveStarted.ToString(), now, cancellationToken);
         await UpsertAsync(NotifyWebhookOnExceptionKey, request.NotifyWebhookOnException.ToString(), now, cancellationToken);

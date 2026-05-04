@@ -32,6 +32,10 @@ public interface IFfmpegService
 
     Task<bool> StartManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
 
+    Task<LiveRecorder.Application.Models.Media.TranscodeMediaFileResultDto> StartManualFinalizeFileAsync(
+        string sourceFilePath,
+        CancellationToken cancellationToken = default);
+
     Task<int> ResumePausedFinalizationsAsync(CancellationToken cancellationToken = default);
 
     bool IsRunning(Guid recordSessionId);

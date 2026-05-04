@@ -351,6 +351,23 @@ export interface DailyReviewMoment {
   danmakuCount: number;
 }
 
+export interface PushDailyReviewRequest {
+  date?: string | null;
+  utcOffsetMinutes: number;
+  channels: string[];
+}
+
+export interface DailyReviewPushChannelResult {
+  channel: string;
+  success: boolean;
+  message: string;
+}
+
+export interface DailyReviewPushResult {
+  date: string;
+  results: DailyReviewPushChannelResult[];
+}
+
 export interface SystemSettings {
   ffmpegPath: string;
   outputRoot: string;
@@ -424,6 +441,7 @@ export interface SystemSettings {
   webhookTimeoutSeconds: number;
   notifyWebhookOnLiveStarted: boolean;
   notifyWebhookOnException: boolean;
+  webhookBodyTemplate: string;
   douyinUserAgent: string;
   douyinReferer: string;
   douyinCookie: string;
@@ -524,6 +542,42 @@ export interface RecoveryActionResult {
   messages: string[];
 }
 
+export interface TranscodeTaskItem {
+  task: RecordTask;
+  result?: RecordResult;
+  sourceFilePath?: string;
+  canManualTranscode: boolean;
+}
+
+export interface MediaBrowserBreadcrumb {
+  label: string;
+  relativePath: string;
+}
+
+export interface MediaBrowserItem {
+  name: string;
+  relativePath: string;
+  type: string;
+  sizeBytes?: number;
+  modifiedAt?: string;
+  canTranscode: boolean;
+  canPreview: boolean;
+}
+
+export interface MediaBrowserResponse {
+  currentPath: string;
+  parentPath?: string | null;
+  breadcrumbs: MediaBrowserBreadcrumb[];
+  items: MediaBrowserItem[];
+}
+
+export interface TranscodeMediaFileResult {
+  success: boolean;
+  message: string;
+  sourcePath?: string;
+  outputPath?: string;
+}
+
 export const availabilityLabelMap: Record<number, string> = {
   0: "未知",
   1: "未开播",
@@ -579,11 +633,18 @@ export const qualityLabelMap: Record<string, string> = {
   SD: "标清"
 };
 
+export const qualityDisplayLabelMap: Record<string, string> = {
+  origin: "原画",
+  FULL_HD: "超清",
+  HD: "高清",
+  SD: "标清"
+};
+
 export const qualityOptionList = [
-  { value: "origin", label: qualityLabelMap.origin },
-  { value: "FULL_HD", label: qualityLabelMap.FULL_HD },
-  { value: "HD", label: qualityLabelMap.HD },
-  { value: "SD", label: qualityLabelMap.SD }
+  { value: "origin", label: qualityDisplayLabelMap.origin },
+  { value: "FULL_HD", label: qualityDisplayLabelMap.FULL_HD },
+  { value: "HD", label: qualityDisplayLabelMap.HD },
+  { value: "SD", label: qualityDisplayLabelMap.SD }
 ] as const;
 
 export function formatQualityLabel(value?: string | null) {
@@ -591,7 +652,7 @@ export function formatQualityLabel(value?: string | null) {
     return "-";
   }
 
-  return qualityLabelMap[value] ?? value;
+  return qualityDisplayLabelMap[value] ?? value;
 }
 
 export const autoStartDecisionLabelMap: Record<string, string> = {

@@ -10,6 +10,7 @@ import {
   VideoCamera,
   Document,
   Tickets,
+  FolderOpened,
   RefreshRight,
   Setting,
   SwitchButton,

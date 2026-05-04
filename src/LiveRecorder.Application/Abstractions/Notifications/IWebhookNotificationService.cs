@@ -1,4 +1,5 @@
 using LiveRecorder.Application.Models.Settings;
+using LiveRecorder.Application.Models.Reports;
 using LiveRecorder.Domain.Entities;
 
 namespace LiveRecorder.Application.Abstractions.Notifications;
@@ -17,5 +18,9 @@ public interface IWebhookNotificationService
 
     Task<WebhookTestResultDto> SendTestAsync(
         SendTestWebhookRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task SendDailyReviewAsync(
+        DailyReviewReportDto report,
         CancellationToken cancellationToken = default);
 }

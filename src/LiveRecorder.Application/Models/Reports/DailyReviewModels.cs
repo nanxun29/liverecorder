@@ -124,3 +124,30 @@ public sealed class DailyReviewMomentDto
 
     public int DanmakuCount { get; init; }
 }
+
+public sealed class PushDailyReviewRequest
+{
+    public string? Date { get; set; }
+
+    public int UtcOffsetMinutes { get; set; }
+
+    public IReadOnlyList<string> Channels { get; set; } = [];
+}
+
+public sealed class DailyReviewPushChannelResultDto
+{
+    public required string Channel { get; init; }
+
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? Detail { get; init; }
+}
+
+public sealed class DailyReviewPushResultDto
+{
+    public required string Date { get; init; }
+
+    public required IReadOnlyList<DailyReviewPushChannelResultDto> Results { get; init; }
+}

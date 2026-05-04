@@ -1,0 +1,52 @@
+namespace LiveRecorder.Application.Models.Media;
+
+public sealed class MediaBrowserBreadcrumbDto
+{
+    public required string Label { get; init; }
+
+    public string RelativePath { get; init; } = string.Empty;
+}
+
+public sealed class MediaBrowserItemDto
+{
+    public required string Name { get; init; }
+
+    public required string RelativePath { get; init; }
+
+    public required string Type { get; init; }
+
+    public long? SizeBytes { get; init; }
+
+    public DateTimeOffset? ModifiedAt { get; init; }
+
+    public bool CanTranscode { get; init; }
+
+    public bool CanPreview { get; init; }
+}
+
+public sealed class MediaBrowserResponseDto
+{
+    public required string CurrentPath { get; init; }
+
+    public string? ParentPath { get; init; }
+
+    public required IReadOnlyList<MediaBrowserBreadcrumbDto> Breadcrumbs { get; init; }
+
+    public required IReadOnlyList<MediaBrowserItemDto> Items { get; init; }
+}
+
+public sealed class TranscodeMediaFileRequest
+{
+    public string RelativePath { get; set; } = string.Empty;
+}
+
+public sealed class TranscodeMediaFileResultDto
+{
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? SourcePath { get; init; }
+
+    public string? OutputPath { get; init; }
+}

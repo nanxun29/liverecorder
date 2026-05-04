@@ -41,40 +41,108 @@ public sealed class ReportsController : ControllerBase
 
     [HttpPost("daily/push")]
     public async Task<ActionResult<DailyReviewPushResultDto>> PushDaily(
-        [FromQuery] string? date,
-        [FromQuery] int utcOffsetMinutes = 0,
+        [FromBody] PushDailyReviewRequest request,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
+
         var reviewDate = DateOnly.FromDateTime(DateTime.Today.AddDays(-1));
-        if (!string.IsNullOrWhiteSpace(date) &&
-            DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+        if (!string.IsNullOrWhiteSpace(request.Date) &&
+            DateOnly.TryParseExact(request.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
         {
             reviewDate = parsedDate;
         }
 
-        var report = await _sessionAnalyticsService.GetDailyReviewAsync(reviewDate, utcOffsetMinutes, cancellationToken);
-        var s = report.Summary;
-        var summary = $"回顾日报 {reviewDate:yyyy-MM-dd}\n直播间: {s.ActiveLiveRoomCount}, 会话: {s.SessionCount}, 分片: {s.SegmentCount}, 录制时长: {s.TotalDurationSeconds / 3600.0:F1}h, 弹幕: {s.TotalDanmakuCount}";
+        var channels = request.Channels
+            .Where(static item => !string.IsNullOrWhiteSpace(item))
+            .Select(static item => item.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (channels.Length == 0)
+        {
+            return BadRequest("At least one push channel is required.");
+        }
 
-        var result = new DailyReviewPushResultDto();
+        var report = await _sessionAnalyticsService.GetDailyReviewAsync(reviewDate, request.UtcOffsetMinutes, cancellationToken);
+        var results = new List<DailyReviewPushChannelResultDto>(channels.Length);
+
+        foreach (var channel in channels)
+        {
+            switch (channel)
+            {
+                case "webhook":
+                    results.Add(await PushViaWebhookAsync(report, cancellationToken));
+                    break;
+                case "email":
+                    results.Add(await PushViaEmailAsync(report, cancellationToken));
+                    break;
+                default:
+                    results.Add(new DailyReviewPushChannelResultDto
+                    {
+                        Channel = channel,
+                        Success = false,
+                        Message = "Unsupported push channel."
+                    });
+                    break;
+            }
+        }
+
+        return Ok(new DailyReviewPushResultDto
+        {
+            Date = report.Date,
+            Results = results
+        });
+    }
+
+    private async Task<DailyReviewPushChannelResultDto> PushViaWebhookAsync(
+        DailyReviewReportDto report,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            await _webhookNotificationService.SendExceptionAsync(
-                "DailyReview",
-                summary,
-                System.Text.Json.JsonSerializer.Serialize(report),
-                cancellationToken: cancellationToken);
-            result.WebhookSent = true;
+            await _webhookNotificationService.SendDailyReviewAsync(report, cancellationToken);
+            return new DailyReviewPushChannelResultDto
+            {
+                Channel = "webhook",
+                Success = true,
+                Message = "Webhook daily review sent successfully."
+            };
         }
-        catch { }
-
-        result.Message = result.WebhookSent ? "日报已通过 Webhook 推送。" : "日报推送失败，请检查 Webhook 配置。";
-        return Ok(result);
+        catch (Exception ex)
+        {
+            return new DailyReviewPushChannelResultDto
+            {
+                Channel = "webhook",
+                Success = false,
+                Message = $"Webhook daily review failed: {ex.Message}",
+                Detail = ex.InnerException?.Message
+            };
+        }
     }
-}
 
-public sealed class DailyReviewPushResultDto
-{
-    public bool WebhookSent { get; set; }
-    public string Message { get; set; } = string.Empty;
+    private async Task<DailyReviewPushChannelResultDto> PushViaEmailAsync(
+        DailyReviewReportDto report,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _emailNotificationService.SendDailyReviewAsync(report, cancellationToken);
+            return new DailyReviewPushChannelResultDto
+            {
+                Channel = "email",
+                Success = true,
+                Message = "Email daily review sent successfully."
+            };
+        }
+        catch (Exception ex)
+        {
+            return new DailyReviewPushChannelResultDto
+            {
+                Channel = "email",
+                Success = false,
+                Message = $"Email daily review failed: {ex.Message}",
+                Detail = ex.InnerException?.Message
+            };
+        }
+    }
 }

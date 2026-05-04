@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Common;
+using LiveRecorder.Application.Models.Reports;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Domain.Entities;
 using Microsoft.Extensions.Logging;
@@ -151,6 +152,50 @@ public sealed class EmailNotificationService : IEmailNotificationService
         await SendAsync(settings, "[LiveRecorder] SMTP template test", body, cancellationToken, swallowErrors: false);
     }
 
+    public async Task SendDailyReviewAsync(DailyReviewReportDto report, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        if (!settings.EnableEmailNotification)
+        {
+            return;
+        }
+
+        var subject = $"[LiveRecorder] Daily review: {report.Date}";
+        var summary = report.Summary;
+        var roomsMarkup = report.Rooms.Count == 0
+            ? "<li>No live rooms recorded for this day.</li>"
+            : string.Join(
+                string.Empty,
+                report.Rooms
+                    .OrderByDescending(static item => item.TotalDurationSeconds)
+                    .Take(8)
+                    .Select(item =>
+                        $"<li><strong>{WebUtility.HtmlEncode(item.AnchorName ?? item.LiveRoomTitleFallback())}</strong> ({WebUtility.HtmlEncode(item.PlatformName)} / {WebUtility.HtmlEncode(item.RoomId)}) - sessions {item.SessionCount}, segments {item.SegmentCount}, duration {summaryDuration(item.TotalDurationSeconds)}, danmaku {item.DanmakuCount}</li>"));
+
+        var body = $$"""
+<div style="font-family: 'Segoe UI', 'PingFang SC', sans-serif; color: #1f2937; line-height: 1.7;">
+  <h2 style="margin: 0 0 16px; color: #3e5f7c;">Daily review</h2>
+  <p>Date: <strong>{{WebUtility.HtmlEncode(report.Date)}}</strong></p>
+  <ul>
+    <li><strong>Active live rooms:</strong> {{summary.ActiveLiveRoomCount}}</li>
+    <li><strong>Sessions:</strong> {{summary.SessionCount}}</li>
+    <li><strong>Segments:</strong> {{summary.SegmentCount}}</li>
+    <li><strong>Total duration:</strong> {{summaryDuration(summary.TotalDurationSeconds)}}</li>
+    <li><strong>Warnings / Errors:</strong> {{summary.WarningCount}} / {{summary.ErrorCount}}</li>
+    <li><strong>Total danmaku:</strong> {{summary.TotalDanmakuCount}}</li>
+  </ul>
+  <h3 style="margin: 20px 0 10px; color: #3e5f7c;">Top live rooms</h3>
+  <ul>
+    {{roomsMarkup}}
+  </ul>
+</div>
+""";
+
+        await SendAsync(settings, subject, body, cancellationToken);
+    }
+
     private async Task SendAsync(
         SystemSettingsDto settings,
         string subject,
@@ -263,4 +308,24 @@ public sealed class EmailNotificationService : IEmailNotificationService
                 return htmlEncodeValues ? WebUtility.HtmlEncode(value) : value;
             });
     }
+
+    private static string summaryDuration(double seconds)
+    {
+        var normalized = Math.Max(0, seconds);
+        var timeSpan = TimeSpan.FromSeconds(normalized);
+        return timeSpan.TotalHours >= 1
+            ? $"{timeSpan.TotalHours:F1} h"
+            : $"{timeSpan.TotalMinutes:F0} min";
+    }
+}
+
+file static class DailyReviewRoomEmailExtensions
+{
+    public static string LiveRoomTitleFallback(this DailyReviewRoomDto room) =>
+        room.LiveRoomTitleSafe();
+
+    public static string LiveRoomTitleSafe(this DailyReviewRoomDto room) =>
+        string.IsNullOrWhiteSpace(room.Title)
+            ? room.RoomId
+            : room.Title!;
 }
