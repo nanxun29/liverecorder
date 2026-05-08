@@ -213,6 +213,38 @@ export interface DeleteCompletedRecordTasksResult {
   warnings: string[];
 }
 
+export type CleanupOperationKind = "selected" | "conditional" | "empty" | "retention";
+
+export type CleanupOperationStatus = "queued" | "running" | "completed" | "failed";
+
+export type CleanupVideoFileCondition = "any" | "allMissing" | "allPresent";
+
+export interface CleanupOperation {
+  id: string;
+  kind: CleanupOperationKind;
+  status: CleanupOperationStatus;
+  deleteFiles: boolean;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+  totalSessionCount: number;
+  processedSessionCount: number;
+  deletedSessionCount: number;
+  deletedTaskCount: number;
+  deletedResultCount: number;
+  deletedLogCount: number;
+  deletedFileCount: number;
+  deletedDanmakuFileCount: number;
+  warnings: string[];
+  errorMessage?: string;
+}
+
+export interface DeleteConditionalSessionsRequest {
+  videoFileCondition: CleanupVideoFileCondition;
+  taskStatuses: number[];
+  deleteFiles: boolean;
+}
+
 export interface RecordArtifactUploadItemResult {
   recordTaskId: string;
   success: boolean;
@@ -228,6 +260,12 @@ export interface RecordArtifactUploadBatchResult {
   successCount: number;
   failedCount: number;
   items: RecordArtifactUploadItemResult[];
+}
+
+export interface ManualSegmentCompletedTriggerResult {
+  recordTaskId: string;
+  success: boolean;
+  message: string;
 }
 
 export interface RecordPreviewTicket {
@@ -386,6 +424,8 @@ export interface SystemSettings {
   enableRetentionCleanup: boolean;
   retentionDays: number;
   retentionDeleteFiles: boolean;
+  retentionVideoFileCondition: CleanupVideoFileCondition;
+  retentionTaskStatuses: number[];
   enableAutoReconnect: boolean;
   reconnectDelayMaxSeconds: number;
   readWriteTimeoutMilliseconds: number;
@@ -480,16 +520,6 @@ export interface WebhookTestResult {
   success: boolean;
   message: string;
   detail?: string;
-}
-
-export interface RetentionCleanupResult {
-  deletedSessionCount: number;
-  deletedTaskCount: number;
-  deletedResultCount: number;
-  deletedLogCount: number;
-  deletedFileCount: number;
-  deletedDanmakuFileCount: number;
-  warnings: string[];
 }
 
 export interface RecoveryOverview {

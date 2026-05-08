@@ -1,4 +1,5 @@
 using LiveRecorder.Application.Models.Logs;
+using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Domain.Enums;
 
 namespace LiveRecorder.Application.Models.RecordTasks;
@@ -133,4 +134,35 @@ public sealed class DeleteRecordSessionsRequest
 public sealed class DeleteMissingFileRecordSessionsRequest
 {
     public bool DeleteFiles { get; set; }
+}
+
+public sealed class DeleteConditionalSessionsRequest
+{
+    public string VideoFileCondition { get; set; } = CleanupVideoFileConditions.Any;
+
+    public IReadOnlyList<int> TaskStatuses { get; set; } = [];
+
+    public bool DeleteFiles { get; set; }
+}
+
+public sealed class DeleteEmptyRecordSessionsRequest
+{
+    public bool DeleteFiles { get; set; }
+}
+
+public sealed class RecordSessionDeletionBatchResult
+{
+    public required IReadOnlyList<Guid> DeletedSessionIds { get; init; }
+
+    public required IReadOnlyList<Guid> DeletedTaskIds { get; init; }
+
+    public int DeletedResultCount { get; init; }
+
+    public int DeletedLogCount { get; init; }
+
+    public required IReadOnlyList<string> DeletedFilePaths { get; init; }
+
+    public required IReadOnlyList<string> DeletedDanmakuPaths { get; init; }
+
+    public required IReadOnlyList<string> Warnings { get; init; }
 }

@@ -1,4 +1,5 @@
 using LiveRecorder.Domain.Enums;
+using LiveRecorder.Application.Models.Cleanup;
 
 namespace LiveRecorder.Application.Models.Settings;
 
@@ -147,6 +148,10 @@ public sealed class SystemSettingsDto
     public int RetentionDays { get; set; } = 30;
 
     public bool RetentionDeleteFiles { get; set; } = false;
+
+    public string RetentionVideoFileCondition { get; set; } = CleanupVideoFileConditions.Any;
+
+    public IReadOnlyList<int> RetentionTaskStatuses { get; set; } = [];
 
     public bool EnableEmailNotification { get; set; } = false;
 
@@ -331,6 +336,10 @@ public sealed class UpdateSystemSettingsRequest
 
     public bool RetentionDeleteFiles { get; set; } = false;
 
+    public string RetentionVideoFileCondition { get; set; } = CleanupVideoFileConditions.Any;
+
+    public IReadOnlyList<int> RetentionTaskStatuses { get; set; } = [];
+
     public bool EnableEmailNotification { get; set; } = false;
 
     public string EmailSmtpHost { get; set; } = string.Empty;
@@ -506,23 +515,6 @@ public sealed class WebhookTestResultDto
     public required string Message { get; init; }
 
     public string? Detail { get; init; }
-}
-
-public sealed class RetentionCleanupResultDto
-{
-    public int DeletedSessionCount { get; init; }
-
-    public int DeletedTaskCount { get; init; }
-
-    public int DeletedResultCount { get; init; }
-
-    public int DeletedLogCount { get; init; }
-
-    public int DeletedFileCount { get; init; }
-
-    public int DeletedDanmakuFileCount { get; init; }
-
-    public required IReadOnlyList<string> Warnings { get; init; }
 }
 
 public sealed class ImportSystemSettingsRequest

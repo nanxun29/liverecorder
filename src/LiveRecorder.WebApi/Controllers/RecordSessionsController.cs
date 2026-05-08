@@ -1,3 +1,4 @@
+using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
 using LiveRecorder.Infrastructure.Services;
@@ -14,13 +15,16 @@ public sealed class RecordSessionsController : ControllerBase
     private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly RecordSessionService _recordSessionService;
     private readonly RecordUploadService _recordUploadService;
+    private readonly CleanupOperationCoordinator _cleanupOperationCoordinator;
 
     public RecordSessionsController(
         RecordSessionService recordSessionService,
-        RecordUploadService recordUploadService)
+        RecordUploadService recordUploadService,
+        CleanupOperationCoordinator cleanupOperationCoordinator)
     {
         _recordSessionService = recordSessionService;
         _recordUploadService = recordUploadService;
+        _cleanupOperationCoordinator = cleanupOperationCoordinator;
     }
 
     [HttpGet]
@@ -76,22 +80,22 @@ public sealed class RecordSessionsController : ControllerBase
         Ok(await _recordSessionService.StopAsync(id, cancellationToken));
 
     [HttpPost("delete")]
-    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> Delete(
+    public async Task<ActionResult<CleanupOperationDto>> Delete(
         [FromBody] DeleteRecordSessionsRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _recordSessionService.DeleteAsync(request, cancellationToken));
+        Ok(await _cleanupOperationCoordinator.EnqueueSelectedAsync(request, cancellationToken));
 
-    [HttpPost("delete-missing-files")]
-    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> DeleteMissingFiles(
-        [FromBody] DeleteMissingFileRecordSessionsRequest request,
+    [HttpPost("delete-conditional")]
+    public async Task<ActionResult<CleanupOperationDto>> DeleteConditional(
+        [FromBody] DeleteConditionalSessionsRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _recordSessionService.DeleteMissingFilesAsync(request, cancellationToken));
+        Ok(await _cleanupOperationCoordinator.EnqueueConditionalAsync(request, cancellationToken));
 
     [HttpPost("delete-empty")]
-    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> DeleteEmpty(
-        [FromQuery] bool deleteFiles = false,
+    public async Task<ActionResult<CleanupOperationDto>> DeleteEmpty(
+        [FromBody] DeleteEmptyRecordSessionsRequest request,
         CancellationToken cancellationToken = default) =>
-        Ok(await _recordSessionService.DeleteEmptyAsync(deleteFiles, cancellationToken));
+        Ok(await _cleanupOperationCoordinator.EnqueueEmptyAsync(request, cancellationToken));
 
     [HttpPost("{id:guid}/upload")]
     public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>

@@ -269,9 +269,12 @@ async function syncRoomsTableProxyScroll() {
 
   const scrollWidth = getRoomsTableContentWidth(wrap);
   const clientWidth = wrap.clientWidth;
+  const shellClientWidth = roomsTableShellRef.value?.clientWidth ?? clientWidth;
+  const proxyViewportWidth = proxy?.clientWidth ?? shellClientWidth;
   const canScrollHorizontally = scrollWidth > clientWidth + 1;
+  const proxyContentWidth = scrollWidth + Math.max(0, proxyViewportWidth - clientWidth);
 
-  roomsTableProxyInnerWidth.value = canScrollHorizontally ? scrollWidth : 0;
+  roomsTableProxyInnerWidth.value = canScrollHorizontally ? Math.ceil(proxyContentWidth) : 0;
   showRoomsTableProxyScroll.value = canScrollHorizontally;
 
   if (canScrollHorizontally && proxy && Math.abs(proxy.scrollLeft - wrap.scrollLeft) > 1) {

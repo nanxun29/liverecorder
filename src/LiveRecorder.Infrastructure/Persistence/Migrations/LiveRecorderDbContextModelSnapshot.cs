@@ -48,6 +48,72 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.ToTable("AppSettings", (string)null);
                 });
 
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.CleanupOperation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("DeleteFiles")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("DeletedDanmakuFileCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DeletedFileCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DeletedLogCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DeletedResultCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DeletedSessionCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DeletedTaskCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("text");
+
+                    b.Property<string>("FiltersJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ProcessedSessionCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TotalSessionCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WarningsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("CleanupOperations", (string)null);
+                });
+
             modelBuilder.Entity("LiveRecorder.Domain.Entities.LiveRoom", b =>
                 {
                     b.Property<Guid>("Id")

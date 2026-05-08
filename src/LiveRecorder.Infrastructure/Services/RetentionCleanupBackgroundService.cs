@@ -1,6 +1,3 @@
-using LiveRecorder.Application.Abstractions.Logging;
-using LiveRecorder.Application.Abstractions.Settings;
-using LiveRecorder.Domain.Enums;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -29,14 +26,8 @@ public sealed class RetentionCleanupBackgroundService : BackgroundService
             try
             {
                 using var scope = _serviceScopeFactory.CreateScope();
-                var settingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
                 var cleanupService = scope.ServiceProvider.GetRequiredService<RetentionCleanupService>();
-                var settings = await settingsService.GetAsync(stoppingToken);
-
-                if (settings.EnableRetentionCleanup)
-                {
-                    await cleanupService.RunAsync(ignoreEnabledSetting: false, stoppingToken);
-                }
+                await cleanupService.TryEnqueueAsync(ignoreEnabledSetting: false, cancellationToken: stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -45,22 +36,6 @@ public sealed class RetentionCleanupBackgroundService : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Retention cleanup background task failed");
-
-                try
-                {
-                    using var scope = _serviceScopeFactory.CreateScope();
-                    var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
-                    await logService.WriteAsync(
-                        SystemLogLevel.Error,
-                        "Retention",
-                        "Retention cleanup background task failed.",
-                        ex.ToString(),
-                        cancellationToken: CancellationToken.None);
-                }
-                catch (Exception logEx)
-                {
-                    _logger.LogWarning(logEx, "Failed to persist retention cleanup background error log");
-                }
             }
 
             try

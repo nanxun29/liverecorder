@@ -21,6 +21,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
 
     public DbSet<SystemLogEntry> SystemLogEntries => Set<SystemLogEntry>();
 
+    public DbSet<CleanupOperation> CleanupOperations => Set<CleanupOperation>();
+
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
 
     public DbSet<UserAccount> UserAccounts => Set<UserAccount>();
@@ -126,6 +128,18 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.Message).HasMaxLength(512);
             builder.HasIndex(static x => x.CreatedAt);
             builder.HasIndex(static x => x.RecordSessionId);
+        });
+
+        modelBuilder.Entity<CleanupOperation>(builder =>
+        {
+            builder.ToTable("CleanupOperations");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Kind).HasConversion<int>();
+            builder.Property(static x => x.Status).HasConversion<int>();
+            builder.Property(static x => x.FiltersJson).HasColumnType("text");
+            builder.Property(static x => x.WarningsJson).HasColumnType("text");
+            builder.Property(static x => x.ErrorMessage).HasColumnType("text");
+            builder.HasIndex(static x => new { x.Status, x.CreatedAt });
         });
 
         modelBuilder.Entity<AppSetting>(builder =>

@@ -1,5 +1,6 @@
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Abstractions.Notifications;
+using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Infrastructure.Services;
@@ -91,6 +92,10 @@ public sealed class SettingsController : ControllerBase
         Ok(await _webhookNotificationService.SendTestAsync(request, cancellationToken));
 
     [HttpPost("retention/run-now")]
-    public async Task<ActionResult<RetentionCleanupResultDto>> RunRetentionCleanupNow(CancellationToken cancellationToken) =>
-        Ok(await _retentionCleanupService.RunAsync(ignoreEnabledSetting: true, cancellationToken));
+    public async Task<ActionResult<CleanupOperationDto>> RunRetentionCleanupNow(CancellationToken cancellationToken)
+    {
+        var operation = await _retentionCleanupService.TryEnqueueAsync(ignoreEnabledSetting: true, cancellationToken: cancellationToken)
+            ?? throw new InvalidOperationException("Retention cleanup is disabled.");
+        return Ok(operation);
+    }
 }

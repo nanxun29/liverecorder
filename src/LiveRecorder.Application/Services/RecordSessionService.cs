@@ -124,14 +124,109 @@ public sealed class RecordSessionService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var sessionIds = request.SessionIds
+        var result = await DeleteSessionsByIdsAsync(request.SessionIds, request.DeleteFiles, cancellationToken);
+
+        if (result.DeletedSessionIds.Count > 0)
+        {
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Warning,
+                "RecordSession",
+                $"Deleted {result.DeletedSessionIds.Count} recording session(s).",
+                detail: request.DeleteFiles
+                    ? $"video-files={result.DeletedFilePaths.Count}; danmaku-files={result.DeletedDanmakuPaths.Count}; tasks={result.DeletedTaskIds.Count}"
+                    : $"video-files=0; danmaku-files=0; tasks={result.DeletedTaskIds.Count}",
+                cancellationToken: cancellationToken);
+        }
+
+        return new DeleteCompletedRecordTasksResultDto
+        {
+            DeletedTaskIds = result.DeletedTaskIds,
+            DeletedFilePaths = result.DeletedFilePaths,
+            DeletedDanmakuPaths = result.DeletedDanmakuPaths,
+            DeletedSessionIds = result.DeletedSessionIds,
+            Warnings = result.Warnings
+        };
+    }
+
+    public async Task<DeleteCompletedRecordTasksResultDto> DeleteMissingFilesAsync(
+        DeleteMissingFileRecordSessionsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
+        await ReconcileActiveSessionsAsync(null, cancellationToken);
+
+        var sessions = await _recordSessionRepository.ListAsync(null, cancellationToken);
+        var missingFileSessionIds = sessions
+            .Where(CanDeleteMissingFileSession)
+            .Select(static item => item.Id)
+            .Distinct()
+            .ToArray();
+
+        if (missingFileSessionIds.Length == 0)
+        {
+            return RecordService.CreateEmptyDeleteResult();
+        }
+
+        var result = await DeleteSessionsByIdsAsync(missingFileSessionIds, request.DeleteFiles, cancellationToken);
+        return new DeleteCompletedRecordTasksResultDto
+        {
+            DeletedTaskIds = result.DeletedTaskIds,
+            DeletedFilePaths = result.DeletedFilePaths,
+            DeletedDanmakuPaths = result.DeletedDanmakuPaths,
+            DeletedSessionIds = result.DeletedSessionIds,
+            Warnings = result.Warnings
+        };
+    }
+
+    public async Task<DeleteCompletedRecordTasksResultDto> DeleteEmptyAsync(
+        bool deleteFiles,
+        CancellationToken cancellationToken = default)
+    {
+        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
+        await ReconcileActiveSessionsAsync(null, cancellationToken);
+
+        var emptySessionIds = await _systemLogRepository.ListSessionIdsWithoutTasksAsync(cancellationToken);
+
+        if (emptySessionIds.Count == 0)
+        {
+            return RecordService.CreateEmptyDeleteResult();
+        }
+
+        var result = await DeleteSessionsByIdsAsync(emptySessionIds, deleteFiles, cancellationToken);
+        return new DeleteCompletedRecordTasksResultDto
+        {
+            DeletedTaskIds = result.DeletedTaskIds,
+            DeletedFilePaths = result.DeletedFilePaths,
+            DeletedDanmakuPaths = result.DeletedDanmakuPaths,
+            DeletedSessionIds = result.DeletedSessionIds,
+            Warnings = result.Warnings
+        };
+    }
+
+    public async Task<RecordSessionDeletionBatchResult> DeleteSessionsByIdsAsync(
+        IReadOnlyCollection<Guid> requestedSessionIds,
+        bool deleteFiles,
+        CancellationToken cancellationToken = default)
+    {
+        var sessionIds = requestedSessionIds
             .Where(static item => item != Guid.Empty)
             .Distinct()
             .ToArray();
 
         if (sessionIds.Length == 0)
         {
-            return RecordService.CreateEmptyDeleteResult();
+            return new RecordSessionDeletionBatchResult
+            {
+                DeletedSessionIds = [],
+                DeletedTaskIds = [],
+                DeletedResultCount = 0,
+                DeletedLogCount = 0,
+                DeletedFilePaths = [],
+                DeletedDanmakuPaths = [],
+                Warnings = []
+            };
         }
 
         var warnings = new List<string>();
@@ -139,6 +234,8 @@ public sealed class RecordSessionService
         var deletedTaskIds = new List<Guid>();
         var deletedFilePaths = new List<string>();
         var deletedDanmakuPaths = new List<string>();
+        var deletedResultCount = 0;
+        var deletedLogCount = 0;
 
         foreach (var sessionId in sessionIds)
         {
@@ -197,7 +294,7 @@ public sealed class RecordSessionService
                 .Distinct()
                 .ToArray();
 
-            if (request.DeleteFiles)
+            if (deleteFiles)
             {
                 foreach (var recordTask in session.RecordTasks)
                 {
@@ -208,6 +305,7 @@ public sealed class RecordSessionService
             var relatedLogs = await ListRelatedLogsAsync(session.Id, taskIds, cancellationToken);
             if (relatedLogs.Count > 0)
             {
+                deletedLogCount += relatedLogs.Count;
                 _systemLogRepository.RemoveRange(relatedLogs);
             }
 
@@ -217,6 +315,7 @@ public sealed class RecordSessionService
                 .ToArray();
             if (results.Length > 0)
             {
+                deletedResultCount += results.Length;
                 _recordResultRepository.RemoveRange(results);
             }
 
@@ -231,79 +330,16 @@ public sealed class RecordSessionService
             deletedSessionIds.Add(session.Id);
         }
 
-        if (deletedSessionIds.Count > 0)
+        return new RecordSessionDeletionBatchResult
         {
-            await _systemLogService.WriteAsync(
-                SystemLogLevel.Warning,
-                "RecordSession",
-                $"Deleted {deletedSessionIds.Count} recording session(s).",
-                detail: request.DeleteFiles
-                    ? $"video-files={deletedFilePaths.Count}; danmaku-files={deletedDanmakuPaths.Count}; tasks={deletedTaskIds.Count}"
-                    : $"video-files=0; danmaku-files=0; tasks={deletedTaskIds.Count}",
-                cancellationToken: cancellationToken);
-        }
-
-        return new DeleteCompletedRecordTasksResultDto
-        {
+            DeletedSessionIds = deletedSessionIds,
             DeletedTaskIds = deletedTaskIds,
+            DeletedResultCount = deletedResultCount,
+            DeletedLogCount = deletedLogCount,
             DeletedFilePaths = deletedFilePaths,
             DeletedDanmakuPaths = deletedDanmakuPaths,
-            DeletedSessionIds = deletedSessionIds,
             Warnings = warnings
         };
-    }
-
-    public async Task<DeleteCompletedRecordTasksResultDto> DeleteMissingFilesAsync(
-        DeleteMissingFileRecordSessionsRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
-        await ReconcileActiveSessionsAsync(null, cancellationToken);
-
-        var sessions = await _recordSessionRepository.ListAsync(null, cancellationToken);
-        var missingFileSessionIds = sessions
-            .Where(CanDeleteMissingFileSession)
-            .Select(static item => item.Id)
-            .Distinct()
-            .ToArray();
-
-        if (missingFileSessionIds.Length == 0)
-        {
-            return RecordService.CreateEmptyDeleteResult();
-        }
-
-        return await DeleteAsync(
-            new DeleteRecordSessionsRequest
-            {
-                SessionIds = missingFileSessionIds,
-                DeleteFiles = request.DeleteFiles
-            },
-            cancellationToken);
-    }
-
-    public async Task<DeleteCompletedRecordTasksResultDto> DeleteEmptyAsync(
-        bool deleteFiles,
-        CancellationToken cancellationToken = default)
-    {
-        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
-        await ReconcileActiveSessionsAsync(null, cancellationToken);
-
-        var emptySessionIds = await _systemLogRepository.ListSessionIdsWithoutTasksAsync(cancellationToken);
-
-        if (emptySessionIds.Count == 0)
-        {
-            return RecordService.CreateEmptyDeleteResult();
-        }
-
-        return await DeleteAsync(
-            new DeleteRecordSessionsRequest
-            {
-                SessionIds = emptySessionIds.ToArray(),
-                DeleteFiles = deleteFiles
-            },
-            cancellationToken);
     }
 
     private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)

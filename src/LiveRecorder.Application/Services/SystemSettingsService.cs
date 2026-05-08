@@ -1,8 +1,10 @@
 using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Abstractions.Settings;
+using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
+using System.Text.Json;
 
 namespace LiveRecorder.Application.Services;
 
@@ -71,6 +73,8 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string EnableRetentionCleanupKey = "retention.cleanup.enabled";
     private const string RetentionDaysKey = "retention.cleanup.days";
     private const string RetentionDeleteFilesKey = "retention.cleanup.delete_files";
+    private const string RetentionVideoFileConditionKey = "retention.cleanup.video_file_condition";
+    private const string RetentionTaskStatusesKey = "retention.cleanup.task_statuses";
     private const string EnableEmailNotificationKey = "notification.email.enabled";
     private const string EmailSmtpHostKey = "notification.email.smtp_host";
     private const string EmailSmtpPortKey = "notification.email.smtp_port";
@@ -214,6 +218,8 @@ public sealed class SystemSettingsService : ISystemSettingsService
             EnableRetentionCleanup = bool.TryParse(GetValue(lookup, EnableRetentionCleanupKey, "false"), out var enableRetentionCleanup) && enableRetentionCleanup,
             RetentionDays = GetIntValue(lookup, RetentionDaysKey, 30, 1, 3650),
             RetentionDeleteFiles = bool.TryParse(GetValue(lookup, RetentionDeleteFilesKey, "false"), out var retentionDeleteFiles) && retentionDeleteFiles,
+            RetentionVideoFileCondition = NormalizeCleanupVideoFileCondition(GetValue(lookup, RetentionVideoFileConditionKey, CleanupVideoFileConditions.Any)),
+            RetentionTaskStatuses = GetIntListValue(lookup, RetentionTaskStatusesKey),
             EnableEmailNotification = bool.TryParse(GetValue(lookup, EnableEmailNotificationKey, "false"), out var enableEmailNotification) && enableEmailNotification,
             EmailSmtpHost = GetValue(lookup, EmailSmtpHostKey, string.Empty),
             EmailSmtpPort = GetIntValue(lookup, EmailSmtpPortKey, 587, 1, 65535),
@@ -368,6 +374,8 @@ public sealed class SystemSettingsService : ISystemSettingsService
         await UpsertAsync(EnableRetentionCleanupKey, request.EnableRetentionCleanup.ToString(), now, cancellationToken);
         await UpsertAsync(RetentionDaysKey, Math.Clamp(request.RetentionDays, 1, 3650).ToString(), now, cancellationToken);
         await UpsertAsync(RetentionDeleteFilesKey, request.RetentionDeleteFiles.ToString(), now, cancellationToken);
+        await UpsertAsync(RetentionVideoFileConditionKey, NormalizeCleanupVideoFileCondition(request.RetentionVideoFileCondition), now, cancellationToken);
+        await UpsertAsync(RetentionTaskStatusesKey, SerializeIntList(request.RetentionTaskStatuses), now, cancellationToken);
         await UpsertAsync(EnableEmailNotificationKey, request.EnableEmailNotification.ToString(), now, cancellationToken);
         await UpsertAsync(EmailSmtpHostKey, request.EmailSmtpHost.Trim(), now, cancellationToken);
         await UpsertAsync(EmailSmtpPortKey, request.EmailSmtpPort.ToString(), now, cancellationToken);
@@ -435,6 +443,36 @@ public sealed class SystemSettingsService : ISystemSettingsService
         return Math.Clamp(parsedValue, minimum, maximum);
     }
 
+    private static IReadOnlyList<int> GetIntListValue(IReadOnlyDictionary<string, string> lookup, string key)
+    {
+        if (!lookup.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return [];
+        }
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<List<int>>(raw);
+            return parsed is null
+                ? []
+                : parsed
+                    .Distinct()
+                    .OrderBy(static item => item)
+                    .ToArray();
+        }
+        catch
+        {
+            return raw
+                .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(static item => int.TryParse(item, out var value) ? value : (int?)null)
+                .Where(static item => item.HasValue)
+                .Select(static item => item!.Value)
+                .Distinct()
+                .OrderBy(static item => item)
+                .ToArray();
+        }
+    }
+
     private static string NormalizeEventScriptMode(string? value) =>
         string.Equals(value?.Trim(), EventScriptSourceModes.Inline, StringComparison.OrdinalIgnoreCase)
             ? EventScriptSourceModes.Inline
@@ -444,6 +482,21 @@ public sealed class SystemSettingsService : ISystemSettingsService
         value
             .Replace("Detected At (UTC)", "Detected At (Beijing Time)", StringComparison.Ordinal)
             .Replace("Occurred At (UTC)", "Occurred At (Beijing Time)", StringComparison.Ordinal);
+
+    private static string NormalizeCleanupVideoFileCondition(string? value) =>
+        value?.Trim() switch
+        {
+            var item when string.Equals(item, CleanupVideoFileConditions.AllMissing, StringComparison.OrdinalIgnoreCase) => CleanupVideoFileConditions.AllMissing,
+            var item when string.Equals(item, CleanupVideoFileConditions.AllPresent, StringComparison.OrdinalIgnoreCase) => CleanupVideoFileConditions.AllPresent,
+            _ => CleanupVideoFileConditions.Any
+        };
+
+    private static string SerializeIntList(IReadOnlyList<int>? values) =>
+        JsonSerializer.Serialize(
+            (values ?? [])
+                .Distinct()
+                .OrderBy(static item => item)
+                .ToArray());
 
     private async Task UpsertAsync(string key, string value, DateTimeOffset updatedAt, CancellationToken cancellationToken)
     {
