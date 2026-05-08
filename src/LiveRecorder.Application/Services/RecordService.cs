@@ -5,6 +5,7 @@ using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Application.Abstractions.Recording;
+using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Abstractions.Storage;
 using LiveRecorder.Application.Models.RecordTasks;
@@ -29,6 +30,7 @@ public sealed class RecordService
     private readonly ISystemLogService _systemLogService;
     private readonly IEmailNotificationService _emailNotificationService;
     private readonly IWebhookNotificationService _webhookNotificationService;
+    private readonly IEventScriptService _eventScriptService;
     private readonly LiveRoomStatusService _liveRoomStatusService;
     private readonly LiveRoomRecordingSettingsResolver _liveRoomRecordingSettingsResolver;
     private readonly IStorageGuardService _storageGuardService;
@@ -47,6 +49,7 @@ public sealed class RecordService
         ISystemLogService systemLogService,
         IEmailNotificationService emailNotificationService,
         IWebhookNotificationService webhookNotificationService,
+        IEventScriptService eventScriptService,
         LiveRoomStatusService liveRoomStatusService,
         LiveRoomRecordingSettingsResolver liveRoomRecordingSettingsResolver,
         IStorageGuardService storageGuardService,
@@ -64,6 +67,7 @@ public sealed class RecordService
         _systemLogService = systemLogService;
         _emailNotificationService = emailNotificationService;
         _webhookNotificationService = webhookNotificationService;
+        _eventScriptService = eventScriptService;
         _liveRoomStatusService = liveRoomStatusService;
         _liveRoomRecordingSettingsResolver = liveRoomRecordingSettingsResolver;
         _storageGuardService = storageGuardService;
@@ -534,6 +538,56 @@ public sealed class RecordService
 
         return (await GetDetailAsync(id, cancellationToken))
                ?? throw new KeyNotFoundException("Recording task was not found after starting manual transcoding.");
+    }
+
+    public async Task<ManualSegmentCompletedTriggerResultDto> TriggerSegmentCompletedEventAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken)
+            ?? throw new KeyNotFoundException("Recording task was not found.");
+
+        if (IsActiveTaskStatus(recordTask.Status))
+        {
+            throw new InvalidOperationException("The recording task is still active. Stop or wait for the segment to finish before triggering the completion event manually.");
+        }
+
+        var recordSession = await _recordSessionRepository.GetByIdAsync(recordTask.RecordSessionId, cancellationToken)
+            ?? throw new KeyNotFoundException("Recording session was not found.");
+
+        var segmentFilePath = recordTask.Result?.FilePath ?? recordTask.OutputFilePath;
+        if (string.IsNullOrWhiteSpace(segmentFilePath))
+        {
+            throw new InvalidOperationException("The recording task does not have a segment output path to use for the completion event.");
+        }
+
+        var occurredAt = DateTimeOffset.UtcNow;
+        await _eventScriptService.RunSegmentCompletedAsync(
+            recordTask.LiveRoom ?? recordSession.LiveRoom,
+            recordSession,
+            recordTask,
+            recordTask.Result,
+            segmentFilePath,
+            occurredAt,
+            forceRun: true,
+            cancellationToken);
+
+        await _systemLogService.WriteAsync(
+            SystemLogLevel.Info,
+            "Script",
+            "Segment completed event was triggered manually.",
+            segmentFilePath,
+            liveRoomId: recordTask.LiveRoomId,
+            recordSessionId: recordTask.RecordSessionId,
+            recordTaskId: recordTask.Id,
+            cancellationToken: cancellationToken);
+
+        return new ManualSegmentCompletedTriggerResultDto
+        {
+            RecordTaskId = recordTask.Id,
+            Success = true,
+            Message = "已手动触发分片完成事件。"
+        };
     }
 
     public async Task<RecordTaskDto> StopAsync(Guid id, CancellationToken cancellationToken = default)

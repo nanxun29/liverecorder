@@ -16,6 +16,7 @@ public interface IEventScriptService
         RecordResult? recordResult,
         string segmentFilePath,
         DateTimeOffset occurredAt,
+        bool forceRun = false,
         CancellationToken cancellationToken = default);
 
     Task<EventScriptTestResultDto> TestAsync(

@@ -155,3 +155,12 @@ public sealed class RecordArtifactUploadBatchResultDto
 
     public required IReadOnlyList<RecordArtifactUploadItemResultDto> Items { get; init; }
 }
+
+public sealed class ManualSegmentCompletedTriggerResultDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+}

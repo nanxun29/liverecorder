@@ -77,6 +77,7 @@ public sealed class EventScriptService : IEventScriptService
         RecordResult? recordResult,
         string segmentFilePath,
         DateTimeOffset occurredAt,
+        bool forceRun = false,
         CancellationToken cancellationToken = default)
     {
         var settings = await _settingsService.GetAsync(cancellationToken);
@@ -93,7 +94,7 @@ public sealed class EventScriptService : IEventScriptService
         environment["LIVE_RECORDER_SESSION_STATUS"] = recordSession.Status.ToString();
 
         await RunAsync(
-            settings.EnableEventScripts && settings.EnableSegmentCompletedScript,
+            forceRun || (settings.EnableEventScripts && settings.EnableSegmentCompletedScript),
             settings.SegmentCompletedScriptMode,
             settings.SegmentCompletedScriptPath,
             settings.SegmentCompletedScriptContent,

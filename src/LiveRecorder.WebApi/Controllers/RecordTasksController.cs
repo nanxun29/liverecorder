@@ -80,6 +80,12 @@ public sealed class RecordTasksController : ControllerBase
     public async Task<ActionResult<RecordTaskDetailDto>> StartManualTranscode(Guid id, CancellationToken cancellationToken) =>
         Ok(await _recordService.StartManualTranscodeAsync(id, cancellationToken));
 
+    [HttpPost("{id:guid}/trigger-segment-completed")]
+    public async Task<ActionResult<ManualSegmentCompletedTriggerResultDto>> TriggerSegmentCompleted(
+        Guid id,
+        CancellationToken cancellationToken) =>
+        Ok(await _recordService.TriggerSegmentCompletedEventAsync(id, cancellationToken));
+
     [HttpPost("{id:guid}/upload")]
     public async Task<ActionResult<RecordArtifactUploadItemResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
         Ok(await _recordUploadService.UploadTaskAsync(id, cancellationToken));
