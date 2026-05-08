@@ -75,7 +75,7 @@ internal sealed class SelectedCleanupOperationFilters
     public IReadOnlyList<Guid> SessionIds { get; init; } = [];
 }
 
-internal sealed class ConditionalCleanupOperationFilters
+internal class ConditionalCleanupOperationFilters
 {
     public string VideoFileCondition { get; init; } = CleanupVideoFileConditions.Any;
 
