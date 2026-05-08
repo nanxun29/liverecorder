@@ -645,6 +645,7 @@ public sealed partial class FfmpegService
         string outputFilePath,
         RecordOutputFormat outputFormat,
         RecordSaveMode saveMode,
+        int startingSegmentIndex,
         RecordingTemplateType recordingTemplate,
         bool enableReconnect,
         int reconnectDelayMaxSeconds,
@@ -708,7 +709,7 @@ public sealed partial class FfmpegService
             arguments.AddRange(
             [
                 "-f", "segment",
-                "-segment_start_number", "1",
+                "-segment_start_number", Math.Max(1, startingSegmentIndex).ToString(),
                 "-segment_time", Math.Max(60, segmentDurationMinutes * 60).ToString(),
                 "-break_non_keyframes", "0",
                 "-reset_timestamps", "1",

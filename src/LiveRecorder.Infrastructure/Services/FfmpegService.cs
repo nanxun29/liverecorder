@@ -159,6 +159,7 @@ public sealed partial class FfmpegService : IFfmpegService
                      recorderOutputPath,
                      recordSession.OutputFormat,
                      recordSession.SaveMode,
+                     Math.Max(1, initialTask.SegmentIndex),
                      recordingSettings.RecordingTemplate,
                      recordingSettings.EnableAutoReconnect,
                      recordingSettings.ReconnectDelayMaxSeconds,
