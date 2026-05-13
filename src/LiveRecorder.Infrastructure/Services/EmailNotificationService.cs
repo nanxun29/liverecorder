@@ -28,7 +28,10 @@ public sealed class EmailNotificationService : IEmailNotificationService
         _logger = logger;
     }
 
-    public async Task SendLiveStartedAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default)
+    public async Task SendLiveStartedAsync(
+        LiveRoom liveRoom,
+        CancellationToken cancellationToken = default,
+        string? eventScriptOutput = null)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.EnableEmailNotification || !settings.NotifyOnLiveStarted)
@@ -43,7 +46,8 @@ public sealed class EmailNotificationService : IEmailNotificationService
             ["title"] = liveRoom.Title,
             ["anchor"] = liveRoom.AnchorName,
             ["sourceUrl"] = liveRoom.SourceUrl,
-            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O")
+            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
+            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput)
         });
 
         var subject = RenderSubject(settings.EmailLiveStartedSubjectTemplate, tokens);
@@ -58,7 +62,8 @@ public sealed class EmailNotificationService : IEmailNotificationService
         string? detail = null,
         LiveRoom? liveRoom = null,
         RecordTask? recordTask = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? eventScriptOutput = null)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.EnableEmailNotification || !settings.NotifyOnException)
@@ -75,7 +80,8 @@ public sealed class EmailNotificationService : IEmailNotificationService
             ["roomId"] = liveRoom?.RoomId,
             ["recordTaskId"] = recordTask?.Id.ToString(),
             ["taskStatus"] = recordTask?.Status.ToString(),
-            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O")
+            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
+            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput)
         });
 
         var subject = RenderSubject(settings.EmailExceptionSubjectTemplate, tokens);
@@ -114,7 +120,8 @@ public sealed class EmailNotificationService : IEmailNotificationService
             ["title"] = "Sample Live Title",
             ["anchor"] = "Sample Anchor",
             ["sourceUrl"] = "https://live.douyin.com/123456789",
-            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O")
+            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
+            ["eventScriptOutput"] = "line one from script\nline two from script"
         });
         var sampleExceptionTokens = CreateTokenMap(new Dictionary<string, string?>
         {
@@ -125,7 +132,8 @@ public sealed class EmailNotificationService : IEmailNotificationService
             ["roomId"] = "123456789",
             ["recordTaskId"] = Guid.NewGuid().ToString(),
             ["taskStatus"] = "Running",
-            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O")
+            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
+            ["eventScriptOutput"] = "line one from script\nline two from script"
         });
 
         var body = $$"""
@@ -273,6 +281,24 @@ public sealed class EmailNotificationService : IEmailNotificationService
             StringComparer.OrdinalIgnoreCase);
         tokens["appName"] = AppName;
         return tokens;
+    }
+
+    private static string NormalizeNotificationText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        const int maxLength = 8000;
+        const string suffix = "... [truncated]";
+        var trimmed = value.Trim();
+        if (trimmed.Length <= maxLength)
+        {
+            return trimmed;
+        }
+
+        return string.Concat(trimmed[..(maxLength - suffix.Length)], suffix);
     }
 
     private static string RenderSubject(string template, IReadOnlyDictionary<string, string> tokens)

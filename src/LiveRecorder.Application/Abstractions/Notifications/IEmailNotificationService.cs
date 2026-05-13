@@ -6,7 +6,10 @@ namespace LiveRecorder.Application.Abstractions.Notifications;
 
 public interface IEmailNotificationService
 {
-    Task SendLiveStartedAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default);
+    Task SendLiveStartedAsync(
+        LiveRoom liveRoom,
+        CancellationToken cancellationToken = default,
+        string? eventScriptOutput = null);
 
     Task SendExceptionAsync(
         string source,
@@ -14,7 +17,8 @@ public interface IEmailNotificationService
         string? detail = null,
         LiveRoom? liveRoom = null,
         RecordTask? recordTask = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? eventScriptOutput = null);
 
     Task SendTestAsync(SendTestEmailRequest request, CancellationToken cancellationToken = default);
 

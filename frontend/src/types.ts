@@ -441,9 +441,7 @@ export interface SystemSettings {
   enableAutoUpload: boolean;
   deleteLocalFilesAfterUpload: boolean;
   uploadTarget: number;
-  douyinProxy: PlatformProxySettings;
-  bilibiliProxy: PlatformProxySettings;
-  huyaProxy: PlatformProxySettings;
+  platformRequestSettings: Record<string, PlatformRequestSettings>;
   webDavUpload: WebDavUploadSettings;
   s3Upload: S3UploadSettings;
   enableEventScripts: boolean;
@@ -482,14 +480,68 @@ export interface SystemSettings {
   notifyWebhookOnLiveStarted: boolean;
   notifyWebhookOnException: boolean;
   webhookBodyTemplate: string;
-  douyinUserAgent: string;
-  douyinReferer: string;
-  douyinCookie: string;
 }
 
 export interface PlatformProxySettings {
   enabled: boolean;
   proxyUrl: string;
+}
+
+export interface PlatformRequestSettings {
+  proxy: PlatformProxySettings;
+  userAgent: string;
+  referer: string;
+  cookie: string;
+}
+
+export interface PlatformOption {
+  key: string;
+  value: number;
+  label: string;
+}
+
+export const platformOptionList: PlatformOption[] = [
+  { key: "douyin", value: 1, label: "Douyin" },
+  { key: "bilibili", value: 2, label: "Bilibili" },
+  { key: "huya", value: 3, label: "Huya" },
+  { key: "douyu", value: 4, label: "Douyu" },
+  { key: "kuaishou", value: 5, label: "Kuaishou" },
+  { key: "tiktok", value: 6, label: "TikTok" },
+  { key: "xiaohongshu", value: 7, label: "Xiaohongshu" },
+  { key: "youtube", value: 8, label: "YouTube" },
+  { key: "twitch", value: 9, label: "Twitch" },
+  { key: "pandatv", value: 10, label: "PandaTV" },
+  { key: "migu", value: 11, label: "Migu" }
+];
+
+export function createDefaultPlatformRequestSettingsMap(): Record<string, PlatformRequestSettings> {
+  const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 Edg/132.0.0.0";
+  const referers: Record<string, string> = {
+    douyin: "https://live.douyin.com/",
+    bilibili: "https://live.bilibili.com/",
+    huya: "https://www.huya.com/",
+    douyu: "https://www.douyu.com/",
+    kuaishou: "https://live.kuaishou.com/",
+    tiktok: "https://www.tiktok.com/",
+    xiaohongshu: "https://www.xiaohongshu.com/",
+    youtube: "https://www.youtube.com/",
+    twitch: "https://www.twitch.tv/",
+    pandatv: "https://www.pandalive.co.kr/",
+    migu: "https://www.miguvideo.com/"
+  };
+
+  return platformOptionList.reduce<Record<string, PlatformRequestSettings>>((accumulator, platform) => {
+    accumulator[platform.key] = {
+      proxy: {
+        enabled: false,
+        proxyUrl: ""
+      },
+      userAgent,
+      referer: referers[platform.key] ?? "",
+      cookie: ""
+    };
+    return accumulator;
+  }, {});
 }
 
 export interface WebDavUploadSettings {
@@ -701,7 +753,15 @@ export const platformLabelMap: Record<number, string> = {
   0: "未知",
   1: "Douyin",
   2: "Bilibili",
-  3: "Huya"
+  3: "Huya",
+  4: "Douyu",
+  5: "Kuaishou",
+  6: "TikTok",
+  7: "Xiaohongshu",
+  8: "YouTube",
+  9: "Twitch",
+  10: "PandaTV",
+  11: "Migu"
 };
 
 export const uploadTargetLabelMap: Record<number, string> = {

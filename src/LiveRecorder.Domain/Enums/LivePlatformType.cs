@@ -7,5 +7,11 @@ public enum LivePlatformType
     Bilibili = 2,
     Huya = 3,
     Douyu = 4,
-    Kuaishou = 5
+    Kuaishou = 5,
+    TikTok = 6,
+    Xiaohongshu = 7,
+    YouTube = 8,
+    Twitch = 9,
+    PandaTV = 10,
+    Migu = 11
 }

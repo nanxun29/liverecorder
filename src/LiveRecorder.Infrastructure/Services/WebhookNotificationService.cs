@@ -34,7 +34,10 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         _logger = logger;
     }
 
-    public async Task SendLiveStartedAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default)
+    public async Task SendLiveStartedAsync(
+        LiveRoom liveRoom,
+        CancellationToken cancellationToken = default,
+        string? eventScriptOutput = null)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.EnableWebhookNotification || !settings.NotifyWebhookOnLiveStarted)
@@ -49,7 +52,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             source: "LiveRoomStatus",
             liveRoom: liveRoom,
             recordTask: null,
-            report: null);
+            report: null,
+            eventScriptOutput: eventScriptOutput);
         var variables = BuildTemplateVariables(payload, report: null);
 
         await SendInternalAsync(
@@ -66,7 +70,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         string? detail = null,
         LiveRoom? liveRoom = null,
         RecordTask? recordTask = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? eventScriptOutput = null)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.EnableWebhookNotification || !settings.NotifyWebhookOnException)
@@ -81,7 +86,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             source,
             liveRoom,
             recordTask,
-            report: null);
+            report: null,
+            eventScriptOutput: eventScriptOutput);
         var variables = BuildTemplateVariables(payload, report: null);
 
         await SendInternalAsync(
@@ -111,7 +117,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             "DailyReview",
             liveRoom: null,
             recordTask: null,
-            report);
+            report: report,
+            eventScriptOutput: null);
         var variables = BuildTemplateVariables(payload, report);
 
         await SendInternalAsync(
@@ -160,7 +167,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             "SettingsTest",
             sampleLiveRoom,
             recordTask: null,
-            report: null);
+            report: null,
+            eventScriptOutput: "line one from script\nline two from script");
         var variables = BuildTemplateVariables(payload, report: null);
 
         try
@@ -339,7 +347,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         string source,
         LiveRoom? liveRoom,
         RecordTask? recordTask,
-        DailyReviewReportDto? report)
+        DailyReviewReportDto? report,
+        string? eventScriptOutput)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -349,6 +358,7 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             ["summary"] = summary,
             ["detail"] = detail,
             ["source"] = source,
+            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput),
             ["liveRoom"] = liveRoom is null ? null : new Dictionary<string, object?>
             {
                 ["id"] = liveRoom.Id,
@@ -403,6 +413,11 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             ["source"] = payload["source"]
         };
 
+        if (payload.TryGetValue("eventScriptOutput", out var eventScriptOutput))
+        {
+            variables["eventScriptOutput"] = eventScriptOutput;
+        }
+
         if (payload.TryGetValue("liveRoom", out var liveRoomPayload) &&
             liveRoomPayload is IReadOnlyDictionary<string, object?> liveRoom)
         {
@@ -434,6 +449,24 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         }
 
         return variables;
+    }
+
+    private static string NormalizeNotificationText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        const int maxLength = 8000;
+        const string suffix = "... [truncated]";
+        var trimmed = value.Trim();
+        if (trimmed.Length <= maxLength)
+        {
+            return trimmed;
+        }
+
+        return string.Concat(trimmed[..(maxLength - suffix.Length)], suffix);
     }
 
     private static string Truncate(string? value, int maxLength)

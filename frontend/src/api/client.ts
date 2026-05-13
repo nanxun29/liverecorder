@@ -1,6 +1,7 @@
 import axios from "axios";
 import { ElNotification } from "element-plus";
 import { markBackendAvailable, markBackendUnavailable } from "@/composables/useBackendStatus";
+import { isNoBackendPreviewMode } from "@/utils/devPreview";
 
 export const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
@@ -134,6 +135,10 @@ export function getApiErrorMessage(error: unknown, fallback = "请求失败，�
 }
 
 function notifyBackendUnavailable(message: string) {
+  if (isNoBackendPreviewMode) {
+    return;
+  }
+
   const now = Date.now();
   if (now - lastBackendUnavailableNotificationAt < backendUnavailableNotificationIntervalMs) {
     return;
