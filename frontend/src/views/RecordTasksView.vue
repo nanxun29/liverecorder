@@ -2,11 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
+import { Bell, Connection, VideoCamera } from "@element-plus/icons-vue";
 import apiClient, {
   buildApiUrl,
   getApiErrorMessage,
   getBackendUnavailableMessage
 } from "@/api/client";
+import EmptyState from "@/components/ui/EmptyState.vue";
+import MetricCard from "@/components/ui/MetricCard.vue";
+import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { markBackendAvailable, markBackendUnavailable } from "@/composables/useBackendStatus";
 import { useViewport } from "@/composables/useViewport";
 import type {
@@ -818,7 +822,7 @@ onBeforeUnmount(() => {
         <div class="page-kicker">录制工作台</div>
         <h1 class="page-title">录制任务</h1>
         <p class="page-subtitle">
-          按直播会话聚合展示分片任务，列表会自动接收状态、转码进度和分片变更；保留手动刷新入口用于兜底。
+          按直播会话聚合展示真实录制任务，自动接收状态、转码进度和分片变化，适合观察开播检测到归档上传的完整链路。
         </p>
       </div>
 
@@ -856,7 +860,7 @@ onBeforeUnmount(() => {
           <div class="cleanup-status-card__title">当前任务状态：{{ cleanupOperationStatusLabel }}</div>
         </div>
         <div class="cleanup-status-card__actions">
-          <el-tag :type="cleanupOperationTagType">{{ cleanupOperationStatusLabel }}</el-tag>
+          <StatusBadge :label="cleanupOperationStatusLabel" :status="cleanupOperation?.status" context="cleanup" />
           <el-button v-if="cleanupOperationFinished" text @click="clearTrackedCleanupOperation">收起</el-button>
         </div>
       </div>
@@ -875,26 +879,30 @@ onBeforeUnmount(() => {
       </ul>
     </el-card>
 
-    <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-card__label">录制会话</div>
-        <div class="stat-card__value">{{ sessions.length }}</div>
-        <div class="stat-card__hint">按整场直播聚合分片任务</div>
+    <div class="record-ops-grid">
+      <div class="stats-grid">
+        <MetricCard label="录制会话" :value="sessions.length" description="按整场直播聚合的录制会话数" :icon="VideoCamera" />
+        <MetricCard label="活跃会话" :value="activeSessionCount" description="启动中、录制中、停止中、处理中" :icon="Connection" />
+        <MetricCard label="分片任务" :value="totalTaskCount" description="包含单文件模式下的唯一任务" :icon="Bell" />
+        <MetricCard label="弹幕事件" :value="totalDanmakuCount" description="累计写入 XML 的事件总数" :icon="Bell" />
       </div>
-      <div class="stat-card">
-        <div class="stat-card__label">活跃会话</div>
-        <div class="stat-card__value">{{ activeSessionCount }}</div>
-        <div class="stat-card__hint">Starting / Running / Stopping / Processing</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-card__label">分片任务</div>
-        <div class="stat-card__value">{{ totalTaskCount }}</div>
-        <div class="stat-card__hint">包含单文件模式下的唯一任务</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-card__label">弹幕事件</div>
-        <div class="stat-card__value">{{ totalDanmakuCount }}</div>
-        <div class="stat-card__hint">累计写入 XML 的事件总数</div>
+
+      <div class="record-feature-strip">
+        <article class="record-feature-card">
+          <div class="record-feature-card__eyebrow">能力说明</div>
+          <div class="record-feature-card__title">开播自动录制</div>
+          <p class="record-feature-card__description">继续复用后端轮询、自动开录和活动会话保护逻辑，不新增任何前端假状态。</p>
+        </article>
+        <article class="record-feature-card">
+          <div class="record-feature-card__eyebrow">能力说明</div>
+          <div class="record-feature-card__title">分片后处理</div>
+          <p class="record-feature-card__description">保留现有转码、分片完成事件和实时进度展示，聚焦运维可读性。</p>
+        </article>
+        <article class="record-feature-card">
+          <div class="record-feature-card__eyebrow">能力说明</div>
+          <div class="record-feature-card__title">上传归档</div>
+          <p class="record-feature-card__description">继续调用真实上传接口，空数据时显示空状态而不是伪造归档数量。</p>
+        </article>
       </div>
     </div>
 
@@ -926,7 +934,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <el-empty v-if="!loading && sessions.length === 0" description="暂无录制会话" />
+      <EmptyState
+        v-if="!loading && sessions.length === 0"
+        title="暂无录制任务"
+        description="当前筛选条件下没有可展示内容"
+        action-text="刷新列表"
+        @action="loadSessions()"
+      />
 
       <div v-else-if="isMobile" class="data-card-list session-card-list">
         <article v-for="session in sessions" :key="session.id" class="data-card session-card">
@@ -935,9 +949,7 @@ onBeforeUnmount(() => {
               <div class="data-card__title">{{ session.liveRoomTitle }}</div>
               <div class="data-card__subtitle monospace">{{ session.roomId }}</div>
             </div>
-            <el-tag :type="sessionTagType(session.status)">
-              {{ sessionStatusLabelMap[session.status] }}
-            </el-tag>
+            <StatusBadge :label="sessionStatusLabelMap[session.status]" :status="session.status" context="session" />
           </div>
 
           <div class="badge-row">
@@ -993,7 +1005,7 @@ onBeforeUnmount(() => {
                   <strong class="monospace">#{{ task.segmentIndex }}</strong>
                   <div class="cell-subtitle">{{ formatDate(task.startedAt || task.createdAt) }}</div>
                 </div>
-                <el-tag :type="taskTagType(task.status)">{{ taskStatusLabelMap[task.status] }}</el-tag>
+                <StatusBadge :label="taskStatusLabelMap[task.status]" :status="task.status" context="task" />
               </div>
 
               <div v-if="hasPostProcess(task)" class="session-task-card__progress">
@@ -1081,9 +1093,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="session-title__stats">
-                <el-tag :type="sessionTagType(session.status)">
-                  {{ sessionStatusLabelMap[session.status] }}
-                </el-tag>
+                <StatusBadge :label="sessionStatusLabelMap[session.status]" :status="session.status" context="session" />
                 <span>{{ saveModeLabelMap[session.saveMode] }}</span>
                 <span>{{ outputFormatLabelMap[session.outputFormat] }}</span>
                 <span>分片 {{ session.segmentCount }}</span>
@@ -1157,9 +1167,7 @@ onBeforeUnmount(() => {
                 <el-table-column label="状态" width="220">
                   <template #default="{ row }">
                     <div class="task-status-cell">
-                      <el-tag :type="taskTagType(row.status)">
-                        {{ taskStatusLabelMap[row.status] }}
-                      </el-tag>
+                      <StatusBadge :label="taskStatusLabelMap[row.status]" :status="row.status" context="task" />
                       <template v-if="hasPostProcess(row)">
                         <div class="task-status-cell__stage">{{ row.postProcessStage }}</div>
                         <el-progress
@@ -1358,6 +1366,50 @@ onBeforeUnmount(() => {
 .page-stack {
   display: grid;
   gap: 24px;
+}
+
+.record-ops-grid {
+  display: grid;
+  gap: 18px;
+}
+
+.record-feature-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.record-feature-card {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.98)),
+    var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.record-feature-card__eyebrow {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.record-feature-card__title {
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.record-feature-card__description {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .header-actions {
@@ -1722,6 +1774,10 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 960px) {
+  .record-feature-strip {
+    grid-template-columns: 1fr;
+  }
+
   .header-actions {
     align-self: stretch;
     justify-content: stretch;

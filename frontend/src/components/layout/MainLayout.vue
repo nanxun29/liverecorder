@@ -1,38 +1,35 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { useRouter, useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import { useBackendStatus } from "@/composables/useBackendStatus";
-import { useViewport } from "@/composables/useViewport";
 import { useUiPreferences } from "@/composables/useUiPreferences";
+import { useViewport } from "@/composables/useViewport";
 import {
-  House,
-  VideoCamera,
+  ArrowDown,
+  Bell,
   Document,
-  Tickets,
-  FolderOpened,
+  Fold,
+  House,
+  Operation,
+  QuestionFilled,
   RefreshRight,
+  Search,
   Setting,
   SwitchButton,
-  Operation,
-  Fold,
-  Expand,
-  Sunny,
-  Moon,
-  Monitor
+  Tickets,
+  VideoCamera
 } from "@element-plus/icons-vue";
 
 const router = useRouter();
 const route = useRoute();
 const authStore = useAuthStore();
 const { isMobile } = useViewport();
-const { backendUnavailable, backendMessage } = useBackendStatus();
-const { themeMode, density, resolvedTheme, sidebarCollapsed, cycleThemeMode, toggleSidebarCollapsed } =
-  useUiPreferences();
+const { backendUnavailable, backendMessage, backendLastChangedAt } = useBackendStatus();
+const { sidebarCollapsed, toggleSidebarCollapsed } = useUiPreferences();
 
 const mobileNavVisible = ref(false);
-
-const displayName = computed(() => authStore.user?.displayName ?? "管理员");
+const globalSearch = ref("");
 
 const navigationGroups = [
   {
@@ -59,85 +56,86 @@ const navigationGroups = [
   }
 ];
 
-const pageMeta = computed(() => {
-  if (route.name === "live-rooms") {
-    return {
-      title: "直播监控控制台",
-      subtitle: "统一管理直播间、自动开录、实时状态和异常处理。"
-    };
+const userDisplayName = computed(() => authStore.user?.displayName || authStore.user?.username || "管理员");
+const userName = computed(() => authStore.user?.username || "--");
+const userId = computed(() => authStore.user?.userId || "--");
+const userExpiresAt = computed(() => authStore.user?.expiresAt || "--");
+const userAvatarText = computed(() => userDisplayName.value.trim().slice(0, 1).toUpperCase() || "录");
+const unreadNotificationCount = computed<number | null>(() => null);
+const hasUnreadNotifications = computed(
+  () => typeof unreadNotificationCount.value === "number" && unreadNotificationCount.value > 0
+);
+const backendStatusTitle = computed(() => (backendUnavailable.value ? "后端连接异常" : "系统状态正常"));
+const backendStatusDescription = computed(() =>
+  backendUnavailable.value ? backendMessage.value : "暂无集群数据"
+);
+const backendStatusTone = computed(() => (backendUnavailable.value ? "is-danger" : "is-healthy"));
+const pageEyebrow = computed(() => {
+  switch (route.name) {
+    case "live-rooms":
+      return "直播间监控";
+    case "record-tasks":
+      return "录制工作台";
+    case "recovery":
+      return "异常恢复";
+    case "daily-reviews":
+      return "回顾分析";
+    case "logs":
+      return "系统日志";
+    case "settings":
+      return "系统设置";
+    default:
+      return "控制台";
   }
-
-  if (route.name === "record-tasks") {
-    return {
-      title: "录制任务工作区",
-      subtitle: "按会话观察录制进度、分片状态、转码后处理和删除操作。"
-    };
-  }
-
-  if (route.name === "record-session-detail") {
-    return {
-      title: "会话事件时间轴",
-      subtitle: "用整场视角查看分片、脚本、Webhook 与弹幕热度。"
-    };
-  }
-
-  if (route.name === "record-task-detail") {
-    return {
-      title: "分片详情",
-      subtitle: "查看单个分片的产物、状态、输出结果和原始日志。"
-    };
-  }
-
-  if (route.name === "daily-reviews") {
-    return {
-      title: "回顾日报",
-      subtitle: "按天回看录制规模、热点时刻、异常分布与重点会话。"
-    };
-  }
-
-  if (route.name === "logs") {
-    return {
-      title: "系统日志",
-      subtitle: "面向排障的原始事件流，支持快速缩小范围和定位异常。"
-    };
-  }
-
-  if (route.name === "recovery") {
-    return {
-      title: "恢复中心",
-      subtitle: "集中处理未自动拉起的直播间和等待恢复的 MP4 转码任务。"
-    };
-  }
-
-  if (route.name === "settings") {
-    return {
-      title: "系统设置",
-      subtitle: "录制、存储、通知、脚本和平台策略统一在这里收口。"
-    };
-  }
-
-  return {
-    title: "Live Recorder",
-    subtitle: "专业直播录制运维控制台。"
-  };
 });
-
-const currentThemeIcon = computed(() => {
-  if (themeMode.value === "light") {
-    return Sunny;
-  }
-
-  if (themeMode.value === "dark") {
-    return Moon;
-  }
-
-  return Monitor;
-});
-
-const shouldShowGlobalBackendAlert = computed(() => backendUnavailable.value && route.name !== "record-tasks");
 
 function isNavItemActive(index: string) {
   return route.path === index || route.path.startsWith(`${index}/`);
+}
+
+function navigate(index: string) {
+  void router.push(index);
+}
+
+function navigateToSettingsHash(hash: "#profile" | "#security" | "#preferences") {
+  mobileNavVisible.value = false;
+
+  if (route.name === "settings" && route.hash === hash) {
+    document.querySelector(hash)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+
+  void router.push({ name: "settings", hash });
+}
+
+function handleUserCommand(command: string) {
+  if (command === "profile") {
+    navigateToSettingsHash("#profile");
+    return;
+  }
+
+  if (command === "security") {
+    navigateToSettingsHash("#security");
+    return;
+  }
+
+  if (command === "preferences") {
+    navigateToSettingsHash("#preferences");
+  }
+}
+
+function openHelpCenter() {
+  void router.push({ name: "settings" });
+}
+
+function openNotifications() {
+  void router.push({ name: "logs" });
+}
+
+async function handleLogout() {
+  mobileNavVisible.value = false;
+  await authStore.logout();
+  await router.push({ name: "login" });
 }
 
 watch(
@@ -146,12 +144,6 @@ watch(
     mobileNavVisible.value = false;
   }
 );
-
-async function handleLogout() {
-  mobileNavVisible.value = false;
-  await authStore.logout();
-  await router.push({ name: "login" });
-}
 </script>
 
 <template>
@@ -160,19 +152,20 @@ async function handleLogout() {
       v-if="!isMobile"
       class="app-sidebar"
       :class="{ 'app-sidebar--collapsed': sidebarCollapsed }"
-      :width="sidebarCollapsed ? '92px' : '276px'"
+      :width="sidebarCollapsed ? '96px' : '280px'"
     >
       <div class="app-brand">
-        <div class="app-brand__mark">LR</div>
+        <div class="app-brand__mark">录</div>
         <div v-if="!sidebarCollapsed" class="app-brand__copy">
           <div class="app-brand__title">Live Recorder</div>
-          <div class="app-brand__subtitle">冷静、稳定、可持续运维</div>
+          <div class="app-brand__subtitle">直播监控录制平台</div>
         </div>
       </div>
 
       <div class="app-sidebar__scroll">
         <section v-for="group in navigationGroups" :key="group.key" class="app-nav-group">
           <div v-if="!sidebarCollapsed" class="app-nav-group__title">{{ group.title }}</div>
+
           <div v-if="sidebarCollapsed" class="app-nav-icon-list">
             <el-tooltip
               v-for="item in group.items"
@@ -185,12 +178,13 @@ async function handleLogout() {
                 type="button"
                 class="app-nav-icon-item"
                 :class="{ 'is-active': isNavItemActive(item.index) }"
-                @click="router.push(item.index)"
+                @click="navigate(item.index)"
               >
                 <el-icon><component :is="item.icon" /></el-icon>
               </button>
             </el-tooltip>
           </div>
+
           <el-menu v-else :default-active="route.path" router class="app-nav-menu">
             <el-menu-item v-for="item in group.items" :key="item.index" :index="item.index">
               <el-icon><component :is="item.icon" /></el-icon>
@@ -200,66 +194,23 @@ async function handleLogout() {
         </section>
       </div>
 
-      <div class="app-sidebar__panel">
-        <template v-if="!sidebarCollapsed">
-          <div class="app-sidebar__workspace">
-            <div class="app-sidebar__workspace-eyebrow">控制中心</div>
-            <div class="app-sidebar__workspace-title">Live Recorder</div>
-            <div class="app-sidebar__workspace-subtitle">专业直播录制运维控制台</div>
-          </div>
-
-          <div class="app-sidebar__selectors">
-            <el-select v-model="themeMode" size="small">
-              <el-option label="跟随系统" value="system" />
-              <el-option label="浅色" value="light" />
-              <el-option label="深色" value="dark" />
-            </el-select>
-            <el-select v-model="density" size="small">
-              <el-option label="舒适密度" value="comfortable" />
-              <el-option label="紧凑密度" value="compact" />
-            </el-select>
-          </div>
-
-          <div class="app-sidebar__panel-row">
-            <div class="app-sidebar__status">
-              <span class="app-status-dot" :class="`app-status-dot--${resolvedTheme}`"></span>
-              <span>{{ resolvedTheme === "dark" ? "深色控制台" : "浅色控制台" }}</span>
-            </div>
-            <el-button class="app-sidebar__utility" :icon="Fold" text @click="toggleSidebarCollapsed">收起导航</el-button>
-          </div>
-
-          <div class="app-sidebar__panel-row">
-            <div class="app-account">
-              <div class="app-account__label">当前账户</div>
-              <div class="app-account__name">{{ displayName }}</div>
-            </div>
-            <el-button class="app-sidebar__logout" :icon="SwitchButton" text @click="handleLogout">退出登录</el-button>
-          </div>
-        </template>
-
-        <template v-else>
-          <el-button class="app-sidebar__icon-button" :icon="Expand" text @click="toggleSidebarCollapsed" />
-          <el-button class="app-sidebar__icon-button" :icon="currentThemeIcon" text @click="cycleThemeMode" />
-          <el-button class="app-sidebar__icon-button" :icon="SwitchButton" text @click="handleLogout" />
-        </template>
+      <div class="sidebar-status-card" :class="backendStatusTone">
+        <div class="sidebar-status-card__eyebrow">系统状态</div>
+        <div v-if="!sidebarCollapsed" class="sidebar-status-card__title">{{ backendStatusTitle }}</div>
+        <div v-if="!sidebarCollapsed" class="sidebar-status-card__description">{{ backendStatusDescription }}</div>
+        <div v-if="!sidebarCollapsed && backendLastChangedAt" class="sidebar-status-card__meta">
+          最近更新 {{ backendLastChangedAt }}
+        </div>
+        <div v-else class="sidebar-status-card__dot"></div>
       </div>
 
       <div class="app-sidebar__footer">
-        <div class="app-sidebar__status">
-          <span class="app-status-dot" :class="`app-status-dot--${resolvedTheme}`"></span>
-          <span v-if="!sidebarCollapsed">{{ resolvedTheme === "dark" ? "深色控制台" : "浅色控制台" }}</span>
+        <div v-if="!sidebarCollapsed" class="app-sidebar__footer-copy">
+          <div class="app-sidebar__footer-title">{{ userDisplayName }}</div>
+          <div class="app-sidebar__footer-subtitle">当前在线</div>
         </div>
-        <div v-if="!sidebarCollapsed" class="app-account">
-          <div class="app-account__label">当前账户</div>
-          <div class="app-account__name">{{ displayName }}</div>
-        </div>
-        <el-button
-          class="app-sidebar__logout"
-          :icon="SwitchButton"
-          text
-          @click="handleLogout"
-        >
-          <span v-if="!sidebarCollapsed">退出登录</span>
+        <el-button class="app-sidebar__collapse" text @click="toggleSidebarCollapsed">
+          {{ sidebarCollapsed ? "展开导航" : "收起导航" }}
         </el-button>
       </div>
     </el-aside>
@@ -273,23 +224,17 @@ async function handleLogout() {
     >
       <div class="mobile-drawer">
         <div class="app-brand app-brand--drawer">
-          <div class="app-brand__mark">LR</div>
+          <div class="app-brand__mark">录</div>
           <div class="app-brand__copy">
             <div class="app-brand__title">Live Recorder</div>
-            <div class="app-brand__subtitle">专业直播录制控制台</div>
+            <div class="app-brand__subtitle">直播监控录制平台</div>
           </div>
         </div>
 
-        <div class="mobile-drawer__controls">
-          <el-select v-model="themeMode" size="small">
-            <el-option label="跟随系统" value="system" />
-            <el-option label="浅色" value="light" />
-            <el-option label="深色" value="dark" />
-          </el-select>
-          <el-select v-model="density" size="small">
-            <el-option label="舒适密度" value="comfortable" />
-            <el-option label="紧凑密度" value="compact" />
-          </el-select>
+        <div class="mobile-drawer__status" :class="backendStatusTone">
+          <div class="sidebar-status-card__eyebrow">系统状态</div>
+          <div class="sidebar-status-card__title">{{ backendStatusTitle }}</div>
+          <div class="sidebar-status-card__description">{{ backendStatusDescription }}</div>
         </div>
 
         <div class="app-sidebar__scroll">
@@ -305,11 +250,15 @@ async function handleLogout() {
         </div>
 
         <div class="mobile-drawer__footer">
-          <div class="app-account">
-            <div class="app-account__label">当前账户</div>
-            <div class="app-account__name">{{ displayName }}</div>
+          <div class="mobile-user-card">
+            <div class="mobile-user-card__avatar">{{ userAvatarText }}</div>
+            <div>
+              <div class="mobile-user-card__name">{{ userDisplayName }}</div>
+              <div class="mobile-user-card__meta">{{ userName }}</div>
+            </div>
           </div>
-          <el-button class="mobile-drawer__logout" :icon="SwitchButton" @click="handleLogout">退出登录</el-button>
+          <el-button @click="navigateToSettingsHash('#profile')">个人中心</el-button>
+          <el-button type="danger" plain @click="handleLogout">退出登录</el-button>
         </div>
       </div>
     </el-drawer>
@@ -319,50 +268,84 @@ async function handleLogout() {
         <div class="app-topbar__main">
           <div class="app-topbar__lead">
             <el-button
-              v-if="isMobile"
               class="app-topbar__menu-button"
-              :icon="Operation"
-              @click="mobileNavVisible = true"
+              :icon="isMobile ? Operation : Fold"
+              @click="isMobile ? (mobileNavVisible = true) : toggleSidebarCollapsed()"
             />
-            <el-button
-              v-else
-              class="app-topbar__collapse-button"
-              :icon="sidebarCollapsed ? Expand : Fold"
-              @click="toggleSidebarCollapsed"
-            />
-            <div class="app-topbar__copy">
-              <div class="app-topbar__eyebrow">控制中心</div>
-              <div class="app-topbar__title">Live Recorder</div>
-              <div class="app-topbar__subtitle">专业直播录制运维控制台</div>
+
+            <div class="app-topbar__context desktop-only">
+              <div class="app-topbar__eyebrow">{{ pageEyebrow }}</div>
+              <div class="app-topbar__context-title">抖音直播间监控录制平台</div>
             </div>
+
+            <label class="app-search">
+              <el-icon class="app-search__icon"><Search /></el-icon>
+              <input
+                v-model="globalSearch"
+                class="app-search__input"
+                type="text"
+                placeholder="搜索直播间、主播昵称、Room ID、录制文件..."
+              />
+            </label>
           </div>
 
-          <div class="app-topbar__controls desktop-only">
-            <el-select v-model="themeMode" size="small" class="app-topbar__select">
-              <el-option label="跟随系统" value="system" />
-              <el-option label="浅色" value="light" />
-              <el-option label="深色" value="dark" />
-            </el-select>
-            <el-select v-model="density" size="small" class="app-topbar__select">
-              <el-option label="舒适密度" value="comfortable" />
-              <el-option label="紧凑密度" value="compact" />
-            </el-select>
-            <div class="app-topbar__account">
-              <span class="app-topbar__account-label">当前账户</span>
-              <strong>{{ displayName }}</strong>
-            </div>
-            <el-button :icon="SwitchButton" @click="handleLogout">退出</el-button>
-          </div>
+          <div class="app-topbar__actions">
+            <el-tooltip content="帮助与配置" placement="bottom">
+              <el-button class="app-topbar__action" circle @click="openHelpCenter">
+                <el-icon><QuestionFilled /></el-icon>
+              </el-button>
+            </el-tooltip>
 
-          <div class="app-topbar__controls mobile-only">
-            <el-button class="app-topbar__theme-button" :icon="currentThemeIcon" @click="cycleThemeMode" />
+            <el-tooltip content="系统日志" placement="bottom">
+              <el-badge :value="unreadNotificationCount ?? undefined" :hidden="!hasUnreadNotifications" is-dot>
+                <el-button class="app-topbar__action" circle @click="openNotifications">
+                  <el-icon><Bell /></el-icon>
+                </el-button>
+              </el-badge>
+            </el-tooltip>
+
+            <el-dropdown trigger="click" @command="handleUserCommand">
+              <button type="button" class="user-trigger">
+                <div class="user-trigger__avatar">{{ userAvatarText }}</div>
+                <div class="user-trigger__copy desktop-only">
+                  <div class="user-trigger__name">{{ userDisplayName }}</div>
+                  <div class="user-trigger__meta">在线</div>
+                </div>
+                <el-icon class="desktop-only"><ArrowDown /></el-icon>
+              </button>
+
+              <template #dropdown>
+                <el-dropdown-menu class="user-menu">
+                  <div class="user-menu__profile">
+                    <div class="user-menu__avatar">{{ userAvatarText }}</div>
+                    <div class="user-menu__copy">
+                      <div class="user-menu__name">{{ userDisplayName }}</div>
+                      <div class="user-menu__sub">{{ userName }}</div>
+                    </div>
+                  </div>
+
+                  <div class="user-menu__details">
+                    <div><span>邮箱</span><strong>--</strong></div>
+                    <div><span>角色</span><strong>--</strong></div>
+                    <div><span>空间</span><strong>--</strong></div>
+                    <div><span>ID</span><strong>{{ userId }}</strong></div>
+                    <div><span>到期</span><strong>{{ userExpiresAt }}</strong></div>
+                  </div>
+
+                  <el-dropdown-item command="profile">个人资料</el-dropdown-item>
+                  <el-dropdown-item command="security">账号安全</el-dropdown-item>
+                  <el-dropdown-item command="preferences">偏好设置</el-dropdown-item>
+                  <el-dropdown-item divided @click="handleLogout">退出登录</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
       </el-header>
 
       <el-main class="app-main">
         <el-alert
-          v-if="shouldShowGlobalBackendAlert"
+          v-if="backendUnavailable && route.name !== 'record-tasks'"
           class="backend-alert"
           type="error"
           :closable="false"
@@ -385,22 +368,12 @@ async function handleLogout() {
 .app-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  overflow-y: auto;
-  padding: 20px 16px;
+  gap: 20px;
+  padding: 24px 16px 18px;
   border-right: 1px solid var(--border-subtle);
-  background: var(--sidebar-shell-bg);
-  backdrop-filter: blur(18px);
-}
-
-:global(html[data-theme="dark"]) .app-nav-menu :deep(.el-menu-item.is-active) {
-  background: linear-gradient(180deg, rgba(91, 168, 255, 0.18), rgba(91, 168, 255, 0.1));
-  box-shadow: inset 0 0 0 1px rgba(91, 168, 255, 0.2);
-}
-
-:global(html[data-theme="dark"]) .app-nav-icon-item.is-active {
-  background: linear-gradient(180deg, rgba(91, 168, 255, 0.18), rgba(91, 168, 255, 0.1));
-  box-shadow: inset 0 0 0 1px rgba(91, 168, 255, 0.2);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(248, 250, 252, 0.94)),
+    var(--surface);
 }
 
 .app-sidebar--collapsed {
@@ -412,34 +385,27 @@ async function handleLogout() {
   align-items: center;
   gap: 14px;
   min-height: 56px;
-}
-
-.app-brand--drawer {
-  margin-bottom: 10px;
+  padding-inline: 4px;
 }
 
 .app-brand__mark {
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
-  color: #f5fbff;
-  font-size: 16px;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  color: #ffffff;
+  font-size: 18px;
   font-weight: 800;
-  letter-spacing: 0.04em;
-  box-shadow: 0 10px 24px rgba(47, 111, 180, 0.22);
-}
-
-.app-brand__copy {
-  min-width: 0;
+  box-shadow: 0 16px 34px rgba(37, 99, 235, 0.24);
 }
 
 .app-brand__title {
   color: var(--text-primary);
-  font-size: 16px;
-  font-weight: 750;
+  font-size: 17px;
+  font-weight: 760;
   letter-spacing: -0.03em;
 }
 
@@ -447,14 +413,16 @@ async function handleLogout() {
   margin-top: 4px;
   color: var(--text-muted);
   font-size: 12px;
-  line-height: 1.4;
 }
 
 .app-sidebar__scroll {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
   min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 18px;
+  overflow: auto;
+  padding-right: 4px;
 }
 
 .app-nav-group {
@@ -463,11 +431,11 @@ async function handleLogout() {
 }
 
 .app-nav-group__title {
-  padding-inline: 10px;
+  padding-inline: 12px;
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
@@ -477,21 +445,22 @@ async function handleLogout() {
 }
 
 .app-nav-menu :deep(.el-menu-item) {
-  height: 44px;
-  margin-bottom: 4px;
-  border-radius: 8px;
+  height: 46px;
+  margin-bottom: 6px;
+  border-radius: 12px;
   color: var(--text-secondary);
+  font-weight: 600;
 }
 
 .app-nav-menu :deep(.el-menu-item:hover) {
-  background: var(--accent-soft);
+  background: rgba(37, 99, 235, 0.08);
   color: var(--text-primary);
 }
 
 .app-nav-menu :deep(.el-menu-item.is-active) {
-  background: linear-gradient(180deg, rgba(47, 111, 180, 0.16), rgba(47, 111, 180, 0.08));
+  background: rgba(37, 99, 235, 0.1);
   color: var(--accent);
-  box-shadow: inset 0 0 0 1px rgba(47, 111, 180, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.14);
 }
 
 .app-nav-icon-list {
@@ -502,150 +471,118 @@ async function handleLogout() {
 .app-nav-icon-item {
   display: grid;
   place-items: center;
-  width: 100%;
-  min-height: 44px;
+  min-height: 46px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
 .app-nav-icon-item:hover {
-  background: var(--accent-soft);
+  background: rgba(37, 99, 235, 0.08);
   color: var(--text-primary);
 }
 
 .app-nav-icon-item.is-active {
-  background: linear-gradient(180deg, rgba(47, 111, 180, 0.16), rgba(47, 111, 180, 0.08));
+  background: rgba(37, 99, 235, 0.1);
   color: var(--accent);
-  box-shadow: inset 0 0 0 1px rgba(47, 111, 180, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.14);
 }
 
-.app-sidebar__panel {
+.sidebar-status-card {
   display: grid;
-  gap: 12px;
-  margin-top: 6px;
-  padding: 14px;
-  border-radius: 10px;
+  gap: 8px;
+  margin-top: auto;
+  padding: 16px;
+  border-radius: 16px;
   border: 1px solid var(--border-subtle);
-  background: var(--surface);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.98)),
+    var(--surface);
+  box-shadow: var(--shadow-soft);
 }
 
-.app-sidebar__workspace-eyebrow {
-  margin-bottom: 6px;
-  color: var(--accent);
+.sidebar-status-card__eyebrow {
+  color: var(--text-muted);
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
 }
 
-.app-sidebar__workspace-title {
+.sidebar-status-card__title {
   color: var(--text-primary);
-  font-size: 18px;
-  font-weight: 760;
-  letter-spacing: -0.04em;
-  line-height: 1.1;
+  font-size: 15px;
+  font-weight: 700;
 }
 
-.app-sidebar__workspace-subtitle {
-  margin-top: 8px;
+.sidebar-status-card__description {
   color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.sidebar-status-card__meta {
+  color: var(--text-muted);
   font-size: 12px;
-  line-height: 1.6;
 }
 
-.app-sidebar__selectors {
-  display: grid;
-  gap: 10px;
+.sidebar-status-card__dot {
+  width: 10px;
+  height: 10px;
+  margin-inline: auto;
+  border-radius: 999px;
 }
 
-.app-sidebar__panel-row {
+.sidebar-status-card.is-healthy {
+  border-color: rgba(22, 163, 74, 0.16);
+  background:
+    linear-gradient(180deg, rgba(240, 253, 244, 0.98), rgba(248, 250, 252, 0.98)),
+    var(--surface);
+}
+
+.sidebar-status-card.is-healthy .sidebar-status-card__dot {
+  background: #16a34a;
+}
+
+.sidebar-status-card.is-danger {
+  border-color: rgba(220, 38, 38, 0.16);
+  background:
+    linear-gradient(180deg, rgba(254, 242, 242, 0.98), rgba(248, 250, 252, 0.98)),
+    var(--surface);
+}
+
+.sidebar-status-card.is-danger .sidebar-status-card__dot {
+  background: #dc2626;
+}
+
+.app-sidebar__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  padding: 6px 4px 0;
 }
 
-.app-sidebar__footer {
-  display: grid;
-  gap: 12px;
-  margin-top: auto;
-  padding: 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface);
-}
-
-.app-sidebar__footer {
-  display: none;
-}
-
-.app-sidebar--collapsed .app-sidebar__footer {
-  padding-inline: 10px;
-  justify-items: center;
-}
-
-.app-sidebar--collapsed .app-sidebar__panel {
-  padding-inline: 10px;
-  justify-items: center;
-}
-
-.app-sidebar__status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.app-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
-
-.app-status-dot--light {
-  background: var(--accent);
-}
-
-.app-status-dot--dark {
-  background: #9ad0ff;
-}
-
-.app-account__label {
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.app-account__name {
-  margin-top: 6px;
+.app-sidebar__footer-title {
   color: var(--text-primary);
   font-size: 14px;
   font-weight: 700;
-  word-break: break-word;
 }
 
-.app-sidebar__logout {
-  justify-content: flex-start;
+.app-sidebar__footer-subtitle {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
-.app-sidebar__utility {
-  justify-content: flex-end;
-}
-
-.app-sidebar--collapsed .app-sidebar__logout {
-  justify-content: center;
-}
-
-.app-sidebar__icon-button {
-  justify-content: center;
+.app-sidebar__collapse {
+  color: var(--text-secondary);
 }
 
 .app-shell__main {
@@ -653,38 +590,45 @@ async function handleLogout() {
 }
 
 .app-topbar {
-  display: none;
-  height: auto;
-  padding: 18px var(--content-padding) 0;
+  height: 64px;
+  padding: 16px 24px 0;
 }
 
 .app-topbar__main {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  min-height: var(--header-row-height);
-  padding: 18px 20px;
-  border-radius: 10px;
+  gap: 18px;
+  width: min(100%, var(--page-max-width));
+  height: 64px;
+  margin: 0 auto;
+  padding: 0 16px 0 14px;
+  border-radius: 18px;
   border: 1px solid var(--border-subtle);
-  background: var(--topbar-shell-bg);
-  backdrop-filter: blur(16px);
+  background: rgba(255, 255, 255, 0.9);
   box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(18px);
 }
 
 .app-topbar__lead {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 14px;
   min-width: 0;
+  flex: 1;
 }
 
-.app-topbar__copy {
-  min-width: 0;
+.app-topbar__menu-button {
+  width: 38px;
+  min-width: 38px;
+  padding: 0;
+}
+
+.app-topbar__context {
+  min-width: 112px;
 }
 
 .app-topbar__eyebrow {
-  margin-bottom: 8px;
   color: var(--accent);
   font-size: 11px;
   font-weight: 700;
@@ -692,67 +636,141 @@ async function handleLogout() {
   text-transform: uppercase;
 }
 
-.app-topbar__title {
+.app-topbar__context-title {
+  margin-top: 4px;
   color: var(--text-primary);
-  font-size: clamp(20px, 2vw, 28px);
-  font-weight: 760;
-  letter-spacing: -0.04em;
-  line-height: 1.05;
+  font-size: 14px;
+  font-weight: 700;
 }
 
-.app-topbar__subtitle {
-  margin-top: 8px;
-  max-width: 68ch;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.65;
+.app-search {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: #f8fafc;
 }
 
-.app-topbar__controls {
+.app-search__icon {
+  color: var(--text-muted);
+  font-size: 16px;
+}
+
+.app-search__input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.app-search__input::placeholder {
+  color: var(--text-muted);
+}
+
+.app-topbar__actions {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
 }
 
-.app-topbar__select {
-  width: 122px;
+.app-topbar__action {
+  color: var(--text-secondary);
 }
 
-.app-topbar__account {
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: #ffffff;
+  color: inherit;
+  cursor: pointer;
+}
+
+.user-trigger__avatar,
+.user-menu__avatar,
+.mobile-user-card__avatar {
   display: grid;
-  gap: 3px;
-  min-width: 96px;
-  text-align: right;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #2563eb 0%, #4338ca 100%);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.user-trigger__copy {
+  text-align: left;
+}
+
+.user-trigger__name,
+.user-menu__name,
+.mobile-user-card__name {
   color: var(--text-primary);
-  font-size: 13px;
-}
-
-.app-topbar__account-label {
-  color: var(--text-muted);
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
-.app-topbar__collapse-button,
-.app-topbar__menu-button,
-.app-topbar__theme-button {
-  width: 40px;
-  min-width: 40px;
-  padding: 0;
+.user-trigger__meta,
+.user-menu__sub,
+.mobile-user-card__meta {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+:deep(.user-menu) {
+  min-width: 280px;
+  padding: 8px;
+}
+
+.user-menu__profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 14px;
+}
+
+.user-menu__details {
+  display: grid;
+  gap: 8px;
+  padding: 0 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.user-menu__details div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.user-menu__details span {
+  color: var(--text-muted);
 }
 
 .app-main {
-  padding: var(--content-padding);
-  min-height: 0;
+  padding: 24px;
   overflow-x: hidden;
 }
 
 .backend-alert {
-  margin-bottom: 18px;
+  width: min(100%, var(--page-max-width));
+  margin: 0 auto 18px;
 }
 
 .mobile-drawer {
@@ -760,23 +778,30 @@ async function handleLogout() {
   min-height: 100%;
   flex-direction: column;
   gap: 18px;
-  padding: 20px;
-  background: var(--bg-subtle);
+  padding: 22px 20px;
+  background: var(--bg-base);
 }
 
-.mobile-drawer__controls {
-  display: grid;
-  gap: 10px;
+.mobile-drawer__status {
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
 }
 
 .mobile-drawer__footer {
   display: grid;
-  gap: 14px;
+  gap: 12px;
   margin-top: auto;
 }
 
-.mobile-drawer__logout {
-  width: 100%;
+.mobile-user-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
 }
 
 :deep(.app-mobile-drawer .el-drawer__body) {
@@ -785,30 +810,35 @@ async function handleLogout() {
 
 @media (max-width: 1023px) {
   .app-topbar {
-    display: block;
+    padding: 14px 16px 0;
   }
 
-  .app-topbar {
-    padding: 14px var(--content-padding-mobile) 0;
+  .app-topbar__main {
+    width: 100%;
+  }
+
+  .app-topbar__lead {
+    gap: 10px;
   }
 
   .app-main {
-    padding: var(--content-padding-mobile);
+    padding: 16px;
   }
 }
 
 @media (max-width: 767px) {
   .app-topbar__main {
-    padding: 14px 14px 16px;
+    gap: 12px;
+    padding-right: 10px;
+    padding-left: 10px;
   }
 
-  .app-topbar__title {
-    font-size: clamp(18px, 6vw, 24px);
+  .app-search {
+    min-width: 0;
   }
 
-  .app-topbar__subtitle {
-    margin-top: 6px;
-    font-size: 12px;
+  .user-trigger {
+    padding-right: 4px;
   }
 }
 </style>

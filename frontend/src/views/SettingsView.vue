@@ -1,25 +1,46 @@
-<script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+﻿<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import apiClient, { getApiErrorMessage } from "@/api/client";
 import type {
   CleanupOperation,
   CleanupVideoFileCondition,
   EventScriptTestResult,
+  PlatformProxySettings,
+  PlatformRequestSettings,
   SystemSettings,
   WebhookTestResult
 } from "@/types";
-import { outputFormatLabelMap, qualityOptionList, recordingTemplateLabelMap, saveModeLabelMap, taskStatusLabelMap } from "@/types";
+import {
+  createDefaultPlatformRequestSettingsMap,
+  outputFormatLabelMap,
+  platformOptionList,
+  qualityOptionList,
+  recordingTemplateLabelMap,
+  saveModeLabelMap,
+  taskStatusLabelMap
+} from "@/types";
 import { useAuthStore } from "@/stores/auth";
 import { useViewport } from "@/composables/useViewport";
 import { useUiPreferences } from "@/composables/useUiPreferences";
+import { useRoute } from "vue-router";
 
 type ScriptEventType = "live_started" | "live_ended" | "segment_completed";
 
+type SettingsFormModel = SystemSettings & {
+  douyinProxy: PlatformProxySettings;
+  bilibiliProxy: PlatformProxySettings;
+  huyaProxy: PlatformProxySettings;
+  douyinUserAgent: string;
+  douyinReferer: string;
+  douyinCookie: string;
+};
+
 const authStore = useAuthStore();
+const route = useRoute();
 const retentionCleanupStorageKey = "live-recorder-settings-retention-cleanup-operation-id";
 const { isMobile } = useViewport();
-const { sidebarCollapsed } = useUiPreferences();
+const { themeMode, density, sidebarCollapsed } = useUiPreferences();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -44,8 +65,14 @@ const webhookTestResult = ref<WebhookTestResult | null>(null);
 const retentionCleanupOperation = ref<CleanupOperation | null>(null);
 const loadError = ref("");
 const activeSettingTab = ref("recording");
-const qualitySupportHint = "Douyin and Bilibili support quality-based stream selection. Huya does not yet. If a target quality is unavailable, the platform falls back to the closest available option.";
+const profileDisplayName = computed(() => authStore.user?.displayName || authStore.user?.username || "管理员");
+const profileUsername = computed(() => authStore.user?.username || "--");
+const profileUserId = computed(() => authStore.user?.userId || "--");
+const profileExpiresAt = computed(() => authStore.user?.expiresAt || "--");
+const profileInitial = computed(() => profileDisplayName.value.trim().slice(0, 1).toUpperCase() || "录");
+const qualitySupportHint = "Different platforms expose different quality ladders. If a target quality is unavailable, the recorder automatically falls back to the closest stream that platform offers.";
 const qualityOptions = qualityOptionList;
+const platformRequestPlatforms = platformOptionList;
 let retentionCleanupPollTimer: number | null = null;
 
 const savebarStyle = computed(() => {
@@ -64,7 +91,7 @@ const savebarStyle = computed(() => {
   };
 });
 
-const form = reactive<SystemSettings>({
+const form = reactive<SettingsFormModel>({
   ffmpegPath: "ffmpeg",
   outputRoot: "records",
   outputDirectoryTemplate: "{platform}/{yyyy}/{MM}/{dd}/{anchor}",
@@ -99,6 +126,7 @@ const form = reactive<SystemSettings>({
   enableAutoUpload: false,
   deleteLocalFilesAfterUpload: false,
   uploadTarget: 0,
+  platformRequestSettings: createDefaultPlatformRequestSettingsMap(),
   douyinProxy: {
     enabled: false,
     proxyUrl: ""
@@ -163,6 +191,10 @@ const form = reactive<SystemSettings>({
     <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
+  <div style="margin-top: 16px;">
+    <strong>Event Script Output:</strong>
+  </div>
+  <div style="margin-top: 8px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{eventScriptOutput}}</div>
 </div>`,
   emailExceptionSubjectTemplate: "[{{appName}}] Exception: {{source}}",
   emailExceptionBodyTemplateHtml: `<div style="font-family: 'Segoe UI', 'PingFang SC', sans-serif; color: #1f2937; line-height: 1.7;">
@@ -189,6 +221,62 @@ const form = reactive<SystemSettings>({
   douyinReferer: "https://live.douyin.com/",
   douyinCookie: ""
 });
+
+function normalizePlatformRequestSettings(
+  value?: Record<string, PlatformRequestSettings> | null
+): Record<string, PlatformRequestSettings> {
+  const defaults = createDefaultPlatformRequestSettingsMap();
+
+  if (!value) {
+    return defaults;
+  }
+
+  for (const platform of platformRequestPlatforms) {
+    const current = value[platform.key];
+    if (!current) {
+      continue;
+    }
+
+    defaults[platform.key] = {
+      proxy: {
+        enabled: current.proxy?.enabled ?? defaults[platform.key].proxy.enabled,
+        proxyUrl: current.proxy?.proxyUrl ?? defaults[platform.key].proxy.proxyUrl
+      },
+      userAgent: current.userAgent ?? defaults[platform.key].userAgent,
+      referer: current.referer ?? defaults[platform.key].referer,
+      cookie: current.cookie ?? defaults[platform.key].cookie
+    };
+  }
+
+  return defaults;
+}
+
+function syncLegacyPlatformAliasesFromMap() {
+  form.douyinProxy = { ...form.platformRequestSettings.douyin.proxy };
+  form.bilibiliProxy = { ...form.platformRequestSettings.bilibili.proxy };
+  form.huyaProxy = { ...form.platformRequestSettings.huya.proxy };
+  form.douyinUserAgent = form.platformRequestSettings.douyin.userAgent;
+  form.douyinReferer = form.platformRequestSettings.douyin.referer;
+  form.douyinCookie = form.platformRequestSettings.douyin.cookie;
+}
+
+function syncPlatformRequestSettingsFromLegacyAliases() {
+  form.platformRequestSettings.douyin = {
+    ...form.platformRequestSettings.douyin,
+    proxy: { ...form.douyinProxy },
+    userAgent: form.douyinUserAgent,
+    referer: form.douyinReferer,
+    cookie: form.douyinCookie
+  };
+  form.platformRequestSettings.bilibili = {
+    ...form.platformRequestSettings.bilibili,
+    proxy: { ...form.bilibiliProxy }
+  };
+  form.platformRequestSettings.huya = {
+    ...form.platformRequestSettings.huya,
+    proxy: { ...form.huyaProxy }
+  };
+}
 
 const outputTemplateTokens = [
   "{platform}",
@@ -220,7 +308,8 @@ const emailTemplateTokens = [
   "{{liveRoomId}}",
   "{{recordTaskId}}",
   "{{taskStatus}}",
-  "{{occurredAtUtc}}"
+  "{{occurredAtUtc}}",
+  "{{eventScriptOutput}}"
 ];
 
 const webhookTemplateTokens = [
@@ -241,6 +330,7 @@ const webhookTemplateTokens = [
   "{{recordTask.status}}",
   "{{recordTask.segmentIndex}}",
   "{{recordTask.outputFilePath}}",
+  "{{eventScriptOutput}}",
   "{{report.date}}",
   "{{report.summary.activeLiveRoomCount}}",
   "{{report.summary.sessionCount}}",
@@ -285,8 +375,8 @@ const eventScriptEnvironmentExamples = [
 ];
 
 const eventScriptModeOptions = [
-  { label: "路径", value: "path" },
-  { label: "脚本文本", value: "inline" }
+  { label: "璺緞", value: "path" },
+  { label: "鑴氭湰鏂囨湰", value: "inline" }
 ];
 
 const uploadTargetOptions = [
@@ -357,7 +447,7 @@ const retentionCleanupSummary = computed(() => {
     `logs ${retentionCleanupOperation.value.deletedLogCount}`,
     `files ${retentionCleanupOperation.value.deletedFileCount}`,
     `danmaku ${retentionCleanupOperation.value.deletedDanmakuFileCount}`
-  ].join(" · ");
+  ].join(" 路 ");
 });
 const retentionCleanupWarningsPreview = computed(() => retentionCleanupOperation.value?.warnings.slice(0, 6) ?? []);
 
@@ -369,12 +459,12 @@ const canSendTestWebhook = computed(() => Boolean(form.webhookUrl.trim()));
 
 const segmentedExamplePath = computed(() => {
   const extension = form.defaultOutputFormat === 1 ? "ts" : "mp4";
-  return `Douyin/2026/04/15/主播名/221530_origin_主播名_直播标题_123456789_00001.${extension}`;
+  return `Douyin/2026/04/15/涓绘挱鍚?221530_origin_涓绘挱鍚峗鐩存挱鏍囬_123456789_00001.${extension}`;
 });
 
 const nestedSegmentedExamplePath = computed(() => {
   const extension = form.defaultOutputFormat === 1 ? "ts" : "mp4";
-  return `Douyin/origin/2026/04/15/主播名/221530_origin_主播名_直播标题_123456789/221530_origin_主播名_直播标题_123456789_00001.${extension}`;
+  return `Douyin/origin/2026/04/15/涓绘挱鍚?221530_origin_涓绘挱鍚峗鐩存挱鏍囬_123456789/221530_origin_涓绘挱鍚峗鐩存挱鏍囬_123456789_00001.${extension}`;
 });
 
 async function loadSettings() {
@@ -384,6 +474,8 @@ async function loadSettings() {
   try {
     const { data } = await apiClient.get<SystemSettings>("/settings");
     Object.assign(form, data);
+    form.platformRequestSettings = normalizePlatformRequestSettings(data.platformRequestSettings);
+    syncLegacyPlatformAliasesFromMap();
   } catch (error) {
     loadError.value = getApiErrorMessage(error, "Failed to load system settings. Please try again later.");
   } finally {
@@ -400,11 +492,11 @@ const pwdForm = reactive({
 const pwdRules = {
   currentPassword: [{ required: true, message: "Please enter the current password", trigger: "blur" }],
   newPassword: [
-    { required: true, message: "请输入新密码", trigger: "blur" },
+    { required: true, message: "璇疯緭鍏ユ柊瀵嗙爜", trigger: "blur" },
     { min: 6, message: "Password must be at least 6 characters", trigger: "blur" }
   ],
   confirmPassword: [
-    { required: true, message: "请再次输入新密码", trigger: "blur" },
+    { required: true, message: "璇峰啀娆¤緭鍏ユ柊瀵嗙爜", trigger: "blur" },
     {
       validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
         if (value !== pwdForm.newPassword) {
@@ -443,8 +535,15 @@ async function saveSettings() {
   saving.value = true;
 
   try {
-    const { data } = await apiClient.put<SystemSettings>("/settings", form);
+    syncPlatformRequestSettingsFromLegacyAliases();
+    const payload: SystemSettings = {
+      ...form,
+      platformRequestSettings: normalizePlatformRequestSettings(form.platformRequestSettings)
+    };
+    const { data } = await apiClient.put<SystemSettings>("/settings", payload);
     Object.assign(form, data);
+    form.platformRequestSettings = normalizePlatformRequestSettings(data.platformRequestSettings);
+    syncLegacyPlatformAliasesFromMap();
     ElMessage.success("Settings saved.");
   } finally {
     saving.value = false;
@@ -470,7 +569,7 @@ async function sendTestEmail() {
       emailExceptionBodyTemplateHtml: form.emailExceptionBodyTemplateHtml
     });
 
-    ElMessage.success("测试邮件已发送，请检查收件箱");
+    ElMessage.success("娴嬭瘯閭欢宸插彂閫侊紝璇锋鏌ユ敹浠剁");
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, "Failed to send test email."));
   } finally {
@@ -488,7 +587,7 @@ async function testEventScript(eventType: ScriptEventType) {
   } catch (error) {
     const result: EventScriptTestResult = {
       success: false,
-      message: getApiErrorMessage(error, "事件脚本测试失败")
+      message: getApiErrorMessage(error, "浜嬩欢鑴氭湰娴嬭瘯澶辫触")
     };
     scriptTestResults[eventType] = result;
     ElMessage.error(result.message);
@@ -512,7 +611,7 @@ async function testWebhook() {
   } catch (error) {
     const result: WebhookTestResult = {
       success: false,
-      message: getApiErrorMessage(error, "Webhook 测试失败")
+      message: getApiErrorMessage(error, "Webhook 娴嬭瘯澶辫触")
     };
     webhookTestResult.value = result;
     ElMessage.error(result.message);
@@ -529,7 +628,7 @@ async function runRetentionCleanup() {
     await startRetentionCleanupTracking(data);
     ElMessage.success("Retention cleanup background task created.");
   } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "保留清理执行失败"));
+    ElMessage.error(getApiErrorMessage(error, "淇濈暀娓呯悊鎵ц澶辫触"));
   } finally {
     runningRetentionCleanup.value = false;
   }
@@ -638,7 +737,7 @@ async function exportSettingsBackup() {
     URL.revokeObjectURL(downloadUrl);
     ElMessage.success("Settings backup exported.");
   } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "系统设置导出失败"));
+    ElMessage.error(getApiErrorMessage(error, "绯荤粺璁剧疆瀵煎嚭澶辫触"));
   } finally {
     exportingSettings.value = false;
   }
@@ -665,7 +764,7 @@ async function importSettingsBackup(event: Event) {
     Object.assign(form, data);
     ElMessage.success("Settings imported from backup.");
   } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "系统设置导入失败"));
+    ElMessage.error(getApiErrorMessage(error, "绯荤粺璁剧疆瀵煎叆澶辫触"));
   } finally {
     importingSettings.value = false;
   }
@@ -737,23 +836,45 @@ function parseDownloadFileName(contentDisposition?: string) {
   return plainMatch?.[1] ?? null;
 }
 
+async function syncSettingsHash(hash = route.hash) {
+  if (!hash) {
+    return;
+  }
+
+  if (hash === "#security") {
+    activeSettingTab.value = "security";
+  }
+
+  await nextTick();
+  document.querySelector(hash)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 onMounted(async () => {
   await loadSettings();
   await restoreRetentionCleanupTracking();
+  await syncSettingsHash();
 });
 
 onBeforeUnmount(() => {
   stopRetentionCleanupPolling();
 });
+
+watch(
+  () => route.hash,
+  (hash) => {
+    void syncSettingsHash(hash);
+  }
+);
 </script>
 
 <template>
   <div class="page-stack">
     <div class="page-header">
       <div>
+        <div class="page-kicker">系统设置</div>
         <h1 class="page-title">系统设置</h1>
         <p class="page-subtitle">
-          录制、巡检、脚本、Webhook、邮件和保留清理都集中在这里。脚本测试、Webhook 测试和邮件测试都会直接使用当前表单值，不要求先保存。
+          录制、轮询、通知、脚本和保留清理统一收口到这里。个人资料、安全与显示偏好也通过现有设置页完成管理。
         </p>
       </div>
 
@@ -774,17 +895,80 @@ onBeforeUnmount(() => {
 
     <el-alert v-if="loadError" class="page-error-alert" type="error" :closable="false" show-icon :title="loadError" />
 
+    <div class="settings-overview-grid">
+      <el-card id="profile" class="surface-card settings-overview-card" shadow="never">
+        <div class="settings-overview-card__header">
+          <div>
+            <div class="settings-overview-card__eyebrow">个人资料</div>
+            <h3 class="section-title">当前登录账户</h3>
+          </div>
+        </div>
+
+        <div class="settings-profile">
+          <div class="settings-profile__avatar">{{ profileInitial }}</div>
+          <div>
+            <div class="settings-profile__name">{{ profileDisplayName }}</div>
+            <div class="settings-profile__meta">{{ profileUsername }}</div>
+          </div>
+        </div>
+
+        <div class="settings-overview-list">
+          <div><span>用户名</span><strong>{{ profileUsername }}</strong></div>
+          <div><span>用户 ID</span><strong>{{ profileUserId }}</strong></div>
+          <div><span>邮箱</span><strong>--</strong></div>
+          <div><span>角色</span><strong>--</strong></div>
+          <div><span>当前空间</span><strong>--</strong></div>
+          <div><span>在线状态</span><strong>在线</strong></div>
+          <div><span>凭证到期</span><strong>{{ profileExpiresAt }}</strong></div>
+        </div>
+      </el-card>
+
+      <el-card id="preferences" class="surface-card settings-overview-card" shadow="never">
+        <div class="settings-overview-card__header">
+          <div>
+            <div class="settings-overview-card__eyebrow">偏好设置</div>
+            <h3 class="section-title">控制台显示偏好</h3>
+          </div>
+        </div>
+
+        <div class="settings-preferences">
+          <div class="settings-preferences__row">
+            <span>主题模式</span>
+            <el-select v-model="themeMode">
+              <el-option label="跟随系统" value="system" />
+              <el-option label="浅色" value="light" />
+              <el-option label="深色" value="dark" />
+            </el-select>
+          </div>
+          <div class="settings-preferences__row">
+            <span>显示密度</span>
+            <el-select v-model="density">
+              <el-option label="舒适密度" value="comfortable" />
+              <el-option label="紧凑密度" value="compact" />
+            </el-select>
+          </div>
+          <div class="settings-preferences__row settings-preferences__row--switch">
+            <div>
+              <strong>侧栏折叠</strong>
+              <p>继续复用当前前端偏好存储逻辑。</p>
+            </div>
+            <el-switch v-model="sidebarCollapsed" />
+          </div>
+        </div>
+      </el-card>
+    </div>
+
     <div class="settings-grid" v-loading="loading">
       <el-tabs v-model="activeSettingTab" type="border-card" class="settings-tabs">
-        <el-tab-pane label="录制" name="recording">
+        <el-tab-pane label="褰曞埗" name="recording">
       <el-card class="surface-card settings-card" shadow="never">
-        <h3 class="section-title">录制基础</h3>
+        <h3 class="section-title">褰曞埗鍩虹</h3>
         <p class="section-subtitle">Default quality, output format, segmentation, ffmpeg templates, and network tolerance settings are managed here.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="ffmpeg 路径">
+              <el-form-item label="ffmpeg 璺緞">
                 <el-input v-model="form.ffmpegPath" />
               </el-form-item>
             </el-col>
@@ -806,7 +990,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="输出格式">
+              <el-form-item label="杈撳嚭鏍煎紡">
                 <el-select v-model="form.defaultOutputFormat">
                   <el-option
                     v-for="(label, value) in outputFormatLabelMap"
@@ -818,7 +1002,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="保存模式">
+              <el-form-item label="淇濆瓨妯″紡">
                 <el-select v-model="form.saveMode">
                   <el-option
                     v-for="(label, value) in saveModeLabelMap"
@@ -830,7 +1014,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="录制模板">
+              <el-form-item label="褰曞埗妯℃澘">
                 <el-select v-model="form.recordingTemplate">
                   <el-option
                     v-for="(label, value) in recordingTemplateLabelMap"
@@ -842,7 +1026,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="分段时长（分钟）">
+              <el-form-item label="鍒嗘鏃堕暱锛堝垎閽燂級">
                 <el-input-number v-model="form.segmentDurationMinutes" :min="1" :max="720" />
               </el-form-item>
             </el-col>
@@ -852,22 +1036,22 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="MP4 转码超时（分钟）">
+              <el-form-item label="MP4 杞爜瓒呮椂锛堝垎閽燂級">
                 <el-input-number v-model="form.mp4FinalizeTimeoutMinutes" :min="1" :max="1440" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="最大重连延迟（秒）">
+              <el-form-item label="鏈€澶ч噸杩炲欢杩燂紙绉掞級">
                 <el-input-number v-model="form.reconnectDelayMaxSeconds" :min="1" :max="300" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="读写超时（毫秒）">
+              <el-form-item label="璇诲啓瓒呮椂锛堟绉掞級">
                 <el-input-number v-model="form.readWriteTimeoutMilliseconds" :min="1000" :max="60000000" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="启用 ffmpeg 自动重连">
+              <el-form-item label="鍚敤 ffmpeg 鑷姩閲嶈繛">
                 <el-switch v-model="form.enableAutoReconnect" />
               </el-form-item>
             </el-col>
@@ -880,13 +1064,13 @@ onBeforeUnmount(() => {
       </el-card>
 
       <el-card class="surface-card settings-card" shadow="never">
-        <h3 class="section-title">存储保护</h3>
+        <h3 class="section-title">瀛樺偍淇濇姢</h3>
         <p class="section-subtitle">Pause recording and MP4 finalization below the threshold, then resume once free space recovers.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="启用存储保护">
+              <el-form-item label="鍚敤瀛樺偍淇濇姢">
                 <el-switch v-model="form.enableStorageGuard" />
               </el-form-item>
             </el-col>
@@ -914,28 +1098,27 @@ onBeforeUnmount(() => {
         </el-form>
 
         <div class="helper-panel">
-          恢复阈值建议高于暂停阈值，避免磁盘空间在临界值附近反复抖动。MP4 转码会额外占用中间 TS 文件空间。
-        </div>
+          鎭㈠闃堝€煎缓璁珮浜庢殏鍋滈槇鍊硷紝閬垮厤纾佺洏绌洪棿鍦ㄤ复鐣屽€奸檮杩戝弽澶嶆姈鍔ㄣ€侻P4 杞爜浼氶澶栧崰鐢ㄤ腑闂?TS 鏂囦欢绌洪棿銆?        </div>
       </el-card>
 
       <el-card class="surface-card settings-card" shadow="never">
-        <h3 class="section-title">保留清理</h3>
+        <h3 class="section-title">淇濈暀娓呯悊</h3>
         <p class="section-subtitle">Clean up inactive sessions, tasks, results, and logs by retention age, with optional file deletion.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="8">
-              <el-form-item label="启用自动清理">
+              <el-form-item label="鍚敤鑷姩娓呯悊">
                 <el-switch v-model="form.enableRetentionCleanup" />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="保留天数">
+              <el-form-item label="淇濈暀澶╂暟">
                 <el-input-number v-model="form.retentionDays" :min="1" :max="3650" />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="删除磁盘文件">
+              <el-form-item label="鍒犻櫎纾佺洏鏂囦欢">
                 <el-switch v-model="form.retentionDeleteFiles" />
               </el-form-item>
             </el-col>
@@ -978,8 +1161,8 @@ onBeforeUnmount(() => {
         >
           <div class="test-result__title">Current cleanup task</div>
           <div class="test-result__meta">
-            Status={{ retentionCleanupStatusLabel }} ·
-            progress={{ retentionCleanupProgressText }} ·
+            Status={{ retentionCleanupStatusLabel }} 路
+            progress={{ retentionCleanupProgressText }} 路
             {{ retentionCleanupSummary }}
           </div>
           <div v-if="retentionCleanupOperation.errorMessage" class="test-result__detail">
@@ -997,13 +1180,13 @@ onBeforeUnmount(() => {
       </el-card>
 
       <el-card class="surface-card settings-card" shadow="never">
-        <h3 class="section-title">弹幕录制</h3>
+        <h3 class="section-title">寮瑰箷褰曞埗</h3>
         <p class="section-subtitle">Control parallel danmaku XML recording, non-chat event capture, and retry / polling pacing.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="启用弹幕录制">
+              <el-form-item label="鍚敤寮瑰箷褰曞埗">
                 <el-switch v-model="form.enableDanmakuRecording" />
               </el-form-item>
             </el-col>
@@ -1023,7 +1206,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="最大重试退避（秒）">
+              <el-form-item label="鏈€澶ч噸璇曢€€閬匡紙绉掞級">
                 <el-input-number
                   v-model="form.danmakuRetryDelayMaxSeconds"
                   :min="1"
@@ -1037,11 +1220,11 @@ onBeforeUnmount(() => {
       </el-card>
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">路径模板</h3>
+        <h3 class="section-title">璺緞妯℃澘</h3>
         <p class="section-subtitle">Both directory and filename templates support variables. Segmented layouts are fully controlled by the templates themselves.</p>
 
         <el-form label-position="top">
-          <el-form-item label="目录模板">
+          <el-form-item label="鐩綍妯℃澘">
             <el-input
               v-model="form.outputDirectoryTemplate"
               type="textarea"
@@ -1061,9 +1244,9 @@ onBeforeUnmount(() => {
         </el-form>
 
         <div class="example-box">
-          <div class="example-box__label">示例输出</div>
-          <div class="monospace example-box__value">默认分段：{{ segmentedExamplePath }}</div>
-          <div class="monospace example-box__value">目录模板含 {fileStem}：{{ nestedSegmentedExamplePath }}</div>
+          <div class="example-box__label">绀轰緥杈撳嚭</div>
+          <div class="monospace example-box__value">榛樿鍒嗘锛歿{ segmentedExamplePath }}</div>
+          <div class="monospace example-box__value">鐩綍妯℃澘鍚?{fileStem}锛歿{ nestedSegmentedExamplePath }}</div>
         </div>
 
         <div class="helper-panel">
@@ -1087,18 +1270,18 @@ onBeforeUnmount(() => {
         <el-tab-pane label="Polling and upload" name="polling">
 
       <el-card class="surface-card settings-card" shadow="never">
-        <h3 class="section-title">后台巡检</h3>
+        <h3 class="section-title">鍚庡彴宸℃</h3>
         <p class="section-subtitle">Control scheduled live-status checks and automatic recording starts when a room goes live.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="启用后台巡检">
+              <el-form-item label="鍚敤鍚庡彴宸℃">
                 <el-switch v-model="form.enableBackgroundPolling" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="检测到开播后自动录制">
+              <el-form-item label="妫€娴嬪埌寮€鎾悗鑷姩褰曞埗">
                 <el-switch v-model="form.autoStartRecordingOnLive" />
               </el-form-item>
             </el-col>
@@ -1111,34 +1294,34 @@ onBeforeUnmount(() => {
         </el-form>
       </el-card>
 
-      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
+      <el-card v-if="false" class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">Upload and archive</h3>
         <p class="section-subtitle">Upload video files and matching danmaku XML automatically or manually, then optionally delete local files after a successful upload.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="6">
-              <el-form-item label="启用上传">
+              <el-form-item label="鍚敤涓婁紶">
                 <el-switch v-model="form.enableFileUpload" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="自动上传">
+              <el-form-item label="鑷姩涓婁紶">
                 <el-switch v-model="form.enableAutoUpload" :disabled="!form.enableFileUpload" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="上传后删本地">
+              <el-form-item label="涓婁紶鍚庡垹鏈湴">
                 <el-switch v-model="form.deleteLocalFilesAfterUpload" :disabled="!form.enableFileUpload" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="别名用于目录">
+              <el-form-item label="鍒悕鐢ㄤ簬鐩綍">
                 <el-switch v-model="form.useAliasForStorage" />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="上传目标">
+              <el-form-item label="涓婁紶鐩爣">
                 <el-select v-model="form.uploadTarget" :disabled="!form.enableFileUpload">
                   <el-option
                     v-for="option in uploadTargetOptions"
@@ -1155,7 +1338,7 @@ onBeforeUnmount(() => {
         <div v-if="form.enableFileUpload && form.uploadTarget === 1" class="template-section">
           <div class="template-section__header">
             <div>
-              <h4 class="template-section__title">WebDAV 目标</h4>
+              <h4 class="template-section__title">WebDAV 鐩爣</h4>
               <p class="template-section__subtitle">Create remote directories from recording-relative paths and upload the video plus danmaku files.</p>
             </div>
           </div>
@@ -1168,7 +1351,7 @@ onBeforeUnmount(() => {
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="基础路径">
+                <el-form-item label="鍩虹璺緞">
                   <el-input v-model="form.webDavUpload.basePath" placeholder="/live-recorder" />
                 </el-form-item>
               </el-col>
@@ -1178,7 +1361,7 @@ onBeforeUnmount(() => {
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="密码">
+                <el-form-item label="瀵嗙爜">
                   <el-input v-model="form.webDavUpload.password" type="password" show-password />
                 </el-form-item>
               </el-col>
@@ -1189,7 +1372,7 @@ onBeforeUnmount(() => {
         <div v-if="form.enableFileUpload && form.uploadTarget === 2" class="template-section">
           <div class="template-section__header">
             <div>
-              <h4 class="template-section__title">S3 目标</h4>
+              <h4 class="template-section__title">S3 鐩爣</h4>
               <p class="template-section__subtitle">Supports custom endpoint, bucket, region, and prefix settings for object-storage compatible services.</p>
             </div>
           </div>
@@ -1212,7 +1395,7 @@ onBeforeUnmount(() => {
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="前缀">
+                <el-form-item label="鍓嶇紑">
                   <el-input v-model="form.s3Upload.prefix" placeholder="live-recorder/" />
                 </el-form-item>
               </el-col>
@@ -1236,15 +1419,14 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="helper-panel">
-          自动上传固定处理“视频文件 + 对应弹幕 XML”。只有两者都上传成功并且你打开“上传后删本地”时，系统才会清理本地文件。
-        </div>
+          鑷姩涓婁紶鍥哄畾澶勭悊鈥滆棰戞枃浠?+ 瀵瑰簲寮瑰箷 XML鈥濄€傚彧鏈変袱鑰呴兘涓婁紶鎴愬姛骞朵笖浣犳墦寮€鈥滀笂浼犲悗鍒犳湰鍦扳€濇椂锛岀郴缁熸墠浼氭竻鐞嗘湰鍦版枃浠躲€?        </div>
       </el-card>
 
-      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">平台代理</h3>
+      <el-card v-if="false" class="surface-card settings-card settings-grid__full" shadow="never">
+        <h3 class="section-title">骞冲彴浠ｇ悊</h3>
         <p class="section-subtitle">These proxies only affect platform-side status checks and stream requests, not email, webhook, or file uploads.</p>
 
-        <div class="event-script-grid">
+        <div v-if="false" class="event-script-grid">
           <div class="event-script-section">
             <div class="event-script-section__header">
               <div>
@@ -1253,7 +1435,7 @@ onBeforeUnmount(() => {
               </div>
               <el-switch v-model="form.douyinProxy.enabled" />
             </div>
-            <el-form-item label="代理地址">
+            <el-form-item label="浠ｇ悊鍦板潃">
               <el-input v-model="form.douyinProxy.proxyUrl" placeholder="http://127.0.0.1:7890" />
             </el-form-item>
           </div>
@@ -1266,7 +1448,7 @@ onBeforeUnmount(() => {
               </div>
               <el-switch v-model="form.bilibiliProxy.enabled" />
             </div>
-            <el-form-item label="代理地址">
+            <el-form-item label="浠ｇ悊鍦板潃">
               <el-input v-model="form.bilibiliProxy.proxyUrl" placeholder="http://127.0.0.1:7890" />
             </el-form-item>
           </div>
@@ -1279,7 +1461,7 @@ onBeforeUnmount(() => {
               </div>
               <el-switch v-model="form.huyaProxy.enabled" />
             </div>
-            <el-form-item label="代理地址">
+            <el-form-item label="浠ｇ悊鍦板潃">
               <el-input v-model="form.huyaProxy.proxyUrl" placeholder="http://127.0.0.1:7890" />
             </el-form-item>
           </div>
@@ -1287,18 +1469,17 @@ onBeforeUnmount(() => {
       </el-card>
 
         </el-tab-pane>
-        <el-tab-pane label="事件脚本" name="scripts">
+        <el-tab-pane label="浜嬩欢鑴氭湰" name="scripts">
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">事件脚本</h3>
+        <h3 class="section-title">浜嬩欢鑴氭湰</h3>
         <p class="section-subtitle">
-          开播、下播、分片完成时都可以执行脚本。脚本支持路径模式和直接填写文本模式；测试按钮会直接用当前表单值执行，不要求先保存。
-        </p>
+          寮€鎾€佷笅鎾€佸垎鐗囧畬鎴愭椂閮藉彲浠ユ墽琛岃剼鏈€傝剼鏈敮鎸佽矾寰勬ā寮忓拰鐩存帴濉啓鏂囨湰妯″紡锛涙祴璇曟寜閽細鐩存帴鐢ㄥ綋鍓嶈〃鍗曞€兼墽琛岋紝涓嶈姹傚厛淇濆瓨銆?        </p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="8">
-              <el-form-item label="启用事件脚本">
+              <el-form-item label="鍚敤浜嬩欢鑴氭湰">
                 <el-switch v-model="form.enableEventScripts" />
               </el-form-item>
             </el-col>
@@ -1335,14 +1516,14 @@ onBeforeUnmount(() => {
                   :disabled="!canTestScript('live_started')"
                   @click="testEventScript('live_started')"
                 >
-                  测试脚本
+                  娴嬭瘯鑴氭湰
                 </el-button>
               </div>
             </div>
-            <el-form-item v-if="form.liveStartedScriptMode === 'path'" label="脚本路径">
+            <el-form-item v-if="form.liveStartedScriptMode === 'path'" label="鑴氭湰璺緞">
               <el-input v-model="form.liveStartedScriptPath" placeholder="/app/scripts/live-started.sh" />
             </el-form-item>
-            <el-form-item v-else label="脚本文本">
+            <el-form-item v-else label="鑴氭湰鏂囨湰">
               <el-input
                 v-model="form.liveStartedScriptContent"
                 type="textarea"
@@ -1360,7 +1541,7 @@ onBeforeUnmount(() => {
                 {{ scriptTestResults.live_started?.detail }}
               </div>
               <div v-if="scriptTestResults.live_started?.customLogOutput" class="test-result__detail">
-                自定义日志输出：{{ scriptTestResults.live_started?.customLogOutput }}
+                鑷畾涔夋棩蹇楄緭鍑猴細{{ scriptTestResults.live_started?.customLogOutput }}
               </div>
             </div>
           </div>
@@ -1368,7 +1549,7 @@ onBeforeUnmount(() => {
           <div class="event-script-section">
             <div class="event-script-section__header">
               <div>
-                <h4 class="event-script-section__title">下播</h4>
+                <h4 class="event-script-section__title">涓嬫挱</h4>
                 <p class="event-script-section__subtitle">Triggered when the room changes from online back to offline.</p>
               </div>
               <div class="event-script-section__actions">
@@ -1389,14 +1570,14 @@ onBeforeUnmount(() => {
                   :disabled="!canTestScript('live_ended')"
                   @click="testEventScript('live_ended')"
                 >
-                  测试脚本
+                  娴嬭瘯鑴氭湰
                 </el-button>
               </div>
             </div>
-            <el-form-item v-if="form.liveEndedScriptMode === 'path'" label="脚本路径">
+            <el-form-item v-if="form.liveEndedScriptMode === 'path'" label="鑴氭湰璺緞">
               <el-input v-model="form.liveEndedScriptPath" placeholder="/app/scripts/live-ended.sh" />
             </el-form-item>
-            <el-form-item v-else label="脚本文本">
+            <el-form-item v-else label="鑴氭湰鏂囨湰">
               <el-input
                 v-model="form.liveEndedScriptContent"
                 type="textarea"
@@ -1414,7 +1595,7 @@ onBeforeUnmount(() => {
                 {{ scriptTestResults.live_ended?.detail }}
               </div>
               <div v-if="scriptTestResults.live_ended?.customLogOutput" class="test-result__detail">
-                自定义日志输出：{{ scriptTestResults.live_ended?.customLogOutput }}
+                鑷畾涔夋棩蹇楄緭鍑猴細{{ scriptTestResults.live_ended?.customLogOutput }}
               </div>
             </div>
           </div>
@@ -1422,7 +1603,7 @@ onBeforeUnmount(() => {
           <div class="event-script-section event-script-section--full">
             <div class="event-script-section__header">
               <div>
-                <h4 class="event-script-section__title">分片完成</h4>
+                <h4 class="event-script-section__title">鍒嗙墖瀹屾垚</h4>
                 <p class="event-script-section__subtitle">Triggered after MP4 finalization completes and the segment status becomes completed.</p>
               </div>
               <div class="event-script-section__actions">
@@ -1443,14 +1624,14 @@ onBeforeUnmount(() => {
                   :disabled="!canTestScript('segment_completed')"
                   @click="testEventScript('segment_completed')"
                 >
-                  测试脚本
+                  娴嬭瘯鑴氭湰
                 </el-button>
               </div>
             </div>
-            <el-form-item v-if="form.segmentCompletedScriptMode === 'path'" label="脚本路径">
+            <el-form-item v-if="form.segmentCompletedScriptMode === 'path'" label="鑴氭湰璺緞">
               <el-input v-model="form.segmentCompletedScriptPath" placeholder="/app/scripts/segment-completed.sh" />
             </el-form-item>
-            <el-form-item v-else label="脚本文本">
+            <el-form-item v-else label="鑴氭湰鏂囨湰">
               <el-input
                 v-model="form.segmentCompletedScriptContent"
                 type="textarea"
@@ -1468,7 +1649,7 @@ onBeforeUnmount(() => {
                 {{ scriptTestResults.segment_completed?.detail }}
               </div>
               <div v-if="scriptTestResults.segment_completed?.customLogOutput" class="test-result__detail">
-                自定义日志输出：{{ scriptTestResults.segment_completed?.customLogOutput }}
+                鑷畾涔夋棩蹇楄緭鍑猴細{{ scriptTestResults.segment_completed?.customLogOutput }}
               </div>
             </div>
           </div>
@@ -1512,26 +1693,26 @@ onBeforeUnmount(() => {
       </el-card>
 
         </el-tab-pane>
-        <el-tab-pane label="通知" name="notifications">
+        <el-tab-pane label="閫氱煡" name="notifications">
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">Webhook 通知</h3>
+        <h3 class="section-title">Webhook 閫氱煡</h3>
         <p class="section-subtitle">Send fixed JSON POST payloads with custom headers. Currently only live-started and exception events are sent.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="6">
-              <el-form-item label="启用 Webhook">
+              <el-form-item label="鍚敤 Webhook">
                 <el-switch v-model="form.enableWebhookNotification" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="开播通知">
+              <el-form-item label="寮€鎾€氱煡">
                 <el-switch v-model="form.notifyWebhookOnLiveStarted" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="异常通知">
+              <el-form-item label="寮傚父閫氱煡">
                 <el-switch v-model="form.notifyWebhookOnException" />
               </el-form-item>
             </el-col>
@@ -1548,7 +1729,7 @@ onBeforeUnmount(() => {
             </el-col>
 
             <el-col :span="24">
-              <el-form-item label="自定义请求头">
+              <el-form-item label="鑷畾涔夎姹傚ご">
                 <el-input
                   v-model="form.webhookHeaders"
                   type="textarea"
@@ -1558,27 +1739,27 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="自定义 JSON Body 模板">
+              <el-form-item label="鑷畾涔?JSON Body 妯℃澘">
                 <el-input
                   v-model="form.webhookBodyTemplate"
                   type="textarea"
                   :rows="8"
-                  placeholder="{&#10;  &quot;event&quot;: &quot;{{eventType}}&quot;,&#10;  &quot;summary&quot;: &quot;{{summary}}&quot;,&#10;  &quot;roomId&quot;: &quot;{{liveRoom.roomId}}&quot;&#10;}"
+                  placeholder="{&#10;  &quot;event&quot;: &quot;{{eventType}}&quot;,&#10;  &quot;summary&quot;: &quot;{{summary}}&quot;,&#10;  &quot;roomId&quot;: &quot;{{liveRoom.roomId}}&quot;,&#10;  &quot;eventScriptOutput&quot;: &quot;{{eventScriptOutput}}&quot;&#10;}"
                 />
               </el-form-item>
             </el-col>
           </el-row>
         </el-form>
         <div class="template-help">
-          <div class="template-help__label">Webhook 变量</div>
+          <div class="template-help__label">Webhook 鍙橀噺</div>
           <div class="token-list">
             <span v-for="token in webhookTemplateTokens" :key="token" class="token-chip">{{ token }}</span>
           </div>
         </div>
 
         <div class="action-strip">
-          <div class="helper-text">The test sends a sample live_started payload using the current URL, headers, and timeout values from this form.</div>
-          <el-button :loading="testingWebhook" :disabled="!canSendTestWebhook" @click="testWebhook">测试 Webhook</el-button>
+          <div class="helper-text">The test sends a sample live_started payload, including sample event script output, using the current URL, headers, and timeout values from this form.</div>
+          <el-button :loading="testingWebhook" :disabled="!canSendTestWebhook" @click="testWebhook">娴嬭瘯 Webhook</el-button>
         </div>
 
         <div v-if="webhookTestResult" class="test-result" :class="webhookTestResult.success ? 'test-result--success' : 'test-result--warning'">
@@ -1588,18 +1769,18 @@ onBeforeUnmount(() => {
       </el-card>
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">邮件通知</h3>
+        <h3 class="section-title">閭欢閫氱煡</h3>
         <p class="section-subtitle">Configure SMTP plus HTML templates for live-started and exception alerts. Tests use the current unsaved form values directly.</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
             <el-col :span="6">
-              <el-form-item label="启用邮件通知">
+              <el-form-item label="鍚敤閭欢閫氱煡">
                 <el-switch v-model="form.enableEmailNotification" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="启用 SSL">
+              <el-form-item label="鍚敤 SSL">
                 <el-switch v-model="form.emailUseSsl" />
               </el-form-item>
             </el-col>
@@ -1609,7 +1790,7 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="异常提醒">
+              <el-form-item label="寮傚父鎻愰啋">
                 <el-switch v-model="form.notifyOnException" />
               </el-form-item>
             </el-col>
@@ -1636,12 +1817,12 @@ onBeforeUnmount(() => {
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="SMTP 密码">
+              <el-form-item label="SMTP 瀵嗙爜">
                 <el-input v-model="form.emailPassword" type="password" show-password />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="发件地址">
+              <el-form-item label="鍙戜欢鍦板潃">
                 <el-input v-model="form.emailFromAddress" placeholder="noreply@example.com" />
               </el-form-item>
             </el-col>
@@ -1652,7 +1833,7 @@ onBeforeUnmount(() => {
                   v-model="form.emailToAddresses"
                   type="textarea"
                   :rows="3"
-                  placeholder="多个地址可用逗号、分号或换行分隔"
+                  placeholder="澶氫釜鍦板潃鍙敤閫楀彿銆佸垎鍙锋垨鎹㈣鍒嗛殧"
                 />
               </el-form-item>
             </el-col>
@@ -1662,15 +1843,15 @@ onBeforeUnmount(() => {
                 <div class="template-section__header">
                   <div>
                     <h4 class="template-section__title">Live started template</h4>
-                    <p class="template-section__subtitle">Subject templates render plain text, while the body template supports HTML.</p>
+                    <p class="template-section__subtitle">Subject templates render plain text, while the body template supports HTML and can include event script output placeholders.</p>
                   </div>
                 </div>
 
-                <el-form-item label="主题模板">
+                <el-form-item label="涓婚妯℃澘">
                   <el-input v-model="form.emailLiveStartedSubjectTemplate" />
                 </el-form-item>
 
-                <el-form-item label="HTML 正文模板">
+                <el-form-item label="HTML 姝ｆ枃妯℃澘">
                   <el-input v-model="form.emailLiveStartedBodyTemplateHtml" type="textarea" :rows="10" />
                 </el-form-item>
               </div>
@@ -1680,16 +1861,16 @@ onBeforeUnmount(() => {
               <div class="template-section">
                 <div class="template-section__header">
                   <div>
-                    <h4 class="template-section__title">异常提醒模板</h4>
-                    <p class="template-section__subtitle">Exception emails inject source, summary, detail, and task context values into the HTML body.</p>
+                    <h4 class="template-section__title">寮傚父鎻愰啋妯℃澘</h4>
+                    <p class="template-section__subtitle">Exception emails inject source, summary, detail, task context values, and optional event script output into the HTML body.</p>
                   </div>
                 </div>
 
-                <el-form-item label="主题模板">
+                <el-form-item label="涓婚妯℃澘">
                   <el-input v-model="form.emailExceptionSubjectTemplate" />
                 </el-form-item>
 
-                <el-form-item label="HTML 正文模板">
+                <el-form-item label="HTML 姝ｆ枃妯℃澘">
                   <el-input v-model="form.emailExceptionBodyTemplateHtml" type="textarea" :rows="12" />
                 </el-form-item>
               </div>
@@ -1705,21 +1886,20 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="helper-panel">
-          邮件模板里的 <code v-pre>{{detectedAtUtc}}</code> 和 <code v-pre>{{occurredAtUtc}}</code> 字段名保持不变，但实际渲染值已经统一改成北京时间（UTC+8）。
-        </div>
+          閭欢妯℃澘閲岀殑 <code v-pre>{{detectedAtUtc}}</code> 鍜?<code v-pre>{{occurredAtUtc}}</code> 瀛楁鍚嶄繚鎸佷笉鍙橈紝浣嗗疄闄呮覆鏌撳€煎凡缁忕粺涓€鏀规垚鍖椾含鏃堕棿锛圲TC+8锛夈€? <code v-pre>{{eventScriptOutput}}</code> 鍒欏搴旇剼鏈€氳繃鑷畾涔夋棩蹇楁枃浠惰緭鍑虹殑鏂囨湰鍐呭銆?        </div>
 
         <div class="action-strip">
           <div class="helper-text">Sending a test email does not save settings. The email renders both the live-started and exception template examples.</div>
-          <el-button :loading="testingEmail" :disabled="!canSendTestEmail" @click="sendTestEmail">测试邮件</el-button>
+          <el-button :loading="testingEmail" :disabled="!canSendTestEmail" @click="sendTestEmail">娴嬭瘯閭欢</el-button>
         </div>
       </el-card>
 
         </el-tab-pane>
         <el-tab-pane label="Security and platform" name="security">
 
-      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">Administrator password</h3>
-        <p class="section-subtitle">Change the password of the currently signed-in account. The new password takes effect immediately.</p>
+      <el-card id="security" class="surface-card settings-card settings-grid__full" shadow="never">
+        <h3 class="section-title">账号安全</h3>
+        <p class="section-subtitle">复用现有修改密码逻辑，保存后立即对当前登录账户生效。</p>
 
         <el-form
           ref="pwdFormRef"
@@ -1731,10 +1911,10 @@ onBeforeUnmount(() => {
           <el-form-item label="当前密码" prop="currentPassword">
             <el-input v-model="pwdForm.currentPassword" type="password" show-password />
           </el-form-item>
-          <el-form-item label="New password" prop="newPassword">
+          <el-form-item label="新密码" prop="newPassword">
             <el-input v-model="pwdForm.newPassword" type="password" show-password />
           </el-form-item>
-          <el-form-item label="Confirm new password" prop="confirmPassword">
+          <el-form-item label="确认新密码" prop="confirmPassword">
             <el-input v-model="pwdForm.confirmPassword" type="password" show-password />
           </el-form-item>
           <el-button type="primary" :loading="changingPassword" @click="changePassword">修改密码</el-button>
@@ -1742,6 +1922,59 @@ onBeforeUnmount(() => {
       </el-card>
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
+        <h3 class="section-title">Platform request settings</h3>
+        <p class="section-subtitle">Configure independent proxy, User-Agent, Referer, and Cookie values for each platform.</p>
+
+        <div class="event-script-grid">
+          <div
+            v-for="platform in platformRequestPlatforms"
+            :key="platform.key"
+            class="event-script-section event-script-section--full"
+          >
+            <div class="event-script-section__header">
+              <div>
+                <h4 class="event-script-section__title">{{ platform.label }}</h4>
+                <p class="event-script-section__subtitle">
+                  These settings apply only to {{ platform.label }} status checks and stream requests.
+                </p>
+              </div>
+              <el-switch v-model="form.platformRequestSettings[platform.key].proxy.enabled" />
+            </div>
+
+            <el-form label-position="top">
+              <el-form-item label="Proxy URL">
+                <el-input
+                  v-model="form.platformRequestSettings[platform.key].proxy.proxyUrl"
+                  placeholder="http://127.0.0.1:7890"
+                />
+              </el-form-item>
+
+              <el-form-item label="User-Agent">
+                <el-input
+                  v-model="form.platformRequestSettings[platform.key].userAgent"
+                  type="textarea"
+                  :rows="2"
+                />
+              </el-form-item>
+
+              <el-form-item label="Referer">
+                <el-input v-model="form.platformRequestSettings[platform.key].referer" />
+              </el-form-item>
+
+              <el-form-item label="Cookie">
+                <el-input
+                  v-model="form.platformRequestSettings[platform.key].cookie"
+                  type="textarea"
+                  :rows="3"
+                  placeholder="Optional cookies for this platform only"
+                />
+              </el-form-item>
+            </el-form>
+          </div>
+        </div>
+      </el-card>
+
+      <el-card v-if="false" class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">Douyin request headers</h3>
         <p class="section-subtitle">These disguise parameters are used for both Douyin API requests and ffmpeg stream input when troubleshooting stream access checks.</p>
 
@@ -1759,7 +1992,7 @@ onBeforeUnmount(() => {
               v-model="form.douyinCookie"
               type="textarea"
               :rows="4"
-              placeholder="可粘贴 ttwid、msToken 等 Cookie"
+              placeholder="鍙矘璐?ttwid銆乵sToken 绛?Cookie"
             />
           </el-form-item>
         </el-form>
@@ -1771,10 +2004,10 @@ onBeforeUnmount(() => {
     <div class="settings-savebar" :style="savebarStyle">
       <div class="settings-savebar__content">
         <div class="settings-savebar__copy">
-          <div class="settings-savebar__title">当前修改不会自动保存</div>
+          <div class="settings-savebar__title">褰撳墠淇敼涓嶄細鑷姩淇濆瓨</div>
           <div class="settings-savebar__subtitle">You can save the current settings from anywhere on this page.</div>
         </div>
-        <el-button type="primary" :loading="saving" @click="saveSettings">保存设置</el-button>
+        <el-button type="primary" :loading="saving" @click="saveSettings">淇濆瓨璁剧疆</el-button>
       </div>
     </div>
   </div>
@@ -1797,6 +2030,123 @@ onBeforeUnmount(() => {
 
 .settings-import-input {
   display: none;
+}
+
+.settings-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.settings-overview-card :deep(.el-card__body) {
+  display: grid;
+  gap: 18px;
+}
+
+.settings-overview-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-overview-card__eyebrow {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.settings-profile {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.settings-profile__avatar {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #2563eb 0%, #4338ca 100%);
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.settings-profile__name {
+  color: var(--text-primary);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.settings-profile__meta {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.settings-overview-list {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-overview-list div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.settings-overview-list span {
+  color: var(--text-muted);
+}
+
+.settings-overview-list strong {
+  color: var(--text-primary);
+}
+
+.settings-preferences {
+  display: grid;
+  gap: 14px;
+}
+
+.settings-preferences__row {
+  display: grid;
+  gap: 8px;
+}
+
+.settings-preferences__row > span,
+.settings-preferences__row strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.settings-preferences__row--switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
+}
+
+.settings-preferences__row--switch p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
 }
 
 .settings-grid {
@@ -2178,6 +2528,10 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 960px) {
+  .settings-overview-grid {
+    grid-template-columns: 1fr;
+  }
+
   .event-script-grid {
     grid-template-columns: 1fr;
   }
