@@ -1,5 +1,7 @@
-using LiveRecorder.Domain.Enums;
+using System.Text.Json.Serialization;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Models.Cleanup;
+using LiveRecorder.Domain.Enums;
 
 namespace LiveRecorder.Application.Models.Settings;
 
@@ -15,6 +17,41 @@ public sealed class PlatformProxySettingsDto
     public bool Enabled { get; set; }
 
     public string ProxyUrl { get; set; } = string.Empty;
+}
+
+public sealed class PlatformRequestSettingsDto
+{
+    public PlatformProxySettingsDto Proxy { get; set; } = new();
+
+    public string UserAgent { get; set; } = string.Empty;
+
+    public string Referer { get; set; } = string.Empty;
+
+    public string Cookie { get; set; } = string.Empty;
+
+    public static PlatformRequestSettingsDto CreateDefault(LivePlatformType platformType)
+    {
+        var definition = LivePlatformCatalog.Get(platformType);
+        return new PlatformRequestSettingsDto
+        {
+            Proxy = new PlatformProxySettingsDto(),
+            UserAgent = definition.DefaultUserAgent,
+            Referer = definition.DefaultReferer,
+            Cookie = string.Empty
+        };
+    }
+
+    public PlatformRequestSettingsDto Clone() => new()
+    {
+        Proxy = new PlatformProxySettingsDto
+        {
+            Enabled = Proxy.Enabled,
+            ProxyUrl = Proxy.ProxyUrl
+        },
+        UserAgent = UserAgent,
+        Referer = Referer,
+        Cookie = Cookie
+    };
 }
 
 public sealed class WebDavUploadSettingsDto
@@ -105,11 +142,8 @@ public sealed class SystemSettingsDto
 
     public UploadTargetType UploadTarget { get; set; } = UploadTargetType.None;
 
-    public PlatformProxySettingsDto DouyinProxy { get; set; } = new();
-
-    public PlatformProxySettingsDto BilibiliProxy { get; set; } = new();
-
-    public PlatformProxySettingsDto HuyaProxy { get; set; } = new();
+    public IDictionary<string, PlatformRequestSettingsDto> PlatformRequestSettings { get; set; } =
+        CreatePlatformRequestSettingsMap();
 
     public WebDavUploadSettingsDto WebDavUpload { get; set; } = new();
 
@@ -189,6 +223,10 @@ public sealed class SystemSettingsDto
     <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
+  <div style="margin-top: 16px;">
+    <strong>Event Script Output:</strong>
+  </div>
+  <div style="margin-top: 8px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{eventScriptOutput}}</div>
 </div>
 """;
 
@@ -224,12 +262,93 @@ public sealed class SystemSettingsDto
 
     public bool NotifyWebhookOnException { get; set; } = true;
 
-    public string DouyinUserAgent { get; set; } =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
+    [JsonIgnore]
+    public PlatformProxySettingsDto DouyinProxy
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).Proxy;
+        set => SetPlatformProxy(LivePlatformType.Douyin, value);
+    }
 
-    public string DouyinReferer { get; set; } = "https://live.douyin.com/";
+    [JsonIgnore]
+    public PlatformProxySettingsDto BilibiliProxy
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Bilibili).Proxy;
+        set => SetPlatformProxy(LivePlatformType.Bilibili, value);
+    }
 
-    public string DouyinCookie { get; set; } = string.Empty;
+    [JsonIgnore]
+    public PlatformProxySettingsDto HuyaProxy
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Huya).Proxy;
+        set => SetPlatformProxy(LivePlatformType.Huya, value);
+    }
+
+    [JsonIgnore]
+    public string DouyinUserAgent
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).UserAgent;
+        set => UpdatePlatformRequestSettings(LivePlatformType.Douyin, settings => settings.UserAgent = value?.Trim() ?? string.Empty);
+    }
+
+    [JsonIgnore]
+    public string DouyinReferer
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).Referer;
+        set => UpdatePlatformRequestSettings(LivePlatformType.Douyin, settings => settings.Referer = value?.Trim() ?? string.Empty);
+    }
+
+    [JsonIgnore]
+    public string DouyinCookie
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).Cookie;
+        set => UpdatePlatformRequestSettings(LivePlatformType.Douyin, settings => settings.Cookie = value?.Trim() ?? string.Empty);
+    }
+
+    public PlatformRequestSettingsDto GetPlatformRequestSettings(LivePlatformType platformType)
+    {
+        var platformKey = LivePlatformCatalog.GetKey(platformType);
+        if (!PlatformRequestSettings.TryGetValue(platformKey, out var settings) || settings is null)
+        {
+            settings = PlatformRequestSettingsDto.CreateDefault(platformType);
+            PlatformRequestSettings[platformKey] = settings;
+        }
+
+        settings.Proxy ??= new PlatformProxySettingsDto();
+        settings.UserAgent = string.IsNullOrWhiteSpace(settings.UserAgent)
+            ? LivePlatformCatalog.Get(platformType).DefaultUserAgent
+            : settings.UserAgent.Trim();
+        settings.Referer = string.IsNullOrWhiteSpace(settings.Referer)
+            ? LivePlatformCatalog.Get(platformType).DefaultReferer
+            : settings.Referer.Trim();
+        settings.Cookie = settings.Cookie?.Trim() ?? string.Empty;
+        settings.Proxy.ProxyUrl = settings.Proxy.ProxyUrl?.Trim() ?? string.Empty;
+        return settings;
+    }
+
+    public static Dictionary<string, PlatformRequestSettingsDto> CreatePlatformRequestSettingsMap()
+    {
+        return LivePlatformCatalog.All.ToDictionary(
+            static item => item.Key,
+            static item => PlatformRequestSettingsDto.CreateDefault(item.Type),
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void SetPlatformProxy(LivePlatformType platformType, PlatformProxySettingsDto? proxy)
+    {
+        UpdatePlatformRequestSettings(
+            platformType,
+            settings =>
+            {
+                settings.Proxy = proxy ?? new PlatformProxySettingsDto();
+                settings.Proxy.ProxyUrl = settings.Proxy.ProxyUrl?.Trim() ?? string.Empty;
+            });
+    }
+
+    private void UpdatePlatformRequestSettings(LivePlatformType platformType, Action<PlatformRequestSettingsDto> update)
+    {
+        var settings = GetPlatformRequestSettings(platformType);
+        update(settings);
+    }
 }
 
 public sealed class UpdateSystemSettingsRequest
@@ -292,11 +411,8 @@ public sealed class UpdateSystemSettingsRequest
 
     public UploadTargetType UploadTarget { get; set; } = UploadTargetType.None;
 
-    public PlatformProxySettingsDto DouyinProxy { get; set; } = new();
-
-    public PlatformProxySettingsDto BilibiliProxy { get; set; } = new();
-
-    public PlatformProxySettingsDto HuyaProxy { get; set; } = new();
+    public IDictionary<string, PlatformRequestSettingsDto> PlatformRequestSettings { get; set; } =
+        SystemSettingsDto.CreatePlatformRequestSettingsMap();
 
     public WebDavUploadSettingsDto WebDavUpload { get; set; } = new();
 
@@ -376,6 +492,10 @@ public sealed class UpdateSystemSettingsRequest
     <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
+  <div style="margin-top: 16px;">
+    <strong>Event Script Output:</strong>
+  </div>
+  <div style="margin-top: 8px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{eventScriptOutput}}</div>
 </div>
 """;
 
@@ -411,12 +531,85 @@ public sealed class UpdateSystemSettingsRequest
 
     public bool NotifyWebhookOnException { get; set; } = true;
 
-    public string DouyinUserAgent { get; set; } =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
+    [JsonIgnore]
+    public PlatformProxySettingsDto DouyinProxy
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).Proxy;
+        set => SetPlatformProxy(LivePlatformType.Douyin, value);
+    }
 
-    public string DouyinReferer { get; set; } = "https://live.douyin.com/";
+    [JsonIgnore]
+    public PlatformProxySettingsDto BilibiliProxy
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Bilibili).Proxy;
+        set => SetPlatformProxy(LivePlatformType.Bilibili, value);
+    }
 
-    public string DouyinCookie { get; set; } = string.Empty;
+    [JsonIgnore]
+    public PlatformProxySettingsDto HuyaProxy
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Huya).Proxy;
+        set => SetPlatformProxy(LivePlatformType.Huya, value);
+    }
+
+    [JsonIgnore]
+    public string DouyinUserAgent
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).UserAgent;
+        set => UpdatePlatformRequestSettings(LivePlatformType.Douyin, settings => settings.UserAgent = value?.Trim() ?? string.Empty);
+    }
+
+    [JsonIgnore]
+    public string DouyinReferer
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).Referer;
+        set => UpdatePlatformRequestSettings(LivePlatformType.Douyin, settings => settings.Referer = value?.Trim() ?? string.Empty);
+    }
+
+    [JsonIgnore]
+    public string DouyinCookie
+    {
+        get => GetPlatformRequestSettings(LivePlatformType.Douyin).Cookie;
+        set => UpdatePlatformRequestSettings(LivePlatformType.Douyin, settings => settings.Cookie = value?.Trim() ?? string.Empty);
+    }
+
+    public PlatformRequestSettingsDto GetPlatformRequestSettings(LivePlatformType platformType)
+    {
+        var platformKey = LivePlatformCatalog.GetKey(platformType);
+        if (!PlatformRequestSettings.TryGetValue(platformKey, out var settings) || settings is null)
+        {
+            settings = PlatformRequestSettingsDto.CreateDefault(platformType);
+            PlatformRequestSettings[platformKey] = settings;
+        }
+
+        settings.Proxy ??= new PlatformProxySettingsDto();
+        settings.UserAgent = string.IsNullOrWhiteSpace(settings.UserAgent)
+            ? LivePlatformCatalog.Get(platformType).DefaultUserAgent
+            : settings.UserAgent.Trim();
+        settings.Referer = string.IsNullOrWhiteSpace(settings.Referer)
+            ? LivePlatformCatalog.Get(platformType).DefaultReferer
+            : settings.Referer.Trim();
+        settings.Cookie = settings.Cookie?.Trim() ?? string.Empty;
+        settings.Proxy.ProxyUrl = settings.Proxy.ProxyUrl?.Trim() ?? string.Empty;
+        return settings;
+    }
+
+    private void SetPlatformProxy(LivePlatformType platformType, PlatformProxySettingsDto? proxy)
+    {
+        UpdatePlatformRequestSettings(
+            platformType,
+            settings =>
+            {
+                settings.Proxy = proxy ?? new PlatformProxySettingsDto();
+                settings.Proxy.ProxyUrl = settings.Proxy.ProxyUrl?.Trim() ?? string.Empty;
+            });
+    }
+
+    private void UpdatePlatformRequestSettings(LivePlatformType platformType, Action<PlatformRequestSettingsDto> update)
+    {
+        var settings = GetPlatformRequestSettings(platformType);
+        update(settings);
+    }
 }
 
 public sealed class SendTestEmailRequest
@@ -451,6 +644,10 @@ public sealed class SendTestEmailRequest
     <li><strong>Detected At (Beijing Time):</strong> {{detectedAtUtc}}</li>
   </ul>
   <p><strong>Source URL:</strong> <a href="{{sourceUrl}}">{{sourceUrl}}</a></p>
+  <div style="margin-top: 16px;">
+    <strong>Event Script Output:</strong>
+  </div>
+  <div style="margin-top: 8px; padding: 12px 14px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap;">{{eventScriptOutput}}</div>
 </div>
 """;
 
@@ -484,6 +681,17 @@ public sealed class TestEventScriptRequest
     public string ScriptContent { get; set; } = string.Empty;
 
     public int TimeoutSeconds { get; set; } = 60;
+}
+
+public sealed class EventScriptExecutionResultDto
+{
+    public bool Success { get; init; }
+
+    public required string Message { get; init; }
+
+    public string? Detail { get; init; }
+
+    public string? CustomLogOutput { get; init; }
 }
 
 public sealed class EventScriptTestResultDto

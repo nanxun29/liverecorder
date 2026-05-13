@@ -1,5 +1,6 @@
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Abstractions.Notifications;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Models.Settings;
@@ -7,6 +8,7 @@ using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using System.Text;
 using System.Text.Json;
+using LiveRecorder.Domain.Enums;
 
 namespace LiveRecorder.WebApi.Controllers;
 
@@ -61,12 +63,13 @@ public sealed class SettingsController : ControllerBase
 
     [HttpPost("import")]
     public async Task<ActionResult<SystemSettingsDto>> Import(
-        [FromBody] SystemSettingsDto request,
+        [FromBody] JsonElement request,
         CancellationToken cancellationToken)
     {
-        var payload = JsonSerializer.Serialize(request);
+        var payload = request.GetRawText();
         var updateRequest = JsonSerializer.Deserialize<UpdateSystemSettingsRequest>(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))
             ?? throw new InvalidOperationException("Unable to deserialize imported settings.");
+        ApplyLegacyPlatformSettings(request, updateRequest);
         return Ok(await _systemSettingsService.UpdateAsync(updateRequest, cancellationToken));
     }
 
@@ -97,5 +100,60 @@ public sealed class SettingsController : ControllerBase
         var operation = await _retentionCleanupService.TryEnqueueAsync(ignoreEnabledSetting: true, cancellationToken: cancellationToken)
             ?? throw new InvalidOperationException("Retention cleanup is disabled.");
         return Ok(operation);
+    }
+
+    private static void ApplyLegacyPlatformSettings(JsonElement root, UpdateSystemSettingsRequest request)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        MergeLegacyProxy(root, request, "douyinProxy", LivePlatformType.Douyin);
+        MergeLegacyProxy(root, request, "bilibiliProxy", LivePlatformType.Bilibili);
+        MergeLegacyProxy(root, request, "huyaProxy", LivePlatformType.Huya);
+        MergeLegacyString(root, request, "douyinUserAgent", LivePlatformType.Douyin, static (settings, value) => settings.UserAgent = value);
+        MergeLegacyString(root, request, "douyinReferer", LivePlatformType.Douyin, static (settings, value) => settings.Referer = value);
+        MergeLegacyString(root, request, "douyinCookie", LivePlatformType.Douyin, static (settings, value) => settings.Cookie = value);
+    }
+
+    private static void MergeLegacyProxy(
+        JsonElement root,
+        UpdateSystemSettingsRequest request,
+        string propertyName,
+        LivePlatformType platformType)
+    {
+        if (!root.TryGetProperty(propertyName, out var proxyElement) || proxyElement.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var target = request.GetPlatformRequestSettings(platformType);
+        if (proxyElement.TryGetProperty("enabled", out var enabledElement) &&
+            enabledElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            target.Proxy.Enabled = enabledElement.GetBoolean();
+        }
+
+        if (proxyElement.TryGetProperty("proxyUrl", out var urlElement) &&
+            urlElement.ValueKind == JsonValueKind.String)
+        {
+            target.Proxy.ProxyUrl = urlElement.GetString()?.Trim() ?? string.Empty;
+        }
+    }
+
+    private static void MergeLegacyString(
+        JsonElement root,
+        UpdateSystemSettingsRequest request,
+        string propertyName,
+        LivePlatformType platformType,
+        Action<PlatformRequestSettingsDto, string> applyValue)
+    {
+        if (!root.TryGetProperty(propertyName, out var valueElement) || valueElement.ValueKind != JsonValueKind.String)
+        {
+            return;
+        }
+
+        applyValue(request.GetPlatformRequestSettings(platformType), valueElement.GetString()?.Trim() ?? string.Empty);
     }
 }

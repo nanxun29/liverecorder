@@ -14,6 +14,8 @@ public interface ILiveDanmakuAdapter
 public interface ILiveDanmakuAdapterFactory
 {
     ILiveDanmakuAdapter GetByPlatform(LivePlatformType platformType);
+
+    ILiveDanmakuAdapter? TryGetByPlatform(LivePlatformType platformType);
 }
 
 public interface ILiveDanmakuConnection : IAsyncDisposable

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Security.Authentication;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Domain.Enums;
@@ -54,15 +55,14 @@ public sealed class PlatformHttpClientFactory
 
     private static IWebProxy? BuildProxy(LivePlatformType platform, SystemSettingsDto settings)
     {
-        var proxySettings = platform switch
+        if (!LivePlatformCatalog.TryGet(platform, out _))
         {
-            LivePlatformType.Douyin => settings.DouyinProxy,
-            LivePlatformType.Bilibili => settings.BilibiliProxy,
-            LivePlatformType.Huya => settings.HuyaProxy,
-            _ => null
-        };
+            return null;
+        }
 
-        if (proxySettings is null || !proxySettings.Enabled || string.IsNullOrWhiteSpace(proxySettings.ProxyUrl))
+        var proxySettings = settings.GetPlatformRequestSettings(platform).Proxy;
+
+        if (!proxySettings.Enabled || string.IsNullOrWhiteSpace(proxySettings.ProxyUrl))
         {
             return null;
         }

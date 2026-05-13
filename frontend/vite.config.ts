@@ -1,9 +1,13 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import VueDevTools from "vite-plugin-vue-devtools";
 import path from "node:path";
 
-export default defineConfig({
-  plugins: [vue()],
+export default defineConfig(({ command }) => ({
+  plugins: [
+    ...(command === "serve" ? [VueDevTools()] : []),
+    vue()
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src")
@@ -42,4 +46,4 @@ export default defineConfig({
       }
     }
   }
-});
+}));
