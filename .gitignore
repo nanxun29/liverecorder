@@ -5,6 +5,7 @@
 **/*.suo
 frontend/node_modules/
 frontend/dist/
+.codex-temp/
 build.log
 webapi-build.log
 webapi-build-no-restore.log
