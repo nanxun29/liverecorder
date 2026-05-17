@@ -11,6 +11,8 @@ webapi-build.log
 webapi-build-no-restore.log
 artifacts/
 data/
+!mobile/lib/features/live_recorder/data/
+!mobile/lib/features/live_recorder/data/**
 records/
 docker-data/
 src/LiveRecorder.WebApi/data/
