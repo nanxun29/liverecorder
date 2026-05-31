@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Abstractions.Logging;
 using LiveRecorder.Application.Abstractions.Notifications;
@@ -360,6 +361,9 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                     dbContext,
                     ffmpegService,
                     logService,
+                    emailNotificationService,
+                    webhookNotificationService,
+                    liveRoom,
                     liveRoom.Id,
                     pauseCheck.Message,
                     cancellationToken);
@@ -589,6 +593,9 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
         LiveRecorderDbContext dbContext,
         IFfmpegService ffmpegService,
         ISystemLogService logService,
+        IEmailNotificationService emailNotificationService,
+        IWebhookNotificationService webhookNotificationService,
+        Domain.Entities.LiveRoom liveRoom,
         Guid liveRoomId,
         string detail,
         CancellationToken cancellationToken)
@@ -600,8 +607,13 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                             item.Status == RecordSessionStatus.Stopping))
             .ToListAsync(cancellationToken);
 
+        var affectedSessionCount = 0;
+        var forcedStopCount = 0;
+
         foreach (var activeSession in activeSessions.OrderBy(static item => item.CreatedAt))
         {
+            affectedSessionCount++;
+
             await logService.WriteAsync(
                 SystemLogLevel.Warning,
                 "Storage",
@@ -628,12 +640,32 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                         liveRoomId,
                         activeSession.Id,
                         cancellationToken: cancellationToken);
+                    forcedStopCount++;
                     await ffmpegService.KillAndWaitAsync(activeSession.Id, OfflineForcedStopTimeout, cancellationToken);
                 }
             }
 
             await ffmpegService.TryReconcileInactiveSessionAsync(activeSession.Id, cancellationToken);
         }
+
+        if (affectedSessionCount <= 0)
+        {
+            return;
+        }
+
+        var notificationDetail = BuildLowStorageNotificationDetail(liveRoom, affectedSessionCount, forcedStopCount, detail);
+        await emailNotificationService.SendExceptionAsync(
+            "StorageGuard",
+            "Low storage paused active recording sessions.",
+            notificationDetail,
+            liveRoom,
+            cancellationToken: cancellationToken);
+        await webhookNotificationService.SendExceptionAsync(
+            "StorageGuard",
+            "Low storage paused active recording sessions.",
+            notificationDetail,
+            liveRoom,
+            cancellationToken: cancellationToken);
     }
 
     private static async Task<IReadOnlyList<Guid>> ReconcileStaleActiveSessionsAsync(
@@ -697,6 +729,39 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
 
         return exception.InnerException is not null &&
                IsTransientPollingException(exception.InnerException, cancellationToken);
+    }
+
+    private static string BuildLowStorageNotificationDetail(
+        Domain.Entities.LiveRoom liveRoom,
+        int affectedSessionCount,
+        int forcedStopCount,
+        string storageDetail)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine($"Platform: {liveRoom.Platform}");
+        builder.AppendLine($"Room ID: {liveRoom.RoomId}");
+
+        if (!string.IsNullOrWhiteSpace(liveRoom.AnchorName))
+        {
+            builder.AppendLine($"Anchor: {liveRoom.AnchorName}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(liveRoom.Title))
+        {
+            builder.AppendLine($"Title: {liveRoom.Title}");
+        }
+
+        builder.AppendLine($"Affected sessions: {affectedSessionCount}");
+        builder.AppendLine($"Forced stop attempts: {forcedStopCount}");
+
+        if (!string.IsNullOrWhiteSpace(storageDetail))
+        {
+            builder.AppendLine();
+            builder.AppendLine("Storage detail:");
+            builder.AppendLine(storageDetail);
+        }
+
+        return builder.ToString().Trim();
     }
 
     private static string BuildPollingFailureDetail(Exception exception)

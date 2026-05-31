@@ -177,6 +177,10 @@ public sealed class SystemSettingsDto
 
     public int EventScriptTimeoutSeconds { get; set; } = 60;
 
+    public int EventScriptRetryAttempts { get; set; } = 3;
+
+    public int EventScriptRetryDelaySeconds { get; set; } = 10;
+
     public bool EnableRetentionCleanup { get; set; } = false;
 
     public int RetentionDays { get; set; } = 30;
@@ -445,6 +449,10 @@ public sealed class UpdateSystemSettingsRequest
     public string SegmentCompletedScriptContent { get; set; } = string.Empty;
 
     public int EventScriptTimeoutSeconds { get; set; } = 60;
+
+    public int EventScriptRetryAttempts { get; set; } = 3;
+
+    public int EventScriptRetryDelaySeconds { get; set; } = 10;
 
     public bool EnableRetentionCleanup { get; set; } = false;
 
