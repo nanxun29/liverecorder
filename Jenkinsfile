@@ -1,5 +1,5 @@
 pipeline {
-    agent { label '閺嬪嫬缂撻張?' }
+    agent { label '\u6784\u5efa\u673a1' }
 
     options {
         timestamps()
