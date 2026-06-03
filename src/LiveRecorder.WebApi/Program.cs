@@ -175,6 +175,7 @@ builder.Services.AddScoped<RecordSessionService>();
 builder.Services.AddScoped<TranscodeTaskService>();
 builder.Services.AddScoped<MediaBrowserService>();
 builder.Services.AddScoped<SessionAnalyticsService>();
+builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<RecoveryService>();
 builder.Services.AddScoped<RecordSessionCleanupResolver>();
 builder.Services.AddScoped<CleanupOperationCoordinator>();
@@ -184,6 +185,8 @@ builder.Services.AddScoped<PlatformHttpClientFactory>();
 builder.Services.AddScoped<PlatformHttpRequestService>();
 builder.Services.AddScoped<RecordUploadService>();
 builder.Services.AddScoped<IDanmakuService, DanmakuService>();
+builder.Services.AddScoped<IVideoMetadataService, FfmpegVideoMetadataService>();
+builder.Services.AddScoped<BandwidthStatisticsService>();
 builder.Services.AddScoped<DatabaseInitializer>();
 builder.Services.AddScoped<SqliteToPostgresMigrationService>();
 

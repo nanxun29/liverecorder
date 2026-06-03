@@ -22,6 +22,16 @@ public sealed class MediaBrowserItemDto
     public bool CanTranscode { get; init; }
 
     public bool CanPreview { get; init; }
+
+    /// <summary>
+    /// Video metadata (only populated when includeMetadata is requested and item is a video file).
+    /// </summary>
+    public Abstractions.Recording.VideoMetadataDto? Metadata { get; init; }
+
+    /// <summary>
+    /// Thumbnail URL relative path (only populated when includeMetadata is requested and item is a video file).
+    /// </summary>
+    public string? ThumbnailUrl { get; init; }
 }
 
 public sealed class MediaBrowserResponseDto

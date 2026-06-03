@@ -25,6 +25,10 @@ public interface ILiveRoomRepository
 
     Task<IReadOnlyList<LiveRoom>> ListAsync(CancellationToken cancellationToken = default);
 
+    Task<int> CountAsync(CancellationToken cancellationToken = default);
+
+    Task<int> CountByAvailabilityAsync(LiveRoomAvailabilityStatus status, CancellationToken cancellationToken = default);
+
     Task AddAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default);
 
     void Remove(LiveRoom liveRoom);
@@ -41,6 +45,8 @@ public interface IRecordTaskRepository
     Task<IReadOnlyList<RecordTask>> ListBySessionIdAsync(Guid recordSessionId, CancellationToken cancellationToken = default);
 
     Task<RecordTask?> GetRunningByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default);
+
+    Task<double> SumDurationSecondsAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default);
 
     Task AddAsync(RecordTask recordTask, CancellationToken cancellationToken = default);
 
@@ -59,6 +65,14 @@ public interface IRecordSessionRepository
 
     Task<RecordSession?> GetActiveByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default);
 
+    Task<int> CountByStatusAsync(RecordSessionStatus status, CancellationToken cancellationToken = default);
+
+    Task<int> CountActiveAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordSession>> ListRecentAsync(int take, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordSession>> ListInDateRangeAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default);
+
     Task AddAsync(RecordSession recordSession, CancellationToken cancellationToken = default);
 
     void Remove(RecordSession recordSession);
@@ -67,6 +81,8 @@ public interface IRecordSessionRepository
 public interface IRecordResultRepository
 {
     Task<RecordResult?> GetByTaskIdAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
+
+    Task<(long TotalBytes, int TotalDanmaku)> GetTodayAggregateAsync(DateTimeOffset createdFrom, DateTimeOffset createdTo, CancellationToken cancellationToken = default);
 
     Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default);
 
@@ -99,6 +115,8 @@ public interface ISystemLogRepository
         string? content = null,
         int take = 200,
         CancellationToken cancellationToken = default);
+
+    Task<int> CountRecentErrorsAsync(DateTimeOffset since, CancellationToken cancellationToken = default);
 
     void RemoveRange(IEnumerable<SystemLogEntry> entries);
 

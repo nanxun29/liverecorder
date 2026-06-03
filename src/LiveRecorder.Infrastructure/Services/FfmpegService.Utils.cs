@@ -656,7 +656,7 @@ public sealed partial class FfmpegService
         string? selectedVideoCodec,
         FfmpegInputOptionProfile inputOptionProfile)
     {
-        var arguments = new List<string> { "-hide_banner", "-y" };
+        var arguments = new List<string> { "-hide_banner", "-y", "-progress", "pipe:1" };
         var useIntermediateTransportStream = ShouldUseIntermediateTransportStream(outputFilePath, outputFormat, saveMode);
 
         if (IsHttpInput(streamUrl))

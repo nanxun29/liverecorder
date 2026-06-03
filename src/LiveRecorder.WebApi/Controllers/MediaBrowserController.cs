@@ -18,9 +18,10 @@ public sealed class MediaBrowserController : ControllerBase
     [HttpGet("browser")]
     public async Task<ActionResult<MediaBrowserResponseDto>> Browse(
         [FromQuery] string? path,
-        CancellationToken cancellationToken)
+        [FromQuery] bool includeMetadata = false,
+        CancellationToken cancellationToken = default)
     {
-        return Ok(await _mediaBrowserService.BrowseAsync(path, cancellationToken));
+        return Ok(await _mediaBrowserService.BrowseAsync(path, includeMetadata, cancellationToken));
     }
 
     [HttpGet("file")]
@@ -35,6 +36,55 @@ public sealed class MediaBrowserController : ControllerBase
         return download
             ? PhysicalFile(filePath, contentType, fileName)
             : PhysicalFile(filePath, contentType, enableRangeProcessing: contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [HttpGet("thumbnail")]
+    public async Task<IActionResult> GetThumbnail(
+        [FromQuery] string path,
+        CancellationToken cancellationToken = default)
+    {
+        var filePath = await _mediaBrowserService.ResolveFilePathAsync(path, cancellationToken);
+        // Build thumbnail path: the same way FfmpegVideoMetadataService does
+        var settingsOutputRoot = filePath;
+        // We need the output root. Use the service to resolve it.
+        // Simpler approach: serve the thumbnail from the .thumbnails dir relative to the file
+        var dirName = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrWhiteSpace(dirName))
+        {
+            return NotFound();
+        }
+
+        // Walk up to find output root by looking for .thumbnails directory
+        var currentDir = dirName;
+        string? thumbDir = null;
+        while (currentDir is not null && Directory.Exists(currentDir))
+        {
+            var candidate = Path.Combine(currentDir, ".thumbnails");
+            if (Directory.Exists(candidate))
+            {
+                thumbDir = candidate;
+                break;
+            }
+
+            var parent = Directory.GetParent(currentDir);
+            currentDir = parent?.FullName;
+        }
+
+        if (string.IsNullOrWhiteSpace(thumbDir))
+        {
+            return NotFound();
+        }
+
+        // Find the thumbnail file matching the relative path pattern
+        var relativePath = path.Replace('\\', '/').TrimStart('/').Replace('/', '_');
+        var thumbPath = Path.Combine(thumbDir, $"{relativePath}.jpg");
+
+        if (!System.IO.File.Exists(thumbPath))
+        {
+            return NotFound();
+        }
+
+        return PhysicalFile(thumbPath, "image/jpeg");
     }
 
     [HttpPost("transcode-file")]

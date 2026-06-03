@@ -51,6 +51,12 @@ public sealed class LiveRoomRepository : ILiveRoomRepository
         .OrderByDescending(static item => item.UpdatedAt)
         .ToList();
 
+    public Task<int> CountAsync(CancellationToken cancellationToken = default) =>
+        _dbContext.LiveRooms.CountAsync(cancellationToken);
+
+    public Task<int> CountByAvailabilityAsync(LiveRoomAvailabilityStatus status, CancellationToken cancellationToken = default) =>
+        _dbContext.LiveRooms.CountAsync(item => item.AvailabilityStatus == status, cancellationToken);
+
     public Task AddAsync(LiveRoom liveRoom, CancellationToken cancellationToken = default) =>
         _dbContext.LiveRooms.AddAsync(liveRoom, cancellationToken).AsTask();
 
@@ -130,6 +136,12 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
                         (item.Status == RecordTaskStatus.Starting || item.Status == RecordTaskStatus.Running),
                 cancellationToken);
 
+    public Task<double> SumDurationSecondsAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordTasks
+            .Include(item => item.RecordSession)
+            .Where(item => item.RecordSession != null && item.RecordSession.StartedAt >= startedFrom && item.RecordSession.StartedAt <= startedTo)
+            .SumAsync(item => item.DurationSeconds ?? 0, cancellationToken);
+
     public Task AddAsync(RecordTask recordTask, CancellationToken cancellationToken = default) =>
         _dbContext.RecordTasks.AddAsync(recordTask, cancellationToken).AsTask();
 
@@ -195,6 +207,32 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
                          item.Status == RecordSessionStatus.Stopping),
                 cancellationToken);
 
+    public Task<int> CountByStatusAsync(RecordSessionStatus status, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordSessions.CountAsync(item => item.Status == status, cancellationToken);
+
+    public Task<int> CountActiveAsync(CancellationToken cancellationToken = default) =>
+        _dbContext.RecordSessions.CountAsync(item =>
+            item.Status == RecordSessionStatus.Starting || item.Status == RecordSessionStatus.Running, cancellationToken);
+
+    public async Task<IReadOnlyList<RecordSession>> ListRecentAsync(int take, CancellationToken cancellationToken = default) =>
+        await _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .AsNoTracking()
+            .OrderByDescending(item => item.CreatedAt)
+            .Take(Math.Clamp(take, 1, 50))
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<RecordSession>> ListInDateRangeAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default) =>
+        await _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .AsNoTracking()
+            .Where(item => item.StartedAt >= startedFrom && item.StartedAt <= startedTo)
+            .ToListAsync(cancellationToken);
+
     public Task AddAsync(RecordSession recordSession, CancellationToken cancellationToken = default) =>
         _dbContext.RecordSessions.AddAsync(recordSession, cancellationToken).AsTask();
 
@@ -212,6 +250,21 @@ public sealed class RecordResultRepository : IRecordResultRepository
 
     public Task<RecordResult?> GetByTaskIdAsync(Guid recordTaskId, CancellationToken cancellationToken = default) =>
         _dbContext.RecordResults.FirstOrDefaultAsync(item => item.RecordTaskId == recordTaskId, cancellationToken);
+
+    public async Task<(long TotalBytes, int TotalDanmaku)> GetTodayAggregateAsync(DateTimeOffset createdFrom, DateTimeOffset createdTo, CancellationToken cancellationToken = default)
+    {
+        var result = await _dbContext.RecordResults
+            .Where(item => item.CreatedAt >= createdFrom && item.CreatedAt <= createdTo)
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                TotalBytes = g.Sum(item => item.FileSizeBytes ?? 0L),
+                TotalDanmaku = g.Sum(item => item.DanmakuMessageCount)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return (result?.TotalBytes ?? 0L, result?.TotalDanmaku ?? 0);
+    }
 
     public Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default) =>
         _dbContext.RecordResults.AddAsync(recordResult, cancellationToken).AsTask();
@@ -309,6 +362,9 @@ public sealed class SystemLogRepository : ISystemLogRepository
             .Take(Math.Clamp(take, 1, 500))
             .ToListAsync(cancellationToken);
     }
+
+    public Task<int> CountRecentErrorsAsync(DateTimeOffset since, CancellationToken cancellationToken = default) =>
+        _dbContext.SystemLogEntries.CountAsync(item => item.Level == SystemLogLevel.Error && item.CreatedAt >= since, cancellationToken);
 
     public void RemoveRange(IEnumerable<SystemLogEntry> entries) => _dbContext.SystemLogEntries.RemoveRange(entries);
 

@@ -166,3 +166,23 @@ public sealed class RecordSessionDeletionBatchResult
 
     public required IReadOnlyList<string> Warnings { get; init; }
 }
+
+public sealed class SessionPlaylistDto
+{
+    public Guid RecordSessionId { get; init; }
+
+    public string LiveRoomTitle { get; init; } = string.Empty;
+
+    public required IReadOnlyList<SessionPlaylistSegmentDto> Segments { get; init; }
+}
+
+public sealed class SessionPlaylistSegmentDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public int SegmentIndex { get; init; }
+
+    public string PreviewTicketUrl { get; init; } = string.Empty;
+
+    public double? DurationSeconds { get; init; }
+}

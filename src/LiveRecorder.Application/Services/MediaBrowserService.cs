@@ -11,16 +11,19 @@ public sealed class MediaBrowserService
 
     private readonly ISystemSettingsService _systemSettingsService;
     private readonly IFfmpegService _ffmpegService;
+    private readonly IVideoMetadataService _videoMetadataService;
 
     public MediaBrowserService(
         ISystemSettingsService systemSettingsService,
-        IFfmpegService ffmpegService)
+        IFfmpegService ffmpegService,
+        IVideoMetadataService videoMetadataService)
     {
         _systemSettingsService = systemSettingsService;
         _ffmpegService = ffmpegService;
+        _videoMetadataService = videoMetadataService;
     }
 
-    public async Task<MediaBrowserResponseDto> BrowseAsync(string? relativePath, CancellationToken cancellationToken = default)
+    public async Task<MediaBrowserResponseDto> BrowseAsync(string? relativePath, bool includeMetadata = false, CancellationToken cancellationToken = default)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         var rootPath = ResolveOutputRoot(settings.OutputRoot);
@@ -50,28 +53,56 @@ public sealed class MediaBrowserService
                 };
             });
 
-        var files = Directory
-            .EnumerateFiles(targetPath)
-            .Select(filePath =>
-            {
-                var info = new FileInfo(filePath);
-                var extension = info.Extension.ToLowerInvariant();
-                return new MediaBrowserItemDto
-                {
-                    Name = info.Name,
-                    RelativePath = Path.GetRelativePath(rootPath, info.FullName).Replace('\\', '/'),
-                    Type = ResolveItemType(extension),
-                    SizeBytes = info.Length,
-                    ModifiedAt = info.LastWriteTimeUtc == DateTime.MinValue
-                        ? null
-                        : new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
-                    CanPreview = PreviewableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase),
-                    CanTranscode = TranscodableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)
-                };
-            });
+        var items = new List<MediaBrowserItemDto>();
+        items.AddRange(directories);
 
-        var items = directories
-            .Concat(files)
+        foreach (var filePath in Directory.EnumerateFiles(targetPath))
+        {
+            var info = new FileInfo(filePath);
+            var extension = info.Extension.ToLowerInvariant();
+            var absolutePath = info.FullName;
+            VideoMetadataDto? metadata = null;
+            string? thumbnailUrl = null;
+
+            if (includeMetadata && PreviewableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+            {
+                var extracted = await _videoMetadataService.ExtractMetadataAsync(absolutePath, cancellationToken);
+                if (extracted is not null)
+                {
+                    metadata = new VideoMetadataDto(
+                        extracted.DurationSeconds,
+                        extracted.Width,
+                        extracted.Height,
+                        extracted.VideoCodec,
+                        extracted.AudioCodec,
+                        extracted.FrameRate,
+                        extracted.BitRate);
+                }
+
+                var thumb = await _videoMetadataService.GenerateThumbnailAsync(absolutePath, rootPath, cancellationToken);
+                if (thumb is not null)
+                {
+                    thumbnailUrl = Path.GetRelativePath(rootPath, thumb).Replace('\\', '/');
+                }
+            }
+
+            items.Add(new MediaBrowserItemDto
+            {
+                Name = info.Name,
+                RelativePath = Path.GetRelativePath(rootPath, absolutePath).Replace('\\', '/'),
+                Type = ResolveItemType(extension),
+                SizeBytes = info.Length,
+                ModifiedAt = info.LastWriteTimeUtc == DateTime.MinValue
+                    ? null
+                    : new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
+                CanPreview = PreviewableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase),
+                CanTranscode = TranscodableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase),
+                Metadata = metadata,
+                ThumbnailUrl = thumbnailUrl
+            });
+        }
+
+        var sortedItems = items
             .OrderBy(static item => item.Type != "directory")
             .ThenBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();

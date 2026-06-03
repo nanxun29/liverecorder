@@ -8,6 +8,7 @@ import { useViewport } from "@/composables/useViewport";
 import {
   ArrowDown,
   Bell,
+  DataAnalysis,
   Document,
   Fold,
   House,
@@ -36,6 +37,7 @@ const navigationGroups = [
     key: "monitor",
     title: "直播监控",
     items: [
+      { index: "/", label: "仪表盘", icon: DataAnalysis },
       { index: "/live-rooms", label: "直播间", icon: House },
       { index: "/record-tasks", label: "录制任务", icon: VideoCamera },
       { index: "/recovery", label: "恢复中心", icon: RefreshRight }
@@ -72,6 +74,8 @@ const backendStatusDescription = computed(() =>
 const backendStatusTone = computed(() => (backendUnavailable.value ? "is-danger" : "is-healthy"));
 const pageEyebrow = computed(() => {
   switch (route.name) {
+    case "dashboard":
+      return "系统概览";
     case "live-rooms":
       return "直播间监控";
     case "record-tasks":
