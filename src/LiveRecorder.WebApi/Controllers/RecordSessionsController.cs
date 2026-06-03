@@ -1,6 +1,7 @@
 using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
+using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
@@ -16,15 +17,18 @@ public sealed class RecordSessionsController : ControllerBase
     private readonly RecordSessionService _recordSessionService;
     private readonly RecordUploadService _recordUploadService;
     private readonly CleanupOperationCoordinator _cleanupOperationCoordinator;
+    private readonly IDanmakuService _danmakuService;
 
     public RecordSessionsController(
         RecordSessionService recordSessionService,
         RecordUploadService recordUploadService,
-        CleanupOperationCoordinator cleanupOperationCoordinator)
+        CleanupOperationCoordinator cleanupOperationCoordinator,
+        IDanmakuService danmakuService)
     {
         _recordSessionService = recordSessionService;
         _recordUploadService = recordUploadService;
         _cleanupOperationCoordinator = cleanupOperationCoordinator;
+        _danmakuService = danmakuService;
     }
 
     [HttpGet]
@@ -100,4 +104,11 @@ public sealed class RecordSessionsController : ControllerBase
     [HttpPost("{id:guid}/upload")]
     public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
         Ok(await _recordUploadService.UploadSessionAsync(id, cancellationToken));
+
+    [HttpGet("{id:guid}/danmaku")]
+    public async Task<ActionResult<SessionDanmakuResponseDto>> GetDanmaku(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _danmakuService.GetSessionDanmakuAsync(id, cancellationToken);
+        return result is null ? NotFound() : Ok(result);
+    }
 }

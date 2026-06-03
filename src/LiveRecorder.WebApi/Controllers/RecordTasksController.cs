@@ -13,17 +13,20 @@ public sealed class RecordTasksController : ControllerBase
     private readonly RecordService _recordService;
     private readonly RecordUploadService _recordUploadService;
     private readonly IRecordMediaService _recordMediaService;
+    private readonly IDanmakuService _danmakuService;
     private readonly LinkGenerator _linkGenerator;
 
     public RecordTasksController(
         RecordService recordService,
         RecordUploadService recordUploadService,
         IRecordMediaService recordMediaService,
+        IDanmakuService danmakuService,
         LinkGenerator linkGenerator)
     {
         _recordService = recordService;
         _recordUploadService = recordUploadService;
         _recordMediaService = recordMediaService;
+        _danmakuService = danmakuService;
         _linkGenerator = linkGenerator;
     }
 
@@ -89,4 +92,11 @@ public sealed class RecordTasksController : ControllerBase
     [HttpPost("{id:guid}/upload")]
     public async Task<ActionResult<RecordArtifactUploadItemResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
         Ok(await _recordUploadService.UploadTaskAsync(id, cancellationToken));
+
+    [HttpGet("{id:guid}/danmaku")]
+    public async Task<ActionResult<DanmakuResponseDto>> GetDanmaku(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _danmakuService.GetTaskDanmakuAsync(id, cancellationToken);
+        return result is null ? NotFound() : Ok(result);
+    }
 }
