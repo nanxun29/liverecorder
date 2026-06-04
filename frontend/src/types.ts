@@ -823,12 +823,17 @@ export interface DashboardData {
   storageStatus: DashboardStorageStatus;
   recentSessions: DashboardRecentSession[];
   topRooms: DashboardTopRoom[];
+  pendingTranscodeCount: number;
+  pendingUploadCount: number;
+  queuedDataBytes: number;
 }
 
 export interface DashboardStorageStatus {
   hasEnoughSpace: boolean;
   message: string;
   availableBytes: number;
+  tier: string;
+  usagePercent: number;
 }
 
 export interface DashboardRecentSession {

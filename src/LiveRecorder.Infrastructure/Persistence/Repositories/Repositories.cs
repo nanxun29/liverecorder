@@ -142,6 +142,9 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
             .Where(item => item.RecordSession != null && item.RecordSession.StartedAt >= startedFrom && item.RecordSession.StartedAt <= startedTo)
             .SumAsync(item => item.DurationSeconds ?? 0, cancellationToken);
 
+    public Task<int> CountByStatusAsync(RecordTaskStatus status, CancellationToken cancellationToken = default) =>
+        _dbContext.RecordTasks.CountAsync(item => item.Status == status, cancellationToken);
+
     public Task AddAsync(RecordTask recordTask, CancellationToken cancellationToken = default) =>
         _dbContext.RecordTasks.AddAsync(recordTask, cancellationToken).AsTask();
 
@@ -265,6 +268,14 @@ public sealed class RecordResultRepository : IRecordResultRepository
 
         return (result?.TotalBytes ?? 0L, result?.TotalDanmaku ?? 0);
     }
+
+    public Task<int> CountPendingUploadAsync(CancellationToken cancellationToken = default) =>
+        _dbContext.RecordResults.CountAsync(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded, cancellationToken);
+
+    public Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default) =>
+        _dbContext.RecordResults
+            .Where(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded)
+            .SumAsync(item => item.FileSizeBytes ?? 0L, cancellationToken);
 
     public Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default) =>
         _dbContext.RecordResults.AddAsync(recordResult, cancellationToken).AsTask();

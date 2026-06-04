@@ -64,6 +64,21 @@ public sealed class DashboardDto
     /// Top live rooms by recording duration today (up to 5).
     /// </summary>
     public required IReadOnlyList<TopRoomItemDto> TopRooms { get; init; }
+
+    /// <summary>
+    /// Number of recording tasks currently in Processing (transcoding) status.
+    /// </summary>
+    public int PendingTranscodeCount { get; init; }
+
+    /// <summary>
+    /// Number of recording results with NotUploaded status where local file still exists.
+    /// </summary>
+    public int PendingUploadCount { get; init; }
+
+    /// <summary>
+    /// Total file size in bytes of files awaiting upload.
+    /// </summary>
+    public long QueuedDataBytes { get; init; }
 }
 
 public sealed class StorageStatusDto
@@ -71,6 +86,8 @@ public sealed class StorageStatusDto
     public bool HasEnoughSpace { get; init; }
     public string Message { get; init; } = string.Empty;
     public long AvailableBytes { get; init; }
+    public string Tier { get; init; } = "Green";
+    public double UsagePercent { get; init; }
 }
 
 public sealed class RecentSessionItemDto

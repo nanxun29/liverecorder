@@ -90,8 +90,13 @@ public sealed class DashboardService
             {
                 HasEnoughSpace = storageCheck.HasEnoughSpace,
                 Message = storageCheck.Message ?? string.Empty,
-                AvailableBytes = storageCheck.AvailableBytes
+                AvailableBytes = storageCheck.AvailableBytes,
+                Tier = storageCheck.Tier.ToString(),
+                UsagePercent = storageCheck.UsagePercent
             },
+            PendingTranscodeCount = await _recordTaskRepository.CountByStatusAsync(Domain.Enums.RecordTaskStatus.Processing, cancellationToken),
+            PendingUploadCount = await _recordResultRepository.CountPendingUploadAsync(cancellationToken),
+            QueuedDataBytes = await _recordResultRepository.SumPendingUploadBytesAsync(cancellationToken),
             RecentSessions = recentSessionsTask.Result
                 .Select(MapRecentSession)
                 .ToList(),
