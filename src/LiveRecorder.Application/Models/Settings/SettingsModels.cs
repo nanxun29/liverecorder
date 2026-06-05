@@ -112,6 +112,12 @@ public sealed class SystemSettingsDto
 
     public int ResumeRecordingWhenFreeSpaceAboveMegabytes { get; set; } = 4096;
 
+    /// <summary>Disk free percentage above which storage is considered healthy (Green tier). Default 30%.</summary>
+    public double StorageGreenThresholdPercent { get; set; } = 30;
+
+    /// <summary>Disk free percentage below which storage is critical (Red tier). Default 10%.</summary>
+    public double StorageRedThresholdPercent { get; set; } = 10;
+
     public bool EnableAutoReconnect { get; set; } = true;
 
     public int ReconnectDelayMaxSeconds { get; set; } = 5;
@@ -384,6 +390,12 @@ public sealed class UpdateSystemSettingsRequest
     public int PauseRecordingWhenFreeSpaceBelowMegabytes { get; set; } = 1024;
 
     public int ResumeRecordingWhenFreeSpaceAboveMegabytes { get; set; } = 4096;
+
+    /// <summary>Disk free percentage above which storage is considered healthy (Green tier). Default 30%.</summary>
+    public double StorageGreenThresholdPercent { get; set; } = 30;
+
+    /// <summary>Disk free percentage below which storage is critical (Red tier). Default 10%.</summary>
+    public double StorageRedThresholdPercent { get; set; } = 10;
 
     public bool EnableAutoReconnect { get; set; } = true;
 

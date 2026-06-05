@@ -5,6 +5,7 @@ using LiveRecorder.Application.Models.Cleanup;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
+using System.Globalization;
 using System.Text.Json;
 
 namespace LiveRecorder.Application.Services;
@@ -25,6 +26,8 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string EnableStorageGuardKey = "storage.guard.enabled";
     private const string PauseRecordingWhenFreeSpaceBelowMegabytesKey = "storage.guard.pause_recording_below_mb";
     private const string ResumeRecordingWhenFreeSpaceAboveMegabytesKey = "storage.guard.resume_recording_above_mb";
+    private const string StorageGreenThresholdPercentKey = "storage.guard.green_threshold_percent";
+    private const string StorageRedThresholdPercentKey = "storage.guard.red_threshold_percent";
     private const string EnableReconnectKey = "recording.enable_auto_reconnect";
     private const string ReconnectDelayMaxSecondsKey = "recording.reconnect_delay_max_seconds";
     private const string ReadWriteTimeoutMillisecondsKey = "recording.read_write_timeout_milliseconds";
@@ -140,6 +143,8 @@ public sealed class SystemSettingsService : ISystemSettingsService
             EnableStorageGuard = bool.TryParse(GetValue(lookup, EnableStorageGuardKey, "true"), out var enableStorageGuard) && enableStorageGuard,
             PauseRecordingWhenFreeSpaceBelowMegabytes = GetIntValue(lookup, PauseRecordingWhenFreeSpaceBelowMegabytesKey, 1024, 0, 1048576),
             ResumeRecordingWhenFreeSpaceAboveMegabytes = GetIntValue(lookup, ResumeRecordingWhenFreeSpaceAboveMegabytesKey, 4096, 0, 1048576),
+            StorageGreenThresholdPercent = GetDoubleValue(lookup, StorageGreenThresholdPercentKey, 30, 5, 90),
+            StorageRedThresholdPercent = GetDoubleValue(lookup, StorageRedThresholdPercentKey, 10, 1, 85),
             EnableAutoReconnect = bool.TryParse(GetValue(lookup, EnableReconnectKey, "true"), out var enableReconnect) && enableReconnect,
             ReconnectDelayMaxSeconds = GetIntValue(lookup, ReconnectDelayMaxSecondsKey, 5, 1, 300),
             ReadWriteTimeoutMilliseconds = GetIntValue(lookup, ReadWriteTimeoutMillisecondsKey, 15000000, 1000, 60000000),
@@ -307,6 +312,16 @@ public sealed class SystemSettingsService : ISystemSettingsService
             Math.Clamp(request.ResumeRecordingWhenFreeSpaceAboveMegabytes, 0, 1048576).ToString(),
             now,
             cancellationToken);
+        await UpsertAsync(
+            StorageGreenThresholdPercentKey,
+            Math.Clamp(request.StorageGreenThresholdPercent, 5, 90).ToString("F1", CultureInfo.InvariantCulture),
+            now,
+            cancellationToken);
+        await UpsertAsync(
+            StorageRedThresholdPercentKey,
+            Math.Clamp(request.StorageRedThresholdPercent, 1, 85).ToString("F1", CultureInfo.InvariantCulture),
+            now,
+            cancellationToken);
         await UpsertAsync(EnableReconnectKey, request.EnableAutoReconnect.ToString(), now, cancellationToken);
         await UpsertAsync(ReconnectDelayMaxSecondsKey, request.ReconnectDelayMaxSeconds.ToString(), now, cancellationToken);
         await UpsertAsync(ReadWriteTimeoutMillisecondsKey, request.ReadWriteTimeoutMilliseconds.ToString(), now, cancellationToken);
@@ -459,6 +474,22 @@ public sealed class SystemSettingsService : ISystemSettingsService
     {
         var raw = GetValue(lookup, key, fallback.ToString());
         if (!int.TryParse(raw, out var parsedValue))
+        {
+            return fallback;
+        }
+
+        return Math.Clamp(parsedValue, minimum, maximum);
+    }
+
+    private static double GetDoubleValue(
+        IReadOnlyDictionary<string, string> lookup,
+        string key,
+        double fallback,
+        double minimum,
+        double maximum)
+    {
+        var raw = GetValue(lookup, key, fallback.ToString(CultureInfo.InvariantCulture));
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedValue))
         {
             return fallback;
         }
