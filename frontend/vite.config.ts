@@ -14,6 +14,7 @@ export default defineConfig(({ command }) => ({
     }
   },
   build: {
+    target: "es2015",
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
