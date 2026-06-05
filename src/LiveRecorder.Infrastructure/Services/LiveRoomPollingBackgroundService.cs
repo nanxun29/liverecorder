@@ -355,8 +355,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 return;
             }
 
-            var pauseCheck = storageGuardService.CheckShouldPause(settings);
-            if (!pauseCheck.HasEnoughSpace)
+            var guardCheck = storageGuardService.CheckCanStartOrResume(settings);
+            if (guardCheck.ShouldPauseActive)
             {
                 await PauseActiveSessionsForLowStorageAsync(
                     dbContext,
@@ -366,7 +366,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                     webhookNotificationService,
                     liveRoom,
                     liveRoom.Id,
-                    pauseCheck.Message,
+                    guardCheck.Message,
                     cancellationToken);
             }
 
@@ -382,25 +382,6 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 return;
             }
 
-            var startCheck = storageGuardService.CheckCanStartOrResume(settings);
-            if (!startCheck.CanStartNewRecording)
-            {
-                await UpdateAutoStartDecisionAsync(
-                    dbContext,
-                    liveRoom,
-                    AutoStartDecisionCodes.SkippedStorage,
-                    $"Auto-start skipped because storage tier is {startCheck.Tier}.",
-                    startCheck.Message,
-                    cancellationToken);
-                await logService.WriteAsync(
-                    SystemLogLevel.Warning,
-                    "Storage",
-                    "Auto-start recording skipped because storage is below resume threshold.",
-                    startCheck.Message,
-                    liveRoomId: liveRoom.Id,
-                    cancellationToken: cancellationToken);
-                return;
-            }
 
             var reconciledStaleSessionIds = await ReconcileStaleActiveSessionsAsync(
                 dbContext,
@@ -416,6 +397,25 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                     liveRoomId: liveRoom.Id,
                     recordSessionId: reconciledSessionId,
                     cancellationToken: cancellationToken);
+            }
+
+            if (!guardCheck.CanStartNewRecording)
+            {
+                await UpdateAutoStartDecisionAsync(
+                    dbContext,
+                    liveRoom,
+                    AutoStartDecisionCodes.SkippedStorage,
+                    $"Auto-start skipped because storage tier is {guardCheck.Tier}.",
+                    guardCheck.Message,
+                    cancellationToken);
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "Storage",
+                    "Auto-start recording skipped because storage tier is not Green.",
+                    guardCheck.Message,
+                    liveRoomId: liveRoom.Id,
+                    cancellationToken: cancellationToken);
+                return;
             }
 
             var hasRunningSession = await dbContext.RecordSessions.AnyAsync(
