@@ -1,3 +1,7 @@
+using LiveRecorder.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
 namespace LiveRecorder.WebApi.Middleware;
 
 public sealed class ExceptionHandlingMiddleware
@@ -17,22 +21,80 @@ public sealed class ExceptionHandlingMiddleware
         {
             await _next(context);
         }
+        catch (DatabaseCircuitOpenException ex)
+        {
+            // Circuit is open — fast-fail with 503
+            _logger.LogWarning(ex, "Database circuit breaker is open, returning 503");
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            await context.Response.WriteAsJsonAsync(new
+            {
+                message = "Database temporarily unavailable",
+                detail = "The database is currently unreachable. Requests will be accepted again once connectivity is restored.",
+                retryAfterSeconds = 30
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception");
-            context.Response.StatusCode = ex switch
+
+            // Detect database-related exceptions and return 503 instead of 500
+            var statusCode = ex switch
             {
+                DatabaseCircuitOpenException => StatusCodes.Status503ServiceUnavailable,
                 KeyNotFoundException => StatusCodes.Status404NotFound,
                 InvalidOperationException => StatusCodes.Status400BadRequest,
                 NotSupportedException => StatusCodes.Status400BadRequest,
+                _ when IsDatabaseException(ex) => StatusCodes.Status503ServiceUnavailable,
                 _ => StatusCodes.Status500InternalServerError
             };
 
+            context.Response.StatusCode = statusCode;
+
             await context.Response.WriteAsJsonAsync(new
             {
-                message = ex.Message,
-                detail = context.Response.StatusCode == StatusCodes.Status500InternalServerError ? "Internal Server Error" : null
+                message = statusCode == StatusCodes.Status503ServiceUnavailable
+                    ? "Database temporarily unavailable"
+                    : ex.Message,
+                detail = statusCode switch
+                {
+                    StatusCodes.Status503ServiceUnavailable => "The database is currently unreachable. Please retry later.",
+                    StatusCodes.Status500InternalServerError => "Internal Server Error",
+                    _ => null
+                }
             });
         }
+    }
+
+    /// <summary>
+    /// Check if an exception (or any of its inner exceptions) is a database-related error
+    /// that should be surfaced as 503 Service Unavailable.
+    /// </summary>
+    private static bool IsDatabaseException(Exception ex)
+    {
+        var current = ex;
+        while (current is not null)
+        {
+            if (current is NpgsqlException or DbUpdateException)
+            {
+                return true;
+            }
+
+            if (current is InvalidOperationException ioEx &&
+                (ioEx.Message.Contains("database", StringComparison.OrdinalIgnoreCase) ||
+                 ioEx.Message.Contains("connection", StringComparison.OrdinalIgnoreCase) ||
+                 ioEx.Message.Contains("Npgsql", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (current is TimeoutException && current.Message.Contains("database", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            current = current.InnerException;
+        }
+
+        return false;
     }
 }

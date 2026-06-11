@@ -10,6 +10,7 @@ using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Abstractions.Storage;
+using LiveRecorder.Application.Models.Reports;
 using LiveRecorder.Application.Services;
 using LiveRecorder.Infrastructure.Persistence;
 using LiveRecorder.Infrastructure.Persistence.Repositories;
@@ -31,6 +32,7 @@ using LiveRecorder.Infrastructure.Platforms.YouTube;
 using LiveRecorder.Infrastructure.Services;
 using LiveRecorder.WebApi.Middleware;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.OpenApi.Models;
 using Npgsql;
 
@@ -149,6 +151,11 @@ builder.Services.AddDbContext<LiveRecorderDbContext>(options =>
             maxRetryCount: 3,
             maxRetryDelay: TimeSpan.FromSeconds(15),
             errorCodesToAdd: null);
+        npgsql.ExecutionStrategy(dependencies =>
+            new CircuitAwareExecutionStrategy(
+                dependencies,
+                maxRetryCount: 3,
+                maxRetryDelay: TimeSpan.FromSeconds(15)));
     }));
 
 builder.Services.AddScoped<IUnitOfWork>(provider => provider.GetRequiredService<LiveRecorderDbContext>());
@@ -230,6 +237,61 @@ app.UseMiddleware<ApiTokenAuthenticationMiddleware>();
 
 app.MapGet("/", () => Results.Redirect("/swagger"));
 app.MapControllers();
+
+// ── Health check endpoints ────────────────────────────────────────────
+// /health — liveness: is the process alive and responding?
+app.MapGet("/health", () => Results.Ok(new { status = "healthy", timestamp = DateTimeOffset.UtcNow }));
+
+// /health/ready — readiness: can we reach the database?
+app.MapGet("/health/ready", async (CancellationToken cancellationToken) =>
+{
+    var readyResult = new HealthReadyResponse
+    {
+        Status = "ready",
+        Timestamp = DateTimeOffset.UtcNow,
+        Database = new DatabaseHealthStatus()
+    };
+
+    if (DatabaseCircuitBreaker.IsOpen)
+    {
+        readyResult.Status = "degraded";
+        readyResult.Database = new DatabaseHealthStatus
+        {
+            Reachable = false,
+            Reason = "Circuit breaker is open",
+            ConsecutiveFailures = DatabaseCircuitBreaker.ConsecutiveFailures
+        };
+        return Results.Json(readyResult, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    try
+    {
+        // Lightweight probe: just test connectivity with a 2-second timeout
+        await using var connection = new NpgsqlConnection(connectionStringBuilder.ConnectionString);
+        var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(TimeSpan.FromSeconds(2));
+
+        await connection.OpenAsync(probeCts.Token);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1";
+        await cmd.ExecuteScalarAsync(probeCts.Token);
+
+        readyResult.Database = new DatabaseHealthStatus { Reachable = true };
+        return Results.Ok(readyResult);
+    }
+    catch (Exception ex)
+    {
+        DatabaseCircuitBreaker.RecordFailure();
+        readyResult.Status = "unhealthy";
+        readyResult.Database = new DatabaseHealthStatus
+        {
+            Reachable = false,
+            Reason = ex.Message,
+            ConsecutiveFailures = DatabaseCircuitBreaker.ConsecutiveFailures
+        };
+        return Results.Json(readyResult, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+});
 
 using (var scope = app.Services.CreateScope())
 {
