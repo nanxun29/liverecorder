@@ -32,7 +32,7 @@ const router = useRouter();
 const { isMobile } = useViewport();
 
 // Danmaku replay dialog
-const { danmakuEvents, loading: danmakuLoading, error: danmakuError, loadTaskDanmaku, clear: clearDanmaku } = useDanmakuPlayer();
+const { danmakuEvents: replayDanmakuEvents, loading: danmakuLoading, error: danmakuError, loadTaskDanmaku, clear: clearDanmaku } = useDanmakuPlayer();
 const danmakuDialogVisible = ref(false);
 const danmakuDialogTitle = ref("");
 const danmakuPreviewUrl = ref("");
@@ -611,7 +611,7 @@ onMounted(loadDetail);
       <DanmakuPlayer
         v-else-if="danmakuPreviewUrl"
         :video-src="danmakuPreviewUrl"
-        :danmaku-events="danmakuEvents"
+        :danmaku-events="replayDanmakuEvents"
       />
       <div v-else class="preview-empty">无法加载该分片的预览。</div>
     </el-dialog>
