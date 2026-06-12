@@ -32,3 +32,10 @@ src/LiveRecorder.WebApi/live-recorder.db*
 # Frontend source/config TypeScript files must stay trackable.
 !frontend/**/*.ts
 !frontend/**/*.tsx
+
+# Docker image build artifacts and the ARM64 QEMU emulator binary.
+*.tar
+*.tar.gz
+qemu-*-static
+# Stray root lockfile created by running npm in the repo root (frontend has its own).
+/package-lock.json
