@@ -542,12 +542,12 @@ public sealed partial class FfmpegService : IFfmpegService
         var settings = await settingsService.GetAsync(cancellationToken);
 
         var storageCheck = _storageGuardService.CheckCanStartOrResume(settings);
-        if (!storageCheck.HasEnoughSpace)
+        if (storageCheck.ShouldPauseActive)
         {
             await logService.WriteAsync(
                 SystemLogLevel.Warning,
                 "Storage",
-                "Paused MP4 finalization remains blocked because storage is below threshold.",
+                "MP4 finalization remains paused because storage tier is Red.",
                 storageCheck.Message,
                 cancellationToken: cancellationToken);
             return 0;

@@ -13,7 +13,7 @@ namespace LiveRecorder.Infrastructure.Services;
 
 public sealed partial class FfmpegService
 {
-    private const string LowStoragePauseErrorPrefix = "MP4 finalization paused because storage is below threshold.";
+    private const string LowStoragePauseErrorPrefix = "MP4 finalization paused because storage tier is Red (critically low).";
     private static readonly TimeSpan Mp4FinalizeInactivityTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Mp4FinalizePollInterval = TimeSpan.FromSeconds(1);
 
@@ -49,7 +49,7 @@ public sealed partial class FfmpegService
             var settings = await settingsService.GetAsync(cancellationToken);
             var sourceSizeBytes = new FileInfo(sourcePath).Length;
             var storageCheck = _storageGuardService.CheckCanStartOrResume(settings, sourceSizeBytes);
-            return storageCheck.HasEnoughSpace
+            return storageCheck.ShouldPauseActive
                 ? null
                 : $"{LowStoragePauseErrorPrefix} {storageCheck.Message}";
         }

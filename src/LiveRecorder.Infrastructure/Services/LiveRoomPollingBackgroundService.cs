@@ -74,12 +74,13 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 var settingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
                 var settings = await settingsService.GetAsync(stoppingToken);
                 var ffmpegService = scope.ServiceProvider.GetRequiredService<IFfmpegService>();
-                var storageGuardService = scope.ServiceProvider.GetRequiredService<IStorageGuardService>();
-                var storageCheck = storageGuardService.CheckCanStartOrResume(settings);
-                if (storageCheck.Tier != StorageTier.Red)
-                {
-                    await ffmpegService.ResumePausedFinalizationsAsync(stoppingToken);
-                }
+                // Always try to resume paused MP4 finalizations — even (especially) under the Red
+                // tier. Finalization is what flips a task to Completed, which fires the
+                // segment_completed script (upload + delete source) that frees disk space. Skipping
+                // it while storage is low is exactly what caused the low-storage deadlock.
+                // ResumePausedFinalizationsAsync internally no-ops only when space is truly
+                // insufficient to remux, and it is retried every poll cycle.
+                await ffmpegService.ResumePausedFinalizationsAsync(stoppingToken);
 
                 if (!settings.EnableBackgroundPolling)
                 {

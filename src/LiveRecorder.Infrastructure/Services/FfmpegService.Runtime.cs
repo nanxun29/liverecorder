@@ -1383,7 +1383,7 @@ public sealed partial class FfmpegService
                     IsLowStoragePauseError(finalizationError) ? SystemLogLevel.Warning : SystemLogLevel.Warning,
                     "FFmpeg",
                     IsLowStoragePauseError(finalizationError)
-                        ? "Segment MP4 finalization paused because storage is below threshold."
+                        ? "Segment MP4 finalization paused because storage tier is Red."
                         : "Segment MP4 finalization failed after rollover.",
                     finalizationError,
                     session.LiveRoomId,
