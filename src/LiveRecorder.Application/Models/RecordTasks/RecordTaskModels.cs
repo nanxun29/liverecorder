@@ -85,6 +85,8 @@ public sealed class RecordTaskDto
 
     public double? DurationSeconds { get; init; }
 
+    public RecordArtifactUploadStatus? UploadStatus { get; init; }
+
     public string? PostProcessStage { get; init; }
 
     public double? PostProcessProgressPercent { get; init; }
@@ -168,4 +170,58 @@ public sealed class ManualSegmentCompletedTriggerResultDto
     public bool Success { get; init; }
 
     public required string Message { get; init; }
+}
+
+public sealed class UploadTaskItemDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public Guid RecordSessionId { get; init; }
+
+    public Guid LiveRoomId { get; init; }
+
+    public required string LiveRoomTitle { get; init; }
+
+    public int Platform { get; init; }
+
+    public required string RoomId { get; init; }
+
+    public int SegmentIndex { get; init; }
+
+    public string OutputFormat { get; init; } = string.Empty;
+
+    public string? FilePath { get; init; }
+
+    public long? FileSizeBytes { get; init; }
+
+    public string? DanmakuFilePath { get; init; }
+
+    public RecordArtifactUploadStatus UploadStatus { get; init; }
+
+    public string? LastUploadProvider { get; init; }
+
+    public string? RemoteVideoPath { get; init; }
+
+    public string? RemoteDanmakuPath { get; init; }
+
+    public DateTimeOffset? LastUploadedAt { get; init; }
+
+    public string? UploadErrorMessage { get; init; }
+
+    public bool DeletedLocalFilesAfterUpload { get; init; }
+
+    public DateTimeOffset CreatedAt { get; init; }
+}
+
+public sealed class UploadTaskListResponse
+{
+    public IReadOnlyList<UploadTaskItemDto> Items { get; init; } = [];
+
+    public int TotalCount { get; init; }
+
+    public int NotUploadedCount { get; init; }
+
+    public int SucceededCount { get; init; }
+
+    public int FailedCount { get; init; }
 }

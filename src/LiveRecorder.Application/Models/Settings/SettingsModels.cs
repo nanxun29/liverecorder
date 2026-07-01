@@ -82,6 +82,17 @@ public sealed class S3UploadSettingsDto
     public bool ForcePathStyle { get; set; }
 }
 
+public sealed class OpenListUploadSettingsDto
+{
+    public string BaseUrl { get; set; } = string.Empty;
+
+    public string Username { get; set; } = string.Empty;
+
+    public string Password { get; set; } = string.Empty;
+
+    public string BasePath { get; set; } = string.Empty;
+}
+
 public sealed class SystemSettingsDto
 {
     public string FfmpegPath { get; set; } = "ffmpeg";
@@ -154,6 +165,8 @@ public sealed class SystemSettingsDto
     public WebDavUploadSettingsDto WebDavUpload { get; set; } = new();
 
     public S3UploadSettingsDto S3Upload { get; set; } = new();
+
+    public OpenListUploadSettingsDto OpenListUpload { get; set; } = new();
 
     public bool EnableEventScripts { get; set; } = false;
 
@@ -433,6 +446,8 @@ public sealed class UpdateSystemSettingsRequest
     public WebDavUploadSettingsDto WebDavUpload { get; set; } = new();
 
     public S3UploadSettingsDto S3Upload { get; set; } = new();
+
+    public OpenListUploadSettingsDto OpenListUpload { get; set; } = new();
 
     public bool EnableEventScripts { get; set; } = false;
 

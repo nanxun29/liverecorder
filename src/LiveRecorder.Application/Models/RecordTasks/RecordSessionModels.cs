@@ -42,6 +42,12 @@ public sealed class RecordSessionDto
 
     public int TotalDanmakuMessageCount { get; init; }
 
+    public int UploadedSegmentCount { get; init; }
+
+    public int FailedUploadSegmentCount { get; init; }
+
+    public int UploadingSegmentCount { get; init; }
+
     public required IReadOnlyList<RecordTaskDto> Tasks { get; init; }
 }
 

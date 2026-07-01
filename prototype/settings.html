@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统设置 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body data-page="settings" data-crumb="系统 / 系统设置">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-head__kicker">系统设置</div>
+        <h1>系统设置</h1>
+        <p>录制、存储、弹幕、上传归档、巡检、事件脚本与通知的全局默认配置。</p>
+      </div>
+      <div class="page-head__actions">
+        <button class="btn">导入配置</button>
+        <button class="btn">导出配置</button>
+      </div>
+    </div>
+
+    <!-- account + display preference -->
+    <div class="grid-2">
+      <div class="card"><div class="card__body" style="display:flex;align-items:center;gap:14px">
+        <span class="avatar" style="width:48px;height:48px;border-radius:13px;font-size:18px">管</span>
+        <div style="flex:1"><div class="cell-title" style="font-size:15px">管理员</div><div class="cell-sub">admin · 账号到期 2027-01-01</div></div>
+        <button class="btn btn--sm">账号安全</button>
+      </div></div>
+      <div class="card"><div class="card__body" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+        <div><div class="cell-sub" style="margin-bottom:6px">主题</div><div class="segmented"><button class="active">浅色</button><button>深色</button><button>跟随系统</button></div></div>
+        <div><div class="cell-sub" style="margin-bottom:6px">密度</div><div class="segmented"><button class="active">标准</button><button>紧凑</button></div></div>
+      </div></div>
+    </div>
+
+    <!-- anchor + forms -->
+    <div class="anchor-layout">
+      <nav class="anchor">
+        <a class="active" href="#s-record">录制基础</a>
+        <a href="#s-storage">存储保护</a>
+        <a href="#s-clean">保留清理</a>
+        <a href="#s-danmaku">弹幕录制</a>
+        <a href="#s-path">路径模板</a>
+        <a href="#s-poll">巡检与上传</a>
+        <a href="#s-proxy">平台代理</a>
+        <a href="#s-script">事件脚本</a>
+        <a href="#s-notify">通知</a>
+      </nav>
+
+      <div style="display:flex;flex-direction:column;gap:20px;min-width:0">
+        <!-- 录制基础 -->
+        <div class="card" id="s-record">
+          <div class="card__head"><div class="card__title">录制基础</div></div>
+          <div class="card__body">
+            <div class="form-grid">
+              <div class="form-item"><label>FFmpeg 路径</label><input class="input" value="ffmpeg"></div>
+              <div class="form-item"><label>输出根目录</label><input class="input" value="/records"></div>
+              <div class="form-item"><label>默认画质</label><select class="select-box"><option>原画</option><option>超清</option><option>高清</option><option>标清</option></select></div>
+              <div class="form-item"><label>默认输出格式</label><select class="select-box"><option>MP4</option><option>TS</option></select></div>
+              <div class="form-item"><label>保存模式</label><select class="select-box"><option>分段</option><option>单文件</option></select></div>
+              <div class="form-item"><label>录制模板</label><select class="select-box"><option>均衡 MP4</option><option>直接封装</option><option>归档 TS</option></select></div>
+              <div class="form-item"><label>分段时长（分钟）</label><input class="input" value="30"></div>
+              <div class="form-item"><label>最大并发转码任务</label><input class="input" value="1"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 存储保护 -->
+        <div class="card" id="s-storage">
+          <div class="card__head"><div class="card__title">存储保护</div><div class="card__sub">磁盘不足时自动暂停录制</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="toggle-row"><div><div class="toggle-row__t">启用存储守护</div><div class="toggle-row__h">低于阈值时暂停录制，恢复后自动继续</div></div><span class="switch on"></span></div>
+            <div class="form-grid">
+              <div class="form-item"><label>暂停阈值（MB）</label><input class="input" value="1024"></div>
+              <div class="form-item"><label>恢复阈值（MB）</label><input class="input" value="4096"></div>
+              <div class="form-item"><label>绿色水位（%）</label><input class="input" value="30"></div>
+              <div class="form-item"><label>红色水位（%）</label><input class="input" value="10"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 保留清理 -->
+        <div class="card" id="s-clean">
+          <div class="card__head"><div class="card__title">保留清理</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="toggle-row"><div><div class="toggle-row__t">启用保留清理</div><div class="toggle-row__h">按天数自动清理过期录制</div></div><span class="switch"></span></div>
+            <div class="form-grid">
+              <div class="form-item"><label>保留天数</label><input class="input" value="30"></div>
+              <div class="form-item"><label>视频文件条件</label><select class="select-box"><option>不限文件状态</option><option>全部不存在</option><option>全部存在</option></select></div>
+              <div class="form-item full"><label>同时删除本地文件</label><div class="toggle-row" style="background:transparent"><span class="toggle-row__h">关闭时仅删除数据库记录，保留磁盘文件</span><span class="switch"></span></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 弹幕 -->
+        <div class="card" id="s-danmaku">
+          <div class="card__head"><div class="card__title">弹幕录制</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="toggle-row"><div><div class="toggle-row__t">启用弹幕录制</div><div class="toggle-row__h">录制时同步抓取弹幕到 XML</div></div><span class="switch on"></span></div>
+            <div class="toggle-row"><div><div class="toggle-row__t">记录非聊天事件</div><div class="toggle-row__h">礼物、进场、点赞等系统事件</div></div><span class="switch on"></span></div>
+            <div class="form-grid">
+              <div class="form-item"><label>最小轮询间隔（毫秒）</label><input class="input" value="2000"></div>
+              <div class="form-item"><label>最大重试退避（秒）</label><input class="input" value="30"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 路径模板 -->
+        <div class="card" id="s-path">
+          <div class="card__head"><div class="card__title">路径模板</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="form-item full"><label>输出目录模板</label><input class="input cell-mono" value="{platform}/{yyyy}/{MM}/{dd}/{anchor}"><div class="hint">可用变量：{platform} {yyyy} {MM} {dd} {anchor} {roomId}</div></div>
+            <div class="form-item full"><label>输出文件名模板</label><input class="input cell-mono" value="{HHmmss}_{quality}_{anchor}_{title}_{roomId}{segmentSuffix}"></div>
+          </div>
+        </div>
+
+        <!-- 巡检与上传 -->
+        <div class="card" id="s-poll">
+          <div class="card__head"><div class="card__title">巡检与上传归档</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="toggle-row"><div><div class="toggle-row__t">启用后台巡检</div><div class="toggle-row__h">周期性检测开播状态</div></div><span class="switch on"></span></div>
+            <div class="toggle-row"><div><div class="toggle-row__t">开播自动录制</div><div class="toggle-row__h">检测到开播立即启动录制任务</div></div><span class="switch on"></span></div>
+            <div class="form-grid">
+              <div class="form-item"><label>巡检间隔（秒）</label><input class="input" value="30"></div>
+              <div class="form-item"><label>上传目标</label><select class="select-box"><option>OpenList</option><option>WebDAV</option><option>S3</option><option>不上传</option></select></div>
+            </div>
+            <div class="toggle-row"><div><div class="toggle-row__t">上传后删除本地文件</div><div class="toggle-row__h">归档成功后释放磁盘空间</div></div><span class="switch"></span></div>
+          </div>
+        </div>
+
+        <!-- 平台代理 -->
+        <div class="card" id="s-proxy">
+          <div class="card__head"><div class="card__title">平台代理与请求头</div><span class="chip">抖音 / B站 / 虎牙 …</span></div>
+          <div class="card__body">
+            <div class="alert alert--info" style="margin-bottom:16px"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg><div class="alert__body">为各平台单独配置 Cookie、UA、Referer 与代理，提升抓流成功率。</div></div>
+            <div class="form-grid">
+              <div class="form-item"><label>平台</label><select class="select-box"><option>抖音 Douyin</option><option>B站 Bilibili</option><option>虎牙 Huya</option></select></div>
+              <div class="form-item"><label>代理地址</label><input class="input" placeholder="http://127.0.0.1:7890"></div>
+              <div class="form-item full"><label>Cookie</label><textarea class="textarea" placeholder="粘贴平台 Cookie…"></textarea></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 事件脚本 -->
+        <div class="card" id="s-script">
+          <div class="card__head"><div class="card__title">事件脚本</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="toggle-row"><div><div class="toggle-row__t">启用事件脚本</div><div class="toggle-row__h">开播 / 结束 / 分片完成时触发自定义脚本</div></div><span class="switch on"></span></div>
+            <div class="form-grid">
+              <div class="form-item"><label>脚本超时（秒）</label><input class="input" value="60"></div>
+              <div class="form-item"><label>重试次数</label><input class="input" value="2"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 通知 -->
+        <div class="card" id="s-notify">
+          <div class="card__head"><div class="card__title">通知</div></div>
+          <div class="card__body" style="display:grid;gap:16px">
+            <div class="toggle-row"><div><div class="toggle-row__t">Webhook 通知</div><div class="toggle-row__h">开播与异常时推送到 Webhook</div></div><span class="switch on"></span></div>
+            <div class="toggle-row"><div><div class="toggle-row__t">邮件通知</div><div class="toggle-row__h">SMTP 邮件提醒</div></div><span class="switch"></span></div>
+            <div class="form-grid">
+              <div class="form-item full"><label>Webhook URL</label><input class="input cell-mono" placeholder="https://…"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- savebar -->
+        <div class="savebar">
+          <div class="savebar__t">检测到 <b>3 项</b>未保存的修改</div>
+          <div style="display:flex;gap:8px"><button class="btn">重置</button><button class="btn btn--primary">保存设置</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="assets/shell.js"></script>
+<script>
+  // anchor active state
+  document.querySelectorAll('.anchor a').forEach(a => a.addEventListener('click', e => {
+    document.querySelectorAll('.anchor a').forEach(x => x.classList.remove('active'));
+    a.classList.add('active');
+  }));
+</script>
+</body>
+</html>

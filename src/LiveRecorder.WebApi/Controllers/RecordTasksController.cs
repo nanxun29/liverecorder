@@ -1,6 +1,9 @@
+using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
 using LiveRecorder.Application.Abstractions.Recording;
+using LiveRecorder.Domain.Entities;
+using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,6 +15,7 @@ public sealed class RecordTasksController : ControllerBase
 {
     private readonly RecordService _recordService;
     private readonly RecordUploadService _recordUploadService;
+    private readonly IRecordResultRepository _recordResultRepository;
     private readonly IRecordMediaService _recordMediaService;
     private readonly IDanmakuService _danmakuService;
     private readonly LinkGenerator _linkGenerator;
@@ -19,12 +23,14 @@ public sealed class RecordTasksController : ControllerBase
     public RecordTasksController(
         RecordService recordService,
         RecordUploadService recordUploadService,
+        IRecordResultRepository recordResultRepository,
         IRecordMediaService recordMediaService,
         IDanmakuService danmakuService,
         LinkGenerator linkGenerator)
     {
         _recordService = recordService;
         _recordUploadService = recordUploadService;
+        _recordResultRepository = recordResultRepository;
         _recordMediaService = recordMediaService;
         _danmakuService = danmakuService;
         _linkGenerator = linkGenerator;
@@ -33,6 +39,62 @@ public sealed class RecordTasksController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<RecordTaskDto>>> List([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken) =>
         Ok(await _recordService.ListAsync(liveRoomId, cancellationToken));
+
+    [HttpGet("upload-status")]
+    public async Task<ActionResult<UploadTaskListResponse>> ListUploadStatus(
+        [FromQuery] int? uploadStatus,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var filter = uploadStatus.HasValue && Enum.IsDefined(typeof(RecordArtifactUploadStatus), uploadStatus.Value)
+            ? (RecordArtifactUploadStatus)uploadStatus.Value
+            : (RecordArtifactUploadStatus?)null;
+
+        var items = await _recordResultRepository.ListUploadStatusAsync(filter, skip, take, cancellationToken);
+        var totalCount = await _recordResultRepository.CountUploadStatusAsync(filter, cancellationToken);
+        var notUploadedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.NotUploaded, cancellationToken);
+        var succeededCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Succeeded, cancellationToken);
+        var failedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, cancellationToken);
+
+        return Ok(new UploadTaskListResponse
+        {
+            Items = items.Select(MapUploadTaskItem).ToList(),
+            TotalCount = totalCount,
+            NotUploadedCount = notUploadedCount,
+            SucceededCount = succeededCount,
+            FailedCount = failedCount
+        });
+    }
+
+    private static UploadTaskItemDto MapUploadTaskItem((RecordResult Result, RecordTask Task) pair)
+    {
+        var (result, task) = pair;
+        var liveRoom = task.LiveRoom;
+
+        return new UploadTaskItemDto
+        {
+            RecordTaskId = task.Id,
+            RecordSessionId = task.RecordSessionId,
+            LiveRoomId = task.LiveRoomId,
+            LiveRoomTitle = liveRoom?.Title ?? liveRoom?.AnchorName ?? liveRoom?.RoomId ?? "Unknown Room",
+            Platform = (int)(liveRoom?.Platform ?? LivePlatformType.Unknown),
+            RoomId = liveRoom?.RoomId ?? string.Empty,
+            SegmentIndex = task.SegmentIndex,
+            OutputFormat = task.OutputFormat.ToString(),
+            FilePath = result.FilePath,
+            FileSizeBytes = result.FileSizeBytes,
+            DanmakuFilePath = result.DanmakuFilePath,
+            UploadStatus = result.UploadStatus,
+            LastUploadProvider = result.LastUploadProvider,
+            RemoteVideoPath = result.RemoteVideoPath,
+            RemoteDanmakuPath = result.RemoteDanmakuPath,
+            LastUploadedAt = result.LastUploadedAt,
+            UploadErrorMessage = result.UploadErrorMessage,
+            DeletedLocalFilesAfterUpload = result.DeletedLocalFilesAfterUpload,
+            CreatedAt = result.CreatedAt
+        };
+    }
 
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<RecordTaskDetailDto>> Get(Guid id, CancellationToken cancellationToken)

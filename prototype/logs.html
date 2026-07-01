@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统日志 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body data-page="logs" data-crumb="分析 / 系统日志">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-head__kicker">排障中心</div>
+        <h1>系统日志</h1>
+        <p>贯穿巡检、录制、转码、上传的全链路日志，支持按级别、分类与关键词过滤并下钻关联实体。</p>
+      </div>
+      <div class="page-head__actions">
+        <button class="btn">刷新</button>
+        <button class="btn">导出</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <span class="field"><select class="select-box" style="border:0;height:auto;padding:0"><option>全部级别</option><option>错误</option><option>警告</option><option>信息</option><option>跟踪</option></select></span>
+        <span class="field"><select class="select-box" style="border:0;height:auto;padding:0"><option>全部分类</option><option>录制</option><option>巡检</option><option>转码</option><option>上传</option></select></span>
+        <span class="field"><select class="select-box" style="border:0;height:auto;padding:0"><option>近 24 小时</option><option>近 7 天</option><option>自定义</option></select></span>
+        <label class="field field--search"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg><input placeholder="搜索消息关键词"></label>
+        <div class="toolbar__spacer"></div>
+        <button class="btn btn--sm btn--primary">应用筛选</button>
+      </div>
+
+      <div class="table-wrap"><table class="tbl">
+        <thead><tr><th style="width:160px">时间</th><th style="width:90px">级别</th><th style="width:90px">分类</th><th>消息</th><th style="width:180px">关联实体</th></tr></thead>
+        <tbody>
+          <tr><td class="cell-mono">10:24:05</td><td><span class="tag is-red">错误</span></td><td>录制</td><td>FFmpeg 进程异常退出，退出码 1：Connection reset by peer<div class="cell-sub">▸ 展开堆栈详情</div></td><td><a class="btn btn--link" href="session-detail.html">会话↗</a><a class="btn btn--link" href="record-task-detail.html">分片↗</a></td></tr>
+          <tr><td class="cell-mono">10:23:50</td><td><span class="tag is-amber">警告</span></td><td>巡检</td><td>抖音房间 845878 轮询超时，将在 8s 后重试（第 2 次）</td><td><a class="btn btn--link" href="live-rooms.html">房间↗</a></td></tr>
+          <tr><td class="cell-mono">10:24:05</td><td><span class="tag is-blue">信息</span></td><td>录制</td><td>检测到开播，已启动录制任务（会话 #3）</td><td><a class="btn btn--link" href="session-detail.html">会话↗</a></td></tr>
+          <tr><td class="cell-mono">10:18:11</td><td><span class="tag is-blue">信息</span></td><td>上传</td><td>分片 #1 已上传至 OpenList：/archive/2026/06/25/熊宇一/…</td><td><a class="btn btn--link" href="upload-tasks.html">上传↗</a></td></tr>
+          <tr><td class="cell-mono">10:15:02</td><td><span class="tag is-amber">警告</span></td><td>存储</td><td>磁盘可用空间 980MB 低于暂停阈值 1024MB，已暂停 2 个录制任务</td><td><a class="btn btn--link" href="recovery.html">恢复↗</a></td></tr>
+          <tr><td class="cell-mono">10:12:40</td><td><span class="tag is-green">跟踪</span></td><td>转码</td><td>分片 #4 转码完成，耗时 42s，输出 410MB</td><td><a class="btn btn--link" href="transcode-tasks.html">转码↗</a></td></tr>
+          <tr><td class="cell-mono">10:08:33</td><td><span class="tag is-blue">信息</span></td><td>巡检</td><td>本轮巡检完成：40 个房间，开播 12，耗时 3.2s</td><td><span class="cell-sub">—</span></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="pagination">
+        <span>共 1,284 条</span>
+        <div class="pagination__pages"><span class="pg">‹</span><span class="pg active">1</span><span class="pg">2</span><span class="pg">3</span><span class="pg">…</span><span class="pg">65</span><span class="pg">›</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

@@ -277,6 +277,48 @@ public sealed class RecordResultRepository : IRecordResultRepository
             .Where(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded)
             .SumAsync(item => item.FileSizeBytes ?? 0L, cancellationToken);
 
+    public async Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
+        RecordArtifactUploadStatus? uploadStatusFilter,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.RecordResults
+            .Include(item => item.RecordTask!)
+            .ThenInclude(task => task.LiveRoom)
+            .AsQueryable();
+
+        if (uploadStatusFilter.HasValue)
+        {
+            query = query.Where(item => item.UploadStatus == uploadStatusFilter.Value);
+        }
+
+        var results = await query
+            .OrderByDescending(item => item.CreatedAt)
+            .Skip(skip)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+        return results
+            .Where(item => item.RecordTask is not null)
+            .Select(item => (item, item.RecordTask!))
+            .ToList();
+    }
+
+    public Task<int> CountUploadStatusAsync(
+        RecordArtifactUploadStatus? uploadStatusFilter,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.RecordResults.AsQueryable();
+
+        if (uploadStatusFilter.HasValue)
+        {
+            query = query.Where(item => item.UploadStatus == uploadStatusFilter.Value);
+        }
+
+        return query.CountAsync(cancellationToken);
+    }
+
     public Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default) =>
         _dbContext.RecordResults.AddAsync(recordResult, cancellationToken).AsTask();
 

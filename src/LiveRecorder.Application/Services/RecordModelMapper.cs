@@ -27,6 +27,7 @@ internal static class RecordModelMapper
         StartedAt = recordTask.StartedAt,
         EndedAt = recordTask.EndedAt,
         DurationSeconds = recordTask.DurationSeconds,
+        UploadStatus = recordTask.Result?.UploadStatus,
         PostProcessStage = runtimeState?.Stage,
         PostProcessProgressPercent = runtimeState?.ProgressPercent,
         PostProcessDetail = runtimeState?.Detail
@@ -87,6 +88,9 @@ internal static class RecordModelMapper
             EndedAt = recordSession.EndedAt,
             TotalFileSizeBytes = totalFileSizeBytes,
             TotalDanmakuMessageCount = totalDanmakuMessageCount,
+            UploadedSegmentCount = orderedTasks.Count(item => item.Result?.UploadStatus == RecordArtifactUploadStatus.Succeeded),
+            FailedUploadSegmentCount = orderedTasks.Count(item => item.Result?.UploadStatus == RecordArtifactUploadStatus.Failed),
+            UploadingSegmentCount = orderedTasks.Count(item => item.Result?.UploadStatus == RecordArtifactUploadStatus.Uploading),
             Tasks = orderedTasks.Select(item => MapTaskWithFallback(
                 item,
                 recordSession,
@@ -122,6 +126,7 @@ internal static class RecordModelMapper
             StartedAt = recordTask.StartedAt,
             EndedAt = recordTask.EndedAt,
             DurationSeconds = recordTask.DurationSeconds,
+            UploadStatus = recordTask.Result?.UploadStatus,
             PostProcessStage = runtimeState?.Stage,
             PostProcessProgressPercent = runtimeState?.ProgressPercent,
             PostProcessDetail = runtimeState?.Detail

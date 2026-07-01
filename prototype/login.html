@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body>
+<div style="min-height:100vh;display:grid;grid-template-columns:1.1fr 0.9fr">
+  <!-- brand panel -->
+  <div style="background:#1e3a8a;color:#fff;padding:56px;display:flex;flex-direction:column;justify-content:space-between" class="login-hero">
+    <div style="display:flex;align-items:center;gap:12px">
+      <div class="brand__mark" style="width:42px;height:42px;background:rgba(255,255,255,.12);box-shadow:none">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+          <rect x="1.5" y="6" width="14" height="12" rx="2.4" stroke="#fff" stroke-width="1.8"/>
+          <path d="M15.5 10.2 21 7.2c.5-.3 1.1.06 1.1.64v8.32c0 .58-.6.94-1.1.64l-5.5-3" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>
+          <circle cx="6" cy="12" r="2.6" stroke="#fff" stroke-width="1.6"/>
+          <circle cx="11.4" cy="9.2" r="1.5" fill="#ef4444"/>
+        </svg>
+      </div>
+      <div><div style="font-weight:750;font-size:17px">Live Recorder</div><div style="font-size:12px;opacity:.8">直播监控录制平台</div></div>
+    </div>
+    <div>
+      <h1 style="font-size:34px;font-weight:760;letter-spacing:-.03em;line-height:1.25">监控 · 录制 · 归档<br>一体化直播采集平台</h1>
+      <p style="margin-top:18px;opacity:.85;font-size:15px;line-height:1.8;max-width:420px">支持抖音、B站、虎牙、快手、YouTube 等多平台开播检测、自动录制、弹幕采集、转码与云端归档。</p>
+      <div style="display:flex;gap:10px;margin-top:24px;flex-wrap:wrap">
+        <span class="chip" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.2);color:#fff">自动开录</span>
+        <span class="chip" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.2);color:#fff">弹幕回放</span>
+        <span class="chip" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.2);color:#fff">存储守护</span>
+        <span class="chip" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.2);color:#fff">云端归档</span>
+      </div>
+    </div>
+    <div style="font-size:12px;opacity:.6">© 2026 Live Recorder</div>
+  </div>
+  <!-- form panel -->
+  <div style="display:grid;place-items:center;padding:40px">
+    <div style="width:100%;max-width:360px">
+      <h2 style="font-size:24px;font-weight:750">登录</h2>
+      <p style="color:var(--text-muted);margin-top:8px;margin-bottom:28px">欢迎回来，请使用管理员账号登录控制台。</p>
+      <div style="display:grid;gap:18px">
+        <div class="form-item"><label>用户名</label><input class="input" value="admin"></div>
+        <div class="form-item"><label>密码</label><input class="input" type="password" value="123456"></div>
+        <a class="btn btn--primary" href="index.html" style="height:42px;font-size:14px">登录</a>
+      </div>
+    </div>
+  </div>
+</div>
+<style>@media(max-width:860px){.login-hero{display:none!important}body>div{grid-template-columns:1fr!important}}</style>
+</body>
+</html>

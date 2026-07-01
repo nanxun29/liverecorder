@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>直播间 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body data-page="live-rooms" data-crumb="监控录制 / 直播间">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-head__kicker">直播监控</div>
+        <h1>直播间控制台</h1>
+        <p>聚合直播状态、自动开录决策与单房间录制配置，面向开播检测、异常巡检与手动介入。</p>
+      </div>
+      <div class="page-head__actions">
+        <button class="btn">刷新状态</button>
+        <button class="btn">批量导入</button>
+        <button class="btn">导出列表</button>
+        <button class="btn btn--primary"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>新增直播间</button>
+      </div>
+    </div>
+
+    <!-- KPI -->
+    <div class="stat-grid">
+      <div class="stat"><div class="stat__top"><span class="stat__label">在线直播间</span><span class="stat__ic is-green"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 10l9-7 9 7v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg></span></div><div class="stat__value">12</div><div class="stat__foot">最近巡检识别为开播中</div></div>
+      <div class="stat"><div class="stat__top"><span class="stat__label">录制中任务</span><span class="stat__ic is-red"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M16 9l6-3v12l-6-3"/></svg></span></div><div class="stat__value">3</div><div class="stat__foot">当前处于录制状态</div></div>
+      <div class="stat"><div class="stat__top"><span class="stat__label">启用房间</span><span class="stat__ic"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg></span></div><div class="stat__value">34</div><div class="stat__foot">参与自动检测与录制</div></div>
+      <div class="stat"><div class="stat__top"><span class="stat__label">重点监控</span><span class="stat__ic is-amber"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 15.4 6.8 18l1-5.8L3.5 8.2l5.9-.9z"/></svg></span></div><div class="stat__value">6</div><div class="stat__foot">优先巡检与关注</div></div>
+    </div>
+
+    <!-- table card -->
+    <div class="card">
+      <!-- toolbar -->
+      <div class="toolbar">
+        <div class="segmented">
+          <button class="active">全部 40</button>
+          <button>在线 12</button>
+          <button>录制中 3</button>
+          <button>已停用 6</button>
+        </div>
+        <span class="field"><select class="select-box" style="border:0;height:auto;padding:0;background-position:right center"><option>全部平台</option><option>抖音</option><option>B站</option><option>虎牙</option><option>快手</option></select></span>
+        <label class="field field--search"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg><input placeholder="房间 / 主播 / Room ID"></label>
+        <div class="toolbar__spacer"></div>
+        <span class="sel-count">已选 <b>2</b> 项</span>
+        <button class="btn btn--sm">批量启用</button>
+        <button class="btn btn--sm">批量停用</button>
+        <button class="btn btn--sm btn--danger">批量删除</button>
+        <button class="btn btn--sm" title="列设置"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      </div>
+
+      <!-- table -->
+      <div class="table-wrap"><table class="tbl">
+        <thead><tr>
+          <th style="width:40px"><span class="checkbox"></span></th>
+          <th>直播间</th>
+          <th style="width:110px">直播状态</th>
+          <th style="width:110px">录制状态</th>
+          <th>最近事件</th>
+          <th style="width:170px">房间配置</th>
+          <th style="width:80px">开关</th>
+          <th style="width:150px;text-align:right">操作</th>
+        </tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="checkbox checked"></span></td>
+            <td><div class="identity"><span class="avatar" style="background:#dc2626">熊</span><div>
+              <div class="cell-title">熊宇一 · 才艺专场 <span class="tag is-amber" style="height:18px">重点</span></div>
+              <div class="meta-row"><span class="tag is-red">抖音</span><span class="cell-mono">845878323112</span></div>
+            </div></div></td>
+            <td><span class="badge is-success"><span class="pip"></span>开播中</span></td>
+            <td><span class="badge live is-danger"><span class="pip"></span>录制中</span></td>
+            <td><div><span class="tag is-green" style="height:18px">自动开录 ✓</span> <span class="cell-mono">10:24:05</span></div><div class="cell-sub">检测到开播，已启动录制任务</div></td>
+            <td><div class="cell-sub" style="line-height:1.8">原画 · MP4 · 分段<br>弹幕开 · 30min</div></td>
+            <td><span class="switch on"></span></td>
+            <td class="row-actions"><button class="btn btn--sm btn--primary">录制中</button><button class="btn btn--sm" data-drawer-open="room-drawer">⋯</button></td>
+          </tr>
+          <tr>
+            <td><span class="checkbox checked"></span></td>
+            <td><div class="identity"><span class="avatar" style="background:#2563eb">王</span><div>
+              <div class="cell-title">游戏老王 · 巅峰赛</div>
+              <div class="meta-row"><span class="tag is-blue">B站</span><span class="cell-mono">123456</span></div>
+            </div></div></td>
+            <td><span class="badge is-success"><span class="pip"></span>开播中</span></td>
+            <td><span class="badge is-info"><span class="pip"></span>处理中</span></td>
+            <td><div><span class="tag is-green" style="height:18px">自动开录 ✓</span> <span class="cell-mono">09:12:40</span></div><div class="cell-sub">分片收尾中（MP4 finalize）</div></td>
+            <td><div class="cell-sub" style="line-height:1.8">超清 · TS · 分段<br>弹幕开 · 60min</div></td>
+            <td><span class="switch on"></span></td>
+            <td class="row-actions"><button class="btn btn--sm btn--primary">录制</button><button class="btn btn--sm" data-drawer-open="room-drawer">⋯</button></td>
+          </tr>
+          <tr>
+            <td><span class="checkbox"></span></td>
+            <td><div class="identity"><span class="avatar" style="background:#d97706">音</span><div>
+              <div class="cell-title">音乐电台 LIVE</div>
+              <div class="meta-row"><span class="tag is-amber">虎牙</span><span class="cell-mono">998877</span></div>
+            </div></div></td>
+            <td><span class="badge"><span class="pip"></span>未开播</span></td>
+            <td><span class="badge"><span class="pip"></span>未录制</span></td>
+            <td><div><span class="tag" style="height:18px">已禁用</span> <span class="cell-mono">08:00:00</span></div><div class="cell-sub">房间未开播，跳过自动开录</div></td>
+            <td><div class="cell-sub" style="line-height:1.8">高清 · MP4 · 单文件<br>弹幕关 · —</div></td>
+            <td><span class="switch on"></span></td>
+            <td class="row-actions"><button class="btn btn--sm btn--primary">录制</button><button class="btn btn--sm" data-drawer-open="room-drawer">⋯</button></td>
+          </tr>
+          <tr>
+            <td><span class="checkbox"></span></td>
+            <td><div class="identity"><span class="avatar" style="background:#7c3aed">强</span><div>
+              <div class="cell-title">户外阿强 <span class="tag" style="height:18px">置顶</span></div>
+              <div class="meta-row"><span class="tag is-purple">快手</span><span class="cell-mono">556677</span></div>
+            </div></div></td>
+            <td><span class="badge"><span class="pip"></span>未开播</span></td>
+            <td><span class="badge"><span class="pip"></span>未录制</span></td>
+            <td><div><span class="tag is-amber" style="height:18px">存储不足</span> <span class="cell-mono">07:45:00</span></div><div class="cell-sub">磁盘低于暂停阈值，跳过开录</div></td>
+            <td><div class="cell-sub" style="line-height:1.8">原画 · MP4 · 分段<br>弹幕开 · 30min</div></td>
+            <td><span class="switch"></span></td>
+            <td class="row-actions"><button class="btn btn--sm btn--primary" disabled>录制</button><button class="btn btn--sm" data-drawer-open="room-drawer">⋯</button></td>
+          </tr>
+          <tr>
+            <td><span class="checkbox"></span></td>
+            <td><div class="identity"><span class="avatar">T</span><div>
+              <div class="cell-title">英文角 Talk</div>
+              <div class="meta-row"><span class="tag is-blue">YouTube</span><span class="cell-mono">dQw4w9</span></div>
+            </div></div></td>
+            <td><span class="badge is-warning"><span class="pip"></span>未知</span></td>
+            <td><span class="badge"><span class="pip"></span>未录制</span></td>
+            <td><div><span class="tag is-red" style="height:18px">轮询失败</span> <span class="cell-mono">06:30:00</span></div><div class="cell-sub">远端请求超时，将自动重试</div></td>
+            <td><div class="cell-sub" style="line-height:1.8">高清 · MP4 · 单文件<br>弹幕关 · —</div></td>
+            <td><span class="switch on"></span></td>
+            <td class="row-actions"><button class="btn btn--sm btn--primary">录制</button><button class="btn btn--sm" data-drawer-open="room-drawer">⋯</button></td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <!-- pagination -->
+      <div class="pagination">
+        <span>共 40 个直播间</span>
+        <div class="pagination__pages">
+          <span class="pg">‹</span><span class="pg active">1</span><span class="pg">2</span><span class="pg">3</span><span class="pg">›</span>
+          <span class="field" style="height:32px;margin-left:8px"><select class="select-box" style="border:0;height:auto;padding:0"><option>20 / 页</option><option>50 / 页</option></select></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- detail drawer -->
+<div class="scrim" id="room-drawer-scrim" data-drawer-close></div>
+<aside class="drawer" id="room-drawer">
+  <div class="drawer__head">
+    <div style="display:flex;gap:12px;align-items:center">
+      <span class="avatar" style="width:46px;height:46px;border-radius:13px;font-size:17px;background:#dc2626">熊</span>
+      <div><div class="drawer__title">熊宇一 · 才艺专场</div><div class="drawer__sub">抖音 · 845878323112</div></div>
+    </div>
+    <button class="icon-btn" data-drawer-close><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="drawer__body">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <span class="badge is-success"><span class="pip"></span>开播中</span>
+      <span class="badge live is-danger"><span class="pip"></span>录制中</span>
+      <span class="tag is-red">抖音</span>
+      <span class="tag is-amber">重点监控</span>
+    </div>
+
+    <!-- mini tabs -->
+    <div class="segmented" style="width:100%">
+      <button class="active" style="flex:1">概览</button>
+      <button style="flex:1">配置</button>
+      <button style="flex:1">最近事件</button>
+    </div>
+
+    <dl class="desc">
+      <div class="desc__row"><dt>直播间名称</dt><dd>熊宇一 · 才艺专场</dd></div>
+      <div class="desc__row"><dt>主播</dt><dd>熊宇一</dd></div>
+      <div class="desc__row"><dt>平台 · Room</dt><dd>抖音 · 845878323112</dd></div>
+      <div class="desc__row"><dt>直播状态</dt><dd>开播中</dd></div>
+      <div class="desc__row"><dt>录制状态</dt><dd>录制中（会话 #3 · 已 1h 02m）</dd></div>
+      <div class="desc__row"><dt>录制时长</dt><dd>1h 02m</dd></div>
+      <div class="desc__row"><dt>最近事件</dt><dd>检测到开播，已启动录制任务</dd></div>
+      <div class="desc__row"><dt>最近巡检</dt><dd>2026-06-25 10:24:05</dd></div>
+      <div class="desc__row"><dt>房间配置</dt><dd>原画 · MP4 · 分段 30min · 弹幕开</dd></div>
+      <div class="desc__row"><dt>检测间隔</dt><dd>跟随全局（30 秒）</dd></div>
+    </dl>
+
+    <div class="alert alert--info"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg><div class="alert__body">自动开录复用现有后端策略；<b>单房间配置优先于全局设置</b>。</div></div>
+  </div>
+  <div class="drawer__foot">
+    <button class="btn" data-drawer-close>关闭</button>
+    <button class="btn">配置</button>
+    <button class="btn btn--primary">▶ 开始录制</button>
+  </div>
+</aside>
+
+<script src="assets/shell.js"></script>
+</body>
+</html>

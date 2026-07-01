@@ -4,5 +4,6 @@ public enum RecordArtifactUploadStatus
 {
     NotUploaded = 0,
     Succeeded = 1,
-    Failed = 2
+    Failed = 2,
+    Uploading = 3
 }

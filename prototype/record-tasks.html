@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>录制任务 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+<style>
+  .session { border:1px solid var(--border-subtle); border-radius:var(--radius-md); background:var(--surface); overflow:hidden; }
+  .session + .session { margin-top:14px; }
+  .session__head { display:flex; align-items:center; gap:14px; padding:16px 18px; cursor:pointer; }
+  .session__head:hover { background:var(--surface-hover); }
+  .session__chev { transition:transform .2s; color:var(--text-soft); }
+  .session.open .session__chev { transform:rotate(90deg); }
+  .session__body { border-top:1px solid var(--border-subtle); display:none; }
+  .session.open .session__body { display:block; }
+  .session__metrics { display:flex; gap:22px; margin-left:auto; }
+  .session__metrics .m { text-align:right; }
+  .session__metrics .m b { font-size:15px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .session__metrics .m span { display:block; font-size:11px; color:var(--text-muted); }
+</style>
+</head>
+<body data-page="record-tasks" data-crumb="监控录制 / 录制任务">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-head__kicker">录制工作台</div>
+        <h1>录制任务</h1>
+        <p>按会话聚合录制分片，支持实时刷新、停止录制、上传归档与条件化清理。</p>
+      </div>
+      <div class="page-head__actions">
+        <span class="badge is-success" style="margin-right:6px"><span class="pip"></span>实时已连接</span>
+        <button class="btn">刷新</button>
+        <button class="btn">清理 ▾</button>
+        <button class="btn btn--danger">条件删除</button>
+      </div>
+    </div>
+
+    <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+      <div class="stat"><div class="stat__top"><span class="stat__label">活动会话</span></div><div class="stat__value">3</div><div class="stat__foot">正在录制 / 处理中</div></div>
+      <div class="stat"><div class="stat__top"><span class="stat__label">总分片</span></div><div class="stat__value">142</div><div class="stat__foot">全部会话累计</div></div>
+      <div class="stat"><div class="stat__top"><span class="stat__label">总弹幕</span></div><div class="stat__value">86,420</div><div class="stat__foot">已采集消息数</div></div>
+      <div class="stat"><div class="stat__top"><span class="stat__label">待上传分片</span></div><div class="stat__value" style="color:var(--warning)">5</div><div class="stat__foot">等待归档</div></div>
+    </div>
+
+    <!-- cleanup progress (running) -->
+    <div class="card"><div class="card__body" style="display:flex;align-items:center;gap:16px;padding:16px 20px">
+      <span class="badge is-info"><span class="pip"></span>清理进行中</span>
+      <div style="flex:1"><div class="bar"><span style="width:30%"></span></div></div>
+      <span class="cell-sub">已处理 <b style="color:var(--text-primary)">12 / 40</b> 会话 · 删除文件 8 · 释放 6.2 GB</span>
+      <button class="btn btn--sm">查看详情</button>
+    </div></div>
+
+    <!-- toolbar -->
+    <div class="card"><div class="toolbar">
+      <div class="segmented">
+        <button class="active">全部</button><button>进行中</button><button>已完成</button><button>失败</button>
+      </div>
+      <label class="field field--search"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg><input placeholder="搜索直播间 / Room ID"></label>
+      <div class="toolbar__spacer"></div>
+      <span class="sel-count">已选 <b>0</b> 项</span>
+      <button class="btn btn--sm">停止</button>
+      <button class="btn btn--sm">上传</button>
+      <button class="btn btn--sm btn--danger">删除</button>
+    </div>
+
+    <div class="card__body" style="background:var(--bg-base)">
+      <!-- session 1 -->
+      <div class="session open">
+        <div class="session__head" onclick="this.parentElement.classList.toggle('open')">
+          <span class="checkbox"></span>
+          <svg class="ic session__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          <span class="avatar" style="background:#dc2626">熊</span>
+          <div>
+            <div class="cell-title">熊宇一 · 才艺专场 <span class="badge live is-danger" style="margin-left:6px"><span class="pip"></span>录制中</span></div>
+            <div class="meta-row"><span class="tag is-red">抖音</span><span class="cell-mono">845878323112</span><span class="dot-sep"></span>会话 #3 · 开始 10:24</div>
+          </div>
+          <div class="session__metrics">
+            <div class="m"><b>3</b><span>分片</span></div>
+            <div class="m"><b>1.2 GB</b><span>数据量</span></div>
+            <div class="m"><b>8,420</b><span>弹幕</span></div>
+          </div>
+          <div class="row-actions" style="margin-left:18px" onclick="event.stopPropagation()">
+            <button class="btn btn--sm btn--danger">停止</button>
+            <button class="btn btn--sm">上传</button>
+            <a class="btn btn--sm" href="session-detail.html">详情</a>
+          </div>
+        </div>
+        <div class="session__body">
+          <div class="table-wrap"><table class="tbl">
+            <thead><tr><th style="width:40px"></th><th>分片</th><th>状态</th><th>时间段</th><th class="num">时长</th><th class="num">大小</th><th>上传</th><th style="text-align:right">操作</th></tr></thead>
+            <tbody>
+              <tr><td><span class="checkbox"></span></td><td class="cell-title">#1</td><td><span class="badge"><span class="pip"></span>已完成</span></td><td class="cell-mono">10:24:05 – 10:54:05</td><td class="num">30m</td><td class="num">420 MB</td><td><span class="tag is-green">已上传</span></td><td class="row-actions"><a class="btn btn--link" href="record-task-detail.html">详情</a></td></tr>
+              <tr><td><span class="checkbox"></span></td><td class="cell-title">#2</td><td><span class="badge"><span class="pip"></span>已完成</span></td><td class="cell-mono">10:54:05 – 11:24:05</td><td class="num">30m</td><td class="num">440 MB</td><td><span class="tag is-amber">未上传</span></td><td class="row-actions"><a class="btn btn--link" href="record-task-detail.html">详情</a><button class="btn btn--link">上传</button></td></tr>
+              <tr><td><span class="checkbox"></span></td><td class="cell-title">#3</td><td><span class="badge live is-danger"><span class="pip"></span>录制中</span></td><td class="cell-mono">11:24:05 – …</td><td class="num">进行中</td><td class="num">340 MB</td><td><span class="tag">—</span></td><td class="row-actions"><a class="btn btn--link" href="record-task-detail.html">详情</a></td></tr>
+            </tbody>
+          </table></div>
+        </div>
+      </div>
+
+      <!-- session 2 -->
+      <div class="session">
+        <div class="session__head" onclick="this.parentElement.classList.toggle('open')">
+          <span class="checkbox"></span>
+          <svg class="ic session__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          <span class="avatar" style="background:#2563eb">王</span>
+          <div>
+            <div class="cell-title">游戏老王 · 巅峰赛 <span class="badge is-info" style="margin-left:6px"><span class="pip"></span>处理中</span></div>
+            <div class="meta-row"><span class="tag is-blue">B站</span><span class="cell-mono">123456</span><span class="dot-sep"></span>会话 #7 · 开始 09:12</div>
+          </div>
+          <div class="session__metrics">
+            <div class="m"><b>8</b><span>分片</span></div>
+            <div class="m"><b>3.4 GB</b><span>数据量</span></div>
+            <div class="m"><b>21,003</b><span>弹幕</span></div>
+          </div>
+          <div class="row-actions" style="margin-left:18px" onclick="event.stopPropagation()">
+            <button class="btn btn--sm">上传</button>
+            <a class="btn btn--sm" href="session-detail.html">详情</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- session 3 -->
+      <div class="session">
+        <div class="session__head" onclick="this.parentElement.classList.toggle('open')">
+          <span class="checkbox"></span>
+          <svg class="ic session__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          <span class="avatar" style="background:#d97706">音</span>
+          <div>
+            <div class="cell-title">音乐电台 LIVE <span class="badge" style="margin-left:6px"><span class="pip"></span>已完成</span></div>
+            <div class="meta-row"><span class="tag is-amber">虎牙</span><span class="cell-mono">998877</span><span class="dot-sep"></span>会话 #5 · 02:00 – 03:55</div>
+          </div>
+          <div class="session__metrics">
+            <div class="m"><b>5</b><span>分片</span></div>
+            <div class="m"><b>2.1 GB</b><span>数据量</span></div>
+            <div class="m"><b>12,880</b><span>弹幕</span></div>
+          </div>
+          <div class="row-actions" style="margin-left:18px" onclick="event.stopPropagation()">
+            <button class="btn btn--sm">上传</button>
+            <a class="btn btn--sm" href="session-detail.html">详情</a>
+          </div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

@@ -54,6 +54,10 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string S3SecretKeyKey = "upload.s3.secret_key";
     private const string S3PrefixKey = "upload.s3.prefix";
     private const string S3ForcePathStyleKey = "upload.s3.force_path_style";
+    private const string OpenListBaseUrlKey = "upload.openlist.base_url";
+    private const string OpenListUsernameKey = "upload.openlist.username";
+    private const string OpenListPasswordKey = "upload.openlist.password";
+    private const string OpenListBasePathKey = "upload.openlist.base_path";
     private const string DouyinProxyEnabledKey = "platform_proxy.douyin.enabled";
     private const string DouyinProxyUrlKey = "platform_proxy.douyin.url";
     private const string BilibiliProxyEnabledKey = "platform_proxy.bilibili.enabled";
@@ -179,6 +183,13 @@ public sealed class SystemSettingsService : ISystemSettingsService
                 SecretKey = GetValue(lookup, S3SecretKeyKey, string.Empty),
                 Prefix = GetValue(lookup, S3PrefixKey, string.Empty),
                 ForcePathStyle = bool.TryParse(GetValue(lookup, S3ForcePathStyleKey, "false"), out var s3ForcePathStyle) && s3ForcePathStyle
+            },
+            OpenListUpload = new OpenListUploadSettingsDto
+            {
+                BaseUrl = GetValue(lookup, OpenListBaseUrlKey, string.Empty),
+                Username = GetValue(lookup, OpenListUsernameKey, string.Empty),
+                Password = GetValue(lookup, OpenListPasswordKey, string.Empty),
+                BasePath = GetValue(lookup, OpenListBasePathKey, string.Empty)
             },
             EnableEventScripts = bool.TryParse(GetValue(lookup, EnableEventScriptsKey, "false"), out var enableEventScripts) && enableEventScripts,
             EnableLiveStartedScript = GetEventScriptEnabled(
@@ -348,6 +359,11 @@ public sealed class SystemSettingsService : ISystemSettingsService
         await UpsertAsync(S3SecretKeyKey, s3Upload.SecretKey, now, cancellationToken);
         await UpsertAsync(S3PrefixKey, s3Upload.Prefix.Trim(), now, cancellationToken);
         await UpsertAsync(S3ForcePathStyleKey, s3Upload.ForcePathStyle.ToString(), now, cancellationToken);
+        var openListUpload = request.OpenListUpload ?? new OpenListUploadSettingsDto();
+        await UpsertAsync(OpenListBaseUrlKey, openListUpload.BaseUrl.Trim(), now, cancellationToken);
+        await UpsertAsync(OpenListUsernameKey, openListUpload.Username.Trim(), now, cancellationToken);
+        await UpsertAsync(OpenListPasswordKey, openListUpload.Password, now, cancellationToken);
+        await UpsertAsync(OpenListBasePathKey, openListUpload.BasePath.Trim(), now, cancellationToken);
         foreach (var platformDefinition in LivePlatformCatalog.All)
         {
             var platformRequestSettings = request.GetPlatformRequestSettings(platformDefinition.Type);

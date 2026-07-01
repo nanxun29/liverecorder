@@ -90,6 +90,16 @@ public interface IRecordResultRepository
 
     Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default);
 
+    Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
+        RecordArtifactUploadStatus? uploadStatusFilter,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default);
+
+    Task<int> CountUploadStatusAsync(
+        RecordArtifactUploadStatus? uploadStatusFilter,
+        CancellationToken cancellationToken = default);
+
     Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default);
 
     void Update(RecordResult recordResult);

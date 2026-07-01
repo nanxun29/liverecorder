@@ -29,7 +29,8 @@ import {
   outputFormatLabelMap,
   saveModeLabelMap,
   sessionStatusLabelMap,
-  taskStatusLabelMap
+  taskStatusLabelMap,
+  uploadStatusLabelMap
 } from "@/types";
 
 const router = useRouter();
@@ -1043,7 +1044,15 @@ onBeforeUnmount(() => {
                   <strong class="monospace">#{{ task.segmentIndex }}</strong>
                   <div class="cell-subtitle">{{ formatDate(task.startedAt || task.createdAt) }}</div>
                 </div>
-                <StatusBadge :label="taskStatusLabelMap[task.status]" :status="task.status" context="task" />
+                <div class="session-task-card__badges">
+                  <StatusBadge :label="taskStatusLabelMap[task.status]" :status="task.status" context="task" />
+                  <StatusBadge
+                    v-if="task.uploadStatus !== undefined && task.uploadStatus !== null"
+                    :label="uploadStatusLabelMap[task.uploadStatus] ?? String(task.uploadStatus)"
+                    :status="task.uploadStatus"
+                    context="upload"
+                  />
+                </div>
               </div>
 
               <div v-if="hasPostProcess(task)" class="session-task-card__progress">
@@ -1135,6 +1144,9 @@ onBeforeUnmount(() => {
                 <span>{{ saveModeLabelMap[session.saveMode] }}</span>
                 <span>{{ outputFormatLabelMap[session.outputFormat] }}</span>
                 <span>分片 {{ session.segmentCount }}</span>
+                <span v-if="session.uploadedSegmentCount > 0 || session.failedUploadSegmentCount > 0 || session.uploadingSegmentCount > 0">
+                  上传 {{ session.uploadedSegmentCount }}/{{ session.segmentCount }}
+                </span>
                 <span>{{ formatFileSize(session.totalFileSizeBytes) }}</span>
               </div>
             </div>
@@ -1221,13 +1233,25 @@ onBeforeUnmount(() => {
                   </template>
                 </el-table-column>
 
+                <el-table-column label="上传" width="110">
+                  <template #default="{ row }">
+                    <StatusBadge
+                      v-if="row.uploadStatus !== undefined && row.uploadStatus !== null"
+                      :label="uploadStatusLabelMap[row.uploadStatus] ?? String(row.uploadStatus)"
+                      :status="row.uploadStatus"
+                      context="upload"
+                    />
+                    <span v-else>-</span>
+                  </template>
+                </el-table-column>
+
                 <el-table-column label="清晰度" width="120">
                   <template #default="{ row }">
                     <span>{{ formatQualityLabel(row.preferredQuality) }}</span>
                   </template>
                 </el-table-column>
 
-                <el-table-column label="输出文件" min-width="320">
+                <el-table-column label="输出文件" min-width="280">
                   <template #default="{ row }">
                     <div class="monospace path-text">{{ row.outputFilePath || "-" }}</div>
                   </template>
@@ -1420,13 +1444,11 @@ onBeforeUnmount(() => {
 .record-feature-card {
   display: grid;
   gap: 10px;
-  padding: 18px;
-  border-radius: 16px;
+  padding: 20px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.98)),
-    var(--surface);
-  box-shadow: var(--shadow-soft);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
 .record-feature-card__eyebrow {
@@ -1671,6 +1693,13 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+.session-task-card__badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .session-task-card__progress {

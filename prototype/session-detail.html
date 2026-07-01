@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>会话详情 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body data-page="record-tasks" data-crumb="监控录制 / 录制任务 / 会话 #3">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-head__kicker">会话回顾</div>
+        <h1>熊宇一 · 才艺专场 <span class="badge live is-danger" style="font-size:13px;vertical-align:middle"><span class="pip"></span>录制中</span></h1>
+        <p>抖音 · 845878323112 · 会话 #3 · 开始于 2026-06-25 10:24:05</p>
+      </div>
+      <div class="page-head__actions">
+        <a class="btn" href="record-tasks.html">返回列表</a>
+        <button class="btn">刷新</button>
+        <button class="btn btn--primary">上传会话</button>
+      </div>
+    </div>
+
+    <!-- overview -->
+    <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
+      <div class="stat"><div class="stat__label">分片数</div><div class="stat__value">3</div></div>
+      <div class="stat"><div class="stat__label">总时长</div><div class="stat__value">1h 02m</div></div>
+      <div class="stat"><div class="stat__label">数据量</div><div class="stat__value">1.2 <small>GB</small></div></div>
+      <div class="stat"><div class="stat__label">弹幕</div><div class="stat__value">8,420</div></div>
+      <div class="stat"><div class="stat__label">已上传 / 失败</div><div class="stat__value">1 <small>/ 0</small></div></div>
+    </div>
+
+    <!-- timeline -->
+    <div class="card">
+      <div class="card__head"><div class="card__title">录制时间轴</div><div style="display:flex;gap:8px"><span class="chip"><span class="badge is-info"><span class="pip"></span></span>分片</span><span class="chip"><span class="badge is-danger"><span class="pip"></span></span>录制中</span><span class="chip">▲ 事件</span></div></div>
+      <div class="card__body" style="display:grid;gap:14px">
+        <div class="timeline-track">
+          <div class="seg-block" style="left:0%;width:32%"></div>
+          <div class="seg-block" style="left:33%;width:32%"></div>
+          <div class="seg-block rec" style="left:66%;width:30%"></div>
+          <div style="position:absolute;top:0;left:34%;color:var(--warning);font-size:11px">▲</div>
+          <div style="position:absolute;top:0;left:67%;color:var(--danger);font-size:11px">▲</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted)" class="cell-mono"><span>10:24</span><span>10:54</span><span>11:24</span><span>现在</span></div>
+        <div>
+          <div class="cell-sub" style="margin-bottom:6px">弹幕热力（每 5 分钟）</div>
+          <div class="heat-row">
+            <div class="heat-bar" style="height:30%"></div><div class="heat-bar" style="height:48%"></div><div class="heat-bar" style="height:65%"></div>
+            <div class="heat-bar" style="height:40%"></div><div class="heat-bar" style="height:88%;background:var(--warning)"></div><div class="heat-bar" style="height:72%"></div>
+            <div class="heat-bar" style="height:55%"></div><div class="heat-bar" style="height:35%"></div><div class="heat-bar" style="height:60%"></div>
+            <div class="heat-bar" style="height:78%"></div><div class="heat-bar" style="height:92%;background:var(--warning)"></div><div class="heat-bar" style="height:50%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- player + segments -->
+    <div class="grid-12-7-5">
+      <div class="card">
+        <div class="card__head"><div class="card__title">弹幕回放</div><span class="chip">分片 #1</span></div>
+        <div class="card__body">
+          <div class="player">
+            <div class="danmaku" style="top:14%;right:8%">主播好强！！</div>
+            <div class="danmaku" style="top:32%;right:24%">2333333</div>
+            <div class="danmaku" style="top:56%;right:14%">送上小心心 ♥</div>
+            <div class="player__play"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg></div>
+            <div class="player__bar"><span>10:35</span><div class="bar"><span></span></div><span>30:00</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card__head"><div class="card__title">分片列表</div></div>
+        <div class="card__body--flush"><div class="table-wrap"><table class="tbl">
+          <thead><tr><th>分片</th><th>状态</th><th class="num">时长</th><th></th></tr></thead>
+          <tbody>
+            <tr><td class="cell-title">#1</td><td><span class="badge"><span class="pip"></span>已完成</span></td><td class="num">30m</td><td class="row-actions"><a class="btn btn--link" href="record-task-detail.html">查看</a></td></tr>
+            <tr><td class="cell-title">#2</td><td><span class="badge"><span class="pip"></span>已完成</span></td><td class="num">30m</td><td class="row-actions"><a class="btn btn--link" href="record-task-detail.html">查看</a></td></tr>
+            <tr><td class="cell-title">#3</td><td><span class="badge live is-danger"><span class="pip"></span>录制中</span></td><td class="num">—</td><td class="row-actions"><a class="btn btn--link" href="record-task-detail.html">查看</a></td></tr>
+          </tbody>
+        </table></div></div>
+      </div>
+    </div>
+
+    <!-- session logs -->
+    <div class="card">
+      <div class="card__head"><div class="card__title">会话日志</div></div>
+      <div class="card__body--flush"><div class="table-wrap"><table class="tbl">
+        <thead><tr><th style="width:160px">时间</th><th style="width:90px">级别</th><th>消息</th></tr></thead>
+        <tbody>
+          <tr><td class="cell-mono">11:24:05</td><td><span class="tag is-blue">信息</span></td><td>分片 #3 开始录制</td></tr>
+          <tr><td class="cell-mono">10:54:05</td><td><span class="tag is-green">跟踪</span></td><td>分片 #2 收尾完成，MP4 finalize 成功</td></tr>
+          <tr><td class="cell-mono">10:39:12</td><td><span class="tag is-amber">警告</span></td><td>弹幕轮询短暂超时，已自动恢复</td></tr>
+          <tr><td class="cell-mono">10:24:05</td><td><span class="tag is-blue">信息</span></td><td>检测到开播，已启动录制会话 #3</td></tr>
+        </tbody>
+      </table></div></div>
+    </div>
+  </div>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

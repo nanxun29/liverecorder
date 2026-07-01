@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分片详情 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body data-page="record-tasks" data-crumb="监控录制 / 录制任务 / 会话 #3 / 分片 #1">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div><div class="page-head__kicker">分片任务详情</div><h1>分片 #1 · 熊宇一 才艺专场</h1><p>抖音 · 845878323112 · 会话 #3 · 10:24:05 – 10:54:05</p></div>
+      <div class="page-head__actions"><a class="btn" href="session-detail.html">返回会话</a><button class="btn">刷新</button><button class="btn btn--primary">上传文件</button></div>
+    </div>
+    <div class="grid-12-7-5">
+      <div class="card">
+        <div class="card__head"><div class="card__title">视频预览</div><span class="tag is-green">已完成</span></div>
+        <div class="card__body">
+          <div class="player">
+            <div class="player__play"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg></div>
+            <div class="player__bar"><span>00:00</span><div class="bar"><span></span></div><span>30:00</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card__head"><div class="card__title">分片信息</div></div>
+        <div class="card__body">
+          <dl class="desc">
+            <div class="desc__row"><dt>状态</dt><dd>已完成</dd></div>
+            <div class="desc__row"><dt>时长</dt><dd>30m 00s</dd></div>
+            <div class="desc__row"><dt>文件大小</dt><dd>420 MB</dd></div>
+            <div class="desc__row"><dt>画质 / 格式</dt><dd>原画 · MP4</dd></div>
+            <div class="desc__row"><dt>分辨率</dt><dd>1920 × 1080 · 30fps</dd></div>
+            <div class="desc__row"><dt>编码</dt><dd>H.264 / AAC</dd></div>
+            <div class="desc__row"><dt>弹幕数</dt><dd>2,940</dd></div>
+            <div class="desc__row"><dt>上传状态</dt><dd>已上传 · OpenList</dd></div>
+            <div class="desc__row"><dt>文件路径</dt><dd class="cell-mono" style="word-break:break-all">/records/抖音/2026/06/25/熊宇一/103505_…_01.mp4</dd></div>
+          </dl>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__head"><div class="card__title">分片日志</div></div>
+      <div class="table-wrap"><table class="tbl">
+        <thead><tr><th style="width:160px">时间</th><th style="width:90px">级别</th><th>消息</th></tr></thead>
+        <tbody>
+          <tr><td class="cell-mono">10:54:05</td><td><span class="tag is-green">跟踪</span></td><td>MP4 finalize 成功，moov 写入完成</td></tr>
+          <tr><td class="cell-mono">10:54:02</td><td><span class="tag is-blue">信息</span></td><td>分片达到分段时长，开始收尾</td></tr>
+          <tr><td class="cell-mono">10:24:05</td><td><span class="tag is-blue">信息</span></td><td>分片开始录制，拉流成功（origin）</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

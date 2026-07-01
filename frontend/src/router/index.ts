@@ -7,6 +7,7 @@ const DashboardView = () => import("@/views/DashboardView.vue");
 const LiveRoomsView = () => import("@/views/LiveRoomsView.vue");
 const RecordTasksView = () => import("@/views/RecordTasksView.vue");
 const TranscodeTasksView = () => import("@/views/TranscodeTasksView.vue");
+const UploadTasksView = () => import("@/views/UploadTasksView.vue");
 const RecordTaskDetailView = () => import("@/views/RecordTaskDetailView.vue");
 const RecordSessionDetailView = () => import("@/views/RecordSessionDetailView.vue");
 const MediaBrowserView = () => import("@/views/MediaBrowserView.vue");
@@ -47,6 +48,11 @@ const router = createRouter({
           path: "transcode-tasks",
           name: "transcode-tasks",
           component: TranscodeTasksView
+        },
+        {
+          path: "upload-tasks",
+          name: "upload-tasks",
+          component: UploadTasksView
         },
         {
           path: "media-browser",

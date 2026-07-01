@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Skeleton 加载态 · Live Recorder</title>
+<link rel="stylesheet" href="assets/design-system.css">
+</head>
+<body data-page="dashboard" data-crumb="总览 / 仪表盘">
+<div id="view">
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-head__kicker">系统概览</div>
+        <h1>仪表盘</h1>
+        <p style="display:flex;align-items:center;gap:8px">
+          <span class="skel skel--text short" style="width:280px;display:inline-block"></span>
+        </p>
+      </div>
+      <div class="page-head__actions" style="display:flex;gap:8px;align-items:center">
+        <span class="skel skel--btn" style="width:90px"></span>
+        <span class="skel skel--btn" style="width:72px"></span>
+      </div>
+    </div>
+
+    <!-- KPI skeleton -->
+    <div class="stat-grid">
+      <div class="skel-stat"><span class="skel skel--stat-value"></span><span class="skel skel--stat-label" style="width:65%"></span></div>
+      <div class="skel-stat"><span class="skel skel--stat-value" style="width:40%"></span><span class="skel skel--stat-label"></span></div>
+      <div class="skel-stat"><span class="skel skel--stat-value" style="width:55%"></span><span class="skel skel--stat-label" style="width:70%"></span></div>
+      <div class="skel-stat"><span class="skel skel--stat-value" style="width:45%"></span><span class="skel skel--stat-label" style="width:60%"></span></div>
+      <div class="skel-stat"><span class="skel skel--stat-value" style="width:48%"></span><span class="skel skel--stat-label" style="width:75%"></span></div>
+      <div class="skel-stat"><span class="skel skel--stat-value" style="width:20%"></span><span class="skel skel--stat-label" style="width:50%"></span></div>
+    </div>
+
+    <!-- storage + queue skeleton -->
+    <div class="grid-2">
+      <div class="skel-card">
+        <div class="skel-card__body">
+          <span class="skel skel--title" style="width:30%"></span>
+          <div style="display:flex;align-items:center;gap:24px">
+            <span class="skel" style="width:84px;height:84px;border-radius:99px;flex-shrink:0"></span>
+            <div style="flex:1;display:grid;gap:12px">
+              <span class="skel skel--text"></span>
+              <span class="skel" style="height:8px;border-radius:99px"></span>
+              <span class="skel skel--text short"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="skel-card">
+        <div class="skel-card__body">
+          <span class="skel skel--title" style="width:30%"></span>
+          <span class="skel skel--text"></span>
+          <span class="skel skel--text short" style="width:50%"></span>
+          <span class="skel skel--text short" style="width:40%"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- table skeleton -->
+    <div class="grid-2">
+      <div class="skel-card">
+        <div class="skel-card__body" style="padding:20px;gap:0">
+          <span class="skel skel--title" style="width:28%;margin-bottom:16px"></span>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+        </div>
+      </div>
+      <div class="skel-card">
+        <div class="skel-card__body" style="padding:20px;gap:0">
+          <span class="skel skel--title" style="width:28%;margin-bottom:16px"></span>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+          <div class="skel--row"><span class="skel skel--text" style="flex:1"></span><span class="skel skel--pill" style="width:50px"></span><span class="skel skel--text" style="width:40px"></span><span class="skel skel--text" style="width:100px"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- live rooms table skeleton (dense) -->
+    <div class="skel-card">
+      <div class="skel-card__body" style="padding:20px;gap:0">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
+          <span class="skel skel--title" style="width:200px"></span>
+          <span class="skel skel--text short" style="width:120px"></span>
+        </div>
+        <div class="skel--row">
+          <span class="skel skel--avatar"></span>
+          <span class="skel skel--text" style="flex:1"></span>
+          <span class="skel skel--pill" style="width:60px"></span>
+          <span class="skel skel--pill" style="width:60px"></span>
+          <span class="skel skel--text" style="width:120px"></span>
+          <span class="skel" style="width:36px;height:22px;border-radius:99px"></span>
+          <span class="skel skel--btn" style="width:60px;height:30px"></span>
+        </div>
+        <div class="skel--row">
+          <span class="skel skel--avatar"></span>
+          <span class="skel skel--text" style="flex:1"></span>
+          <span class="skel skel--pill" style="width:60px"></span>
+          <span class="skel skel--pill" style="width:60px"></span>
+          <span class="skel skel--text" style="width:120px"></span>
+          <span class="skel" style="width:36px;height:22px;border-radius:99px"></span>
+          <span class="skel skel--btn" style="width:60px;height:30px"></span>
+        </div>
+        <div class="skel--row">
+          <span class="skel skel--avatar"></span>
+          <span class="skel skel--text" style="flex:1"></span>
+          <span class="skel skel--pill" style="width:60px"></span>
+          <span class="skel skel--pill" style="width:60px"></span>
+          <span class="skel skel--text" style="width:120px"></span>
+          <span class="skel" style="width:36px;height:22px;border-radius:99px"></span>
+          <span class="skel skel--btn" style="width:60px;height:30px"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

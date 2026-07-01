@@ -59,7 +59,7 @@ const visible = computed({
   display: flex;
   min-height: 100%;
   flex-direction: column;
-  background: linear-gradient(180deg, var(--surface-raised), var(--surface));
+  background: var(--surface);
 }
 
 .right-drawer__header {

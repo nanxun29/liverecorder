@@ -85,6 +85,15 @@ public class RecordResult
         ErrorMessage = errorMessage;
     }
 
+    public void MarkUploadStarted(string provider, DateTimeOffset startedAt)
+    {
+        UploadStatus = RecordArtifactUploadStatus.Uploading;
+        LastUploadProvider = NormalizeNullable(provider);
+        LastUploadedAt = startedAt;
+        UploadErrorMessage = null;
+        DeletedLocalFilesAfterUpload = false;
+    }
+
     public void MarkUploadSucceeded(
         string provider,
         string? remoteVideoPath,

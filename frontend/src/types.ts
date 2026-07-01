@@ -141,6 +141,7 @@ export interface RecordTask {
   startedAt?: string;
   endedAt?: string;
   durationSeconds?: number;
+  uploadStatus?: number;
   postProcessStage?: string;
   postProcessProgressPercent?: number;
   postProcessDetail?: string;
@@ -184,6 +185,9 @@ export interface RecordSession {
   endedAt?: string;
   totalFileSizeBytes: number;
   totalDanmakuMessageCount: number;
+  uploadedSegmentCount: number;
+  failedUploadSegmentCount: number;
+  uploadingSegmentCount: number;
   tasks: RecordTask[];
 }
 
@@ -260,6 +264,36 @@ export interface RecordArtifactUploadBatchResult {
   successCount: number;
   failedCount: number;
   items: RecordArtifactUploadItemResult[];
+}
+
+export interface UploadTaskItem {
+  recordTaskId: string;
+  recordSessionId: string;
+  liveRoomId: string;
+  liveRoomTitle: string;
+  platform: number;
+  roomId: string;
+  segmentIndex: number;
+  outputFormat: string;
+  filePath?: string;
+  fileSizeBytes?: number;
+  danmakuFilePath?: string;
+  uploadStatus: number;
+  lastUploadProvider?: string;
+  remoteVideoPath?: string;
+  remoteDanmakuPath?: string;
+  lastUploadedAt?: string;
+  uploadErrorMessage?: string;
+  deletedLocalFilesAfterUpload: boolean;
+  createdAt: string;
+}
+
+export interface UploadTaskListResponse {
+  items: UploadTaskItem[];
+  totalCount: number;
+  notUploadedCount: number;
+  succeededCount: number;
+  failedCount: number;
 }
 
 export interface ManualSegmentCompletedTriggerResult {
@@ -771,13 +805,15 @@ export const platformLabelMap: Record<number, string> = {
 export const uploadTargetLabelMap: Record<number, string> = {
   0: "不上传",
   1: "WebDAV",
-  2: "S3"
+  2: "S3",
+  3: "OpenList"
 };
 
 export const uploadStatusLabelMap: Record<number, string> = {
   0: "未上传",
   1: "已上传",
-  2: "上传失败"
+  2: "上传失败",
+  3: "上传中"
 };
 
 export interface DanmakuEvent {
