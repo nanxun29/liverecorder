@@ -111,10 +111,8 @@ EOF
                       --driver-opt network=host \
                       --driver-opt 'env.HTTP_PROXY=${HTTP_PROXY_URL}' \
                       --driver-opt 'env.HTTPS_PROXY=${HTTP_PROXY_URL}' \
-                      --driver-opt 'env.NO_PROXY=${NO_PROXY_HOSTS}' \
                       --driver-opt 'env.http_proxy=${HTTP_PROXY_URL}' \
                       --driver-opt 'env.https_proxy=${HTTP_PROXY_URL}' \
-                      --driver-opt 'env.no_proxy=${NO_PROXY_HOSTS}' \
                       --config \$BUILDKITD_TOML \
                       --use
                     sudo docker buildx inspect --builder ${BUILDER_NAME} --bootstrap >/dev/null
