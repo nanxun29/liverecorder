@@ -52,6 +52,23 @@ pipeline {
             }
         }
 
+        stage('Login Registry') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: "${DOCKER_CREDS}",
+                        usernameVariable: 'DOCKER_USERNAME',
+                        passwordVariable: 'DOCKER_PASSWORD'
+                    )
+                ]) {
+                    sh """
+                        set -e
+                        echo "\$DOCKER_PASSWORD" | sudo docker login ${REGISTRY_URL} -u "\$DOCKER_USERNAME" --password-stdin
+                    """
+                }
+            }
+        }
+
         stage('Prepare Buildx') {
             steps {
                 sh """
@@ -85,6 +102,8 @@ pipeline {
 EOF
 
                     # Recreate the builder to make sure the config takes effect (idempotent).
+                    # Login happens first so auth is in /root/.docker/config.json before the
+                    # builder container starts — buildx forwards auth via its session mechanism.
                     sudo docker buildx rm ${BUILDER_NAME} >/dev/null 2>&1 || true
                     sudo docker buildx create \
                       --name ${BUILDER_NAME} \
@@ -92,31 +111,14 @@ EOF
                       --driver-opt network=host \
                       --driver-opt 'env.HTTP_PROXY=${HTTP_PROXY_URL}' \
                       --driver-opt 'env.HTTPS_PROXY=${HTTP_PROXY_URL}' \
-                      --driver-opt 'env.NO_PROXY=reg.nxsir.cn' \
+                      --driver-opt 'env.NO_PROXY=${NO_PROXY_HOSTS}' \
                       --driver-opt 'env.http_proxy=${HTTP_PROXY_URL}' \
                       --driver-opt 'env.https_proxy=${HTTP_PROXY_URL}' \
-                      --driver-opt 'env.no_proxy=reg.nxsir.cn' \
+                      --driver-opt 'env.no_proxy=${NO_PROXY_HOSTS}' \
                       --config \$BUILDKITD_TOML \
                       --use
                     sudo docker buildx inspect --builder ${BUILDER_NAME} --bootstrap >/dev/null
                 """
-            }
-        }
-
-        stage('Login Registry') {
-            steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: "${DOCKER_CREDS}",
-                        usernameVariable: 'DOCKER_USERNAME',
-                        passwordVariable: 'DOCKER_PASSWORD'
-                    )
-                ]) {
-                    sh """
-                        set -e
-                        echo "\$DOCKER_PASSWORD" | sudo docker login ${REGISTRY_URL} -u "\$DOCKER_USERNAME" --password-stdin
-                    """
-                }
             }
         }
 
