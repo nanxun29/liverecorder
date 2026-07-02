@@ -235,7 +235,6 @@ pipeline {
                         --push \
                         frontend
                 """
-                }
             }
         }
     }
