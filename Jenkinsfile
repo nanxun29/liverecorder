@@ -9,8 +9,8 @@ pipeline {
 
     environment {
         REGISTRY_URL      = 'reg.nxsir.cn'
-        API_IMAGE_NAME    = 'liverecorder/app-api'
-        WEB_IMAGE_NAME    = 'liverecorder/app-web'
+        API_IMAGE_NAME    = 'live_recorder/app-api'
+        WEB_IMAGE_NAME    = 'live_recorder/app-web'
         IMAGE_TAG         = "${env.BUILD_ID}"
         DOCKER_CREDS      = 'harbor_key'
         TARGET_PLATFORMS  = 'linux/amd64,linux/arm64'
