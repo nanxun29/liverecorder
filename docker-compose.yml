@@ -16,13 +16,7 @@ services:
       start_period: 10s
 
   api:
-    build:
-      context: .
-      dockerfile: src/LiveRecorder.WebApi/Dockerfile
-      network: host
-      args:
-        DOTNET_SDK_IMAGE: ${DOTNET_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim}
-        DOTNET_RUNTIME_IMAGE: ${DOTNET_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/aspnet:8.0-bookworm-slim}
+    image: ${REGISTRY_URL:-reg.nxsir.cn}/live_recorder/app-api:latest
     restart: unless-stopped
     depends_on:
       postgres:
@@ -38,14 +32,7 @@ services:
       - "8080"
 
   nginx:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-      network: host
-      args:
-        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
-        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.27-alpine}
-        VITE_API_BASE_URL: /api
+    image: ${REGISTRY_URL:-reg.nxsir.cn}/live_recorder/app-web:latest
     restart: unless-stopped
     depends_on:
       - api
