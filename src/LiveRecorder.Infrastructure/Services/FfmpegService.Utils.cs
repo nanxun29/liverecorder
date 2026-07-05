@@ -50,8 +50,8 @@ public sealed partial class FfmpegService
             var sourceSizeBytes = new FileInfo(sourcePath).Length;
             var storageCheck = _storageGuardService.CheckCanStartOrResume(settings, sourceSizeBytes);
             return storageCheck.ShouldPauseActive
-                ? null
-                : $"{LowStoragePauseErrorPrefix} {storageCheck.Message}";
+                ? $"{LowStoragePauseErrorPrefix} {storageCheck.Message}"
+                : null;
         }
 
         var lowStoragePauseMessage = await GetLowStoragePauseMessageAsync();
