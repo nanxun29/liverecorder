@@ -676,6 +676,11 @@ public sealed partial class FfmpegService
             {
                 arguments.AddRange(["-headers", customHeaders]);
             }
+
+            // Increase the max allocation size to avoid "overlong headers" errors
+            // when CDN (e.g. Douyin) returns HTTP response headers exceeding FFmpeg's
+            // default internal buffer (4096 bytes).
+            arguments.AddRange(["-max_alloc", "100000000"]);
         }
 
         if (enableReconnect &&
