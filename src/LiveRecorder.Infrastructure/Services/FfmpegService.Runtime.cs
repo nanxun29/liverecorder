@@ -1905,6 +1905,7 @@ public sealed partial class FfmpegService
         public bool HasRetriedWithRefreshedStream { get; }
         public bool HasRetriedWithAlternateProtocol { get; set; }
         public Process? Process { get; private set; }
+        public Process? CurlProcess { get; private set; }
         public int ProcessId => Process?.Id ?? 0;
         public bool CompletionRequested { get; private set; }
         public bool StopRequested { get; private set; }
@@ -1977,6 +1978,7 @@ public sealed partial class FfmpegService
         private bool RuntimeSourceFailureVerificationInProgress { get; set; }
 
         public void AttachProcess(Process process) => Process = process;
+        public void AttachCurlProcess(Process curlProcess) => CurlProcess = curlProcess;
 
         public void MarkStopRequested(bool markAsCompletedOnExit)
         {
@@ -2094,6 +2096,11 @@ public sealed partial class FfmpegService
 
         public void Dispose()
         {
+            if (CurlProcess is not null)
+            {
+                try { if (!CurlProcess.HasExited) CurlProcess.Kill(true); } catch { }
+                CurlProcess.Dispose();
+            }
             DanmakuCancellation.Dispose();
             Gate.Dispose();
         }

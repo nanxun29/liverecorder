@@ -659,28 +659,14 @@ public sealed partial class FfmpegService
         var arguments = new List<string> { "-hide_banner", "-y", "-progress", "pipe:1" };
         var useIntermediateTransportStream = ShouldUseIntermediateTransportStream(outputFilePath, outputFormat, saveMode);
 
+        var effectiveStreamUrl = streamUrl;
         if (IsHttpInput(streamUrl))
         {
-            if (!string.IsNullOrWhiteSpace(inputHeaders?.UserAgent))
-            {
-                arguments.AddRange(["-user_agent", inputHeaders.UserAgent]);
-            }
-
-            if (!string.IsNullOrWhiteSpace(inputHeaders?.Referer))
-            {
-                arguments.AddRange(["-referer", inputHeaders.Referer]);
-            }
-
-            var customHeaders = BuildCustomHeaderArgument(inputHeaders);
-            if (!string.IsNullOrWhiteSpace(customHeaders))
-            {
-                arguments.AddRange(["-headers", customHeaders]);
-            }
-
-            // Increase the max allocation size to avoid "overlong headers" errors
-            // when CDN (e.g. Douyin) returns HTTP response headers exceeding FFmpeg's
-            // default internal buffer (4096 bytes).
-            arguments.AddRange(["-max_alloc", "100000000"]);
+            // When the input is HTTP, use pipe:0 so that curl handles the HTTP connection.
+            // This avoids FFmpeg's built-in HTTP handler which has a hard-coded 4096-byte
+            // response header buffer (MAX_URL_SIZE) that triggers "overlong headers" errors
+            // when CDNs like Douyin return oversized headers.
+            effectiveStreamUrl = "pipe:0";
         }
 
         if (enableReconnect &&
@@ -696,7 +682,7 @@ public sealed partial class FfmpegService
             ]);
         }
 
-        arguments.AddRange(["-rw_timeout", readWriteTimeoutMilliseconds.ToString(), "-fflags", "+discardcorrupt+genpts", "-i", streamUrl]);
+        arguments.AddRange(["-rw_timeout", readWriteTimeoutMilliseconds.ToString(), "-fflags", "+discardcorrupt+genpts", "-i", effectiveStreamUrl]);
         arguments.AddRange(BuildCodecArguments(recordingTemplate));
 
         var writesTransportStream = useIntermediateTransportStream || outputFormat == RecordOutputFormat.Ts;
@@ -986,6 +972,44 @@ public sealed partial class FfmpegService
         }
 
         return builder.Length == 0 ? null : builder.ToString();
+    }
+
+    /// <summary>
+    /// Builds the curl command-line arguments for piping an HTTP stream to FFmpeg.
+    /// Curl does not have FFmpeg's 4096-byte response header limit, so it avoids
+    /// the "overlong headers" error that occurs when CDNs return oversized headers.
+    /// </summary>
+    internal static IReadOnlyList<string> BuildCurlArgumentList(
+        string streamUrl,
+        StreamInputHeaders? inputHeaders)
+    {
+        var args = new List<string> { "-sL" };
+
+        if (!string.IsNullOrWhiteSpace(inputHeaders?.UserAgent))
+        {
+            args.AddRange(["-A", inputHeaders.UserAgent]);
+        }
+
+        if (!string.IsNullOrWhiteSpace(inputHeaders?.Referer))
+        {
+            args.AddRange(["-e", inputHeaders.Referer]);
+        }
+
+        if (!string.IsNullOrWhiteSpace(inputHeaders?.Cookie))
+        {
+            args.AddRange(["-b", inputHeaders.Cookie.Trim()]);
+        }
+
+        if (inputHeaders?.AdditionalHeaders is not null)
+        {
+            foreach (var pair in inputHeaders.AdditionalHeaders.Where(static p => !string.IsNullOrWhiteSpace(p.Key)))
+            {
+                args.AddRange(["-H", $"{pair.Key.Trim()}: {pair.Value?.Trim() ?? ""}"]);
+            }
+        }
+
+        args.Add(streamUrl);
+        return args;
     }
 
     private static bool TryParseSegmentOpenPath(string line, out string openedPath)

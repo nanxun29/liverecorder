@@ -195,6 +195,69 @@ public sealed partial class FfmpegService : IFfmpegService
             throw new InvalidOperationException("A running ffmpeg process already exists for the recording session.");
         }
 
+        // When the stream URL is HTTP, launch curl to handle the HTTP connection and
+        // pipe its stdout into FFmpeg's stdin. This bypasses FFmpeg's built-in HTTP
+        // handler which has a hard-coded 4096-byte response header buffer that triggers
+        // "overlong headers" errors with CDNs that return oversized headers.
+        if (IsHttpInput(streamUrlResult.SelectedUrl))
+        {
+            var curlProcess = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "curl",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                },
+                EnableRaisingEvents = true
+            };
+
+            foreach (var arg in BuildCurlArgumentList(streamUrlResult.SelectedUrl, streamUrlResult.InputHeaders))
+            {
+                curlProcess.StartInfo.ArgumentList.Add(arg);
+            }
+
+            curlProcess.ErrorDataReceived += (_, args) =>
+            {
+                if (!string.IsNullOrWhiteSpace(args.Data))
+                {
+                    _logger.LogDebug("curl[{SessionId}] {Line}", recordSession.Id, args.Data);
+                }
+            };
+
+            if (!curlProcess.Start())
+            {
+                process.Kill(true);
+                process.Dispose();
+                throw new InvalidOperationException("curl failed to start.");
+            }
+
+            curlProcess.BeginErrorReadLine();
+            runtime.AttachCurlProcess(curlProcess);
+
+            // Pipe curl stdout → FFmpeg stdin in the background.
+            // When curl exits or is killed, the pipe closes and FFmpeg sees EOF on stdin,
+            // which causes it to exit gracefully after finalizing the output.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await curlProcess.StandardOutput.BaseStream.CopyToAsync(
+                        process.StandardInput.BaseStream);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "curl→ffmpeg pipe ended for session {RecordSessionId}", recordSession.Id);
+                }
+                finally
+                {
+                    try { process.StandardInput.Close(); } catch { /* stdin may already be closed */ }
+                }
+            });
+        }
+
         await PersistProcessBindingAsync(recordSession.Id, initialTask.Id, process.Id, cancellationToken);
         await PersistStartupProfileAsync(runtime, cancellationToken);
         await StartDanmakuAsync(runtime, initialTask, cancellationToken);
@@ -711,6 +774,23 @@ public sealed partial class FfmpegService : IFfmpegService
         {
             if (process.HasExited)
             {
+                return;
+            }
+
+            // When curl is piping the stream, kill curl first so the pipe closes
+            // and FFmpeg sees EOF on stdin, causing a graceful exit.
+            var curlProcess = runtime.CurlProcess;
+            if (curlProcess is not null && !curlProcess.HasExited)
+            {
+                try
+                {
+                    curlProcess.Kill(true);
+                }
+                catch (Exception curlEx)
+                {
+                    _logger.LogWarning(curlEx, "Kill curl process failed for session {RecordSessionId}", recordSessionId);
+                }
+
                 return;
             }
 
