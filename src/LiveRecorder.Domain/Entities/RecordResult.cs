@@ -94,6 +94,36 @@ public class RecordResult
         DeletedLocalFilesAfterUpload = false;
     }
 
+    public void MarkUploadQueued(string provider, DateTimeOffset requestedAt)
+    {
+        UploadStatus = RecordArtifactUploadStatus.Queued;
+        LastUploadProvider = NormalizeNullable(provider);
+        LastUploadedAt = requestedAt;
+        UploadErrorMessage = null;
+        DeletedLocalFilesAfterUpload = false;
+    }
+
+    public void MarkUploadWaitingRetry(string provider, string? errorMessage, DateTimeOffset updatedAt)
+    {
+        UploadStatus = RecordArtifactUploadStatus.WaitingRetry;
+        LastUploadProvider = NormalizeNullable(provider);
+        LastUploadedAt = updatedAt;
+        UploadErrorMessage = NormalizeNullable(errorMessage);
+        DeletedLocalFilesAfterUpload = false;
+    }
+
+    public void MarkRemoteVideoUploaded(string remoteVideoPath, DateTimeOffset uploadedAt)
+    {
+        RemoteVideoPath = NormalizeNullable(remoteVideoPath);
+        LastUploadedAt = uploadedAt;
+    }
+
+    public void MarkRemoteDanmakuUploaded(string remoteDanmakuPath, DateTimeOffset uploadedAt)
+    {
+        RemoteDanmakuPath = NormalizeNullable(remoteDanmakuPath);
+        LastUploadedAt = uploadedAt;
+    }
+
     public void MarkUploadSucceeded(
         string provider,
         string? remoteVideoPath,

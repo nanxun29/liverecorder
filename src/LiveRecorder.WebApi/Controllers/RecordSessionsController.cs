@@ -104,8 +104,14 @@ public sealed class RecordSessionsController : ControllerBase
         Ok(await _cleanupOperationCoordinator.EnqueueEmptyAsync(request, cancellationToken));
 
     [HttpPost("{id:guid}/upload")]
-    public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
-        Ok(await _recordUploadService.UploadSessionAsync(id, cancellationToken));
+    public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _recordUploadService.UploadSessionAsync(id, cancellationToken);
+        return result.Items.Any(static item =>
+                item.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry)
+            ? Accepted(result)
+            : Ok(result);
+    }
 
     [HttpGet("{id:guid}/danmaku")]
     public async Task<ActionResult<SessionDanmakuResponseDto>> GetDanmaku(Guid id, CancellationToken cancellationToken)

@@ -65,6 +65,8 @@ public class RecordTask
 
     public RecordResult? Result { get; private set; }
 
+    public RecordUploadJob? UploadJob { get; private set; }
+
     public void AssignToSession(Guid recordSessionId, int segmentIndex, DateTimeOffset updatedAt)
     {
         RecordSessionId = recordSessionId;

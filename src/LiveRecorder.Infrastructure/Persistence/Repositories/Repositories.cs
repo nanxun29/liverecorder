@@ -286,6 +286,8 @@ public sealed class RecordResultRepository : IRecordResultRepository
         var query = _dbContext.RecordResults
             .Include(item => item.RecordTask!)
             .ThenInclude(task => task.LiveRoom)
+            .Include(item => item.RecordTask!)
+            .ThenInclude(task => task.UploadJob)
             .AsQueryable();
 
         if (uploadStatusFilter.HasValue)

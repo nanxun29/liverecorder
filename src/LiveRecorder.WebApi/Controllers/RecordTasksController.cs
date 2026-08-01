@@ -56,6 +56,9 @@ public sealed class RecordTasksController : ControllerBase
         var notUploadedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.NotUploaded, cancellationToken);
         var succeededCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Succeeded, cancellationToken);
         var failedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, cancellationToken);
+        var queuedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Queued, cancellationToken);
+        var uploadingCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Uploading, cancellationToken);
+        var waitingRetryCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.WaitingRetry, cancellationToken);
 
         return Ok(new UploadTaskListResponse
         {
@@ -63,7 +66,10 @@ public sealed class RecordTasksController : ControllerBase
             TotalCount = totalCount,
             NotUploadedCount = notUploadedCount,
             SucceededCount = succeededCount,
-            FailedCount = failedCount
+            FailedCount = failedCount,
+            QueuedCount = queuedCount,
+            UploadingCount = uploadingCount,
+            WaitingRetryCount = waitingRetryCount
         });
     }
 
@@ -71,6 +77,7 @@ public sealed class RecordTasksController : ControllerBase
     {
         var (result, task) = pair;
         var liveRoom = task.LiveRoom;
+        var uploadJob = task.UploadJob;
 
         return new UploadTaskItemDto
         {
@@ -92,7 +99,12 @@ public sealed class RecordTasksController : ControllerBase
             LastUploadedAt = result.LastUploadedAt,
             UploadErrorMessage = result.UploadErrorMessage,
             DeletedLocalFilesAfterUpload = result.DeletedLocalFilesAfterUpload,
-            CreatedAt = result.CreatedAt
+            CreatedAt = result.CreatedAt,
+            UploadProgressPercent = uploadJob?.ProgressPercent,
+            UploadAttemptCount = uploadJob?.AttemptCount ?? 0,
+            NextUploadAttemptAt = uploadJob?.NextAttemptAt,
+            CurrentUploadArtifact = uploadJob?.CurrentArtifact.ToString(),
+            ExternalUploadTaskId = uploadJob?.ExternalTaskId
         };
     }
 
@@ -158,8 +170,13 @@ public sealed class RecordTasksController : ControllerBase
         Ok(await _recordService.TriggerSegmentCompletedEventAsync(id, cancellationToken));
 
     [HttpPost("{id:guid}/upload")]
-    public async Task<ActionResult<RecordArtifactUploadItemResultDto>> Upload(Guid id, CancellationToken cancellationToken) =>
-        Ok(await _recordUploadService.UploadTaskAsync(id, cancellationToken));
+    public async Task<ActionResult<RecordArtifactUploadItemResultDto>> Upload(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _recordUploadService.UploadTaskAsync(id, cancellationToken);
+        return result.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry
+            ? Accepted(result)
+            : Ok(result);
+    }
 
     [HttpGet("{id:guid}/danmaku")]
     public async Task<ActionResult<DanmakuResponseDto>> GetDanmaku(Guid id, CancellationToken cancellationToken)

@@ -150,6 +150,14 @@ public sealed class RecordArtifactUploadItemResultDto
     public string? RemoteDanmakuPath { get; init; }
 
     public bool DeletedLocalFilesAfterUpload { get; init; }
+
+    public RecordArtifactUploadStatus? UploadStatus { get; init; }
+
+    public double? ProgressPercent { get; init; }
+
+    public int AttemptCount { get; init; }
+
+    public DateTimeOffset? NextAttemptAt { get; init; }
 }
 
 public sealed class RecordArtifactUploadBatchResultDto
@@ -211,6 +219,16 @@ public sealed class UploadTaskItemDto
     public bool DeletedLocalFilesAfterUpload { get; init; }
 
     public DateTimeOffset CreatedAt { get; init; }
+
+    public double? UploadProgressPercent { get; init; }
+
+    public int UploadAttemptCount { get; init; }
+
+    public DateTimeOffset? NextUploadAttemptAt { get; init; }
+
+    public string? CurrentUploadArtifact { get; init; }
+
+    public string? ExternalUploadTaskId { get; init; }
 }
 
 public sealed class UploadTaskListResponse
@@ -224,4 +242,10 @@ public sealed class UploadTaskListResponse
     public int SucceededCount { get; init; }
 
     public int FailedCount { get; init; }
+
+    public int QueuedCount { get; init; }
+
+    public int UploadingCount { get; init; }
+
+    public int WaitingRetryCount { get; init; }
 }

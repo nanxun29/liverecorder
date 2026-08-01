@@ -257,6 +257,10 @@ export interface RecordArtifactUploadItemResult {
   remoteVideoPath?: string;
   remoteDanmakuPath?: string;
   deletedLocalFilesAfterUpload: boolean;
+  uploadStatus?: number;
+  progressPercent?: number;
+  attemptCount: number;
+  nextAttemptAt?: string;
 }
 
 export interface RecordArtifactUploadBatchResult {
@@ -286,6 +290,11 @@ export interface UploadTaskItem {
   uploadErrorMessage?: string;
   deletedLocalFilesAfterUpload: boolean;
   createdAt: string;
+  uploadProgressPercent?: number;
+  uploadAttemptCount: number;
+  nextUploadAttemptAt?: string;
+  currentUploadArtifact?: string;
+  externalUploadTaskId?: string;
 }
 
 export interface UploadTaskListResponse {
@@ -294,6 +303,9 @@ export interface UploadTaskListResponse {
   notUploadedCount: number;
   succeededCount: number;
   failedCount: number;
+  queuedCount: number;
+  uploadingCount: number;
+  waitingRetryCount: number;
 }
 
 export interface ManualSegmentCompletedTriggerResult {
@@ -480,6 +492,7 @@ export interface SystemSettings {
   platformRequestSettings: Record<string, PlatformRequestSettings>;
   webDavUpload: WebDavUploadSettings;
   s3Upload: S3UploadSettings;
+  openListUpload: OpenListUploadSettings;
   enableEventScripts: boolean;
   enableLiveStartedScript: boolean;
   liveStartedScriptMode: string;
@@ -597,6 +610,32 @@ export interface S3UploadSettings {
   secretKey: string;
   prefix: string;
   forcePathStyle: boolean;
+}
+
+export interface OpenListUploadSettings {
+  baseUrl: string;
+  username: string;
+  password: string;
+  basePath: string;
+  sourcePath: string;
+  destinationPath: string;
+}
+
+export interface OpenListConnectionTestResult {
+  success: boolean;
+  version?: string;
+  message: string;
+}
+
+export interface OpenListDirectoryItem {
+  name: string;
+  path: string;
+}
+
+export interface OpenListDirectoryListResult {
+  path: string;
+  canWrite: boolean;
+  directories: OpenListDirectoryItem[];
 }
 
 export interface EventScriptTestResult {
@@ -813,7 +852,9 @@ export const uploadStatusLabelMap: Record<number, string> = {
   0: "未上传",
   1: "已上传",
   2: "上传失败",
-  3: "上传中"
+  3: "上传中",
+  4: "排队中",
+  5: "等待重试"
 };
 
 export interface DanmakuEvent {

@@ -1,0 +1,286 @@
+using LiveRecorder.Domain.Enums;
+
+namespace LiveRecorder.Domain.Entities;
+
+public sealed class RecordUploadJob
+{
+    private RecordUploadJob()
+    {
+    }
+
+    public RecordUploadJob(
+        Guid recordTaskId,
+        string providerEndpoint,
+        string sourceVideoPath,
+        string targetVideoPath,
+        long videoSizeBytes,
+        string? sourceDanmakuPath,
+        string? targetDanmakuPath,
+        long? danmakuSizeBytes,
+        bool deleteLocalFilesAfterUpload,
+        DateTimeOffset requestedAt)
+    {
+        Id = Guid.NewGuid();
+        RecordTaskId = recordTaskId;
+        ProviderEndpoint = NormalizeRequired(providerEndpoint);
+        SourceVideoPath = NormalizeRequired(sourceVideoPath);
+        TargetVideoPath = NormalizeRequired(targetVideoPath);
+        VideoSizeBytes = Math.Max(0, videoSizeBytes);
+        SourceDanmakuPath = NormalizeNullable(sourceDanmakuPath);
+        TargetDanmakuPath = NormalizeNullable(targetDanmakuPath);
+        DanmakuSizeBytes = danmakuSizeBytes.HasValue ? Math.Max(0, danmakuSizeBytes.Value) : null;
+        DeleteLocalFilesAfterUpload = deleteLocalFilesAfterUpload;
+        Status = RecordArtifactUploadStatus.Queued;
+        CurrentArtifact = RecordUploadArtifactStage.Video;
+        RequestedAt = requestedAt;
+        UpdatedAt = requestedAt;
+    }
+
+    public Guid Id { get; private set; }
+
+    public Guid RecordTaskId { get; private set; }
+
+    public RecordTask? RecordTask { get; private set; }
+
+    public string ProviderEndpoint { get; private set; } = string.Empty;
+
+    public string SourceVideoPath { get; private set; } = string.Empty;
+
+    public string TargetVideoPath { get; private set; } = string.Empty;
+
+    public long VideoSizeBytes { get; private set; }
+
+    public string? SourceDanmakuPath { get; private set; }
+
+    public string? TargetDanmakuPath { get; private set; }
+
+    public long? DanmakuSizeBytes { get; private set; }
+
+    public bool DeleteLocalFilesAfterUpload { get; private set; }
+
+    public RecordArtifactUploadStatus Status { get; private set; }
+
+    public RecordUploadArtifactStage CurrentArtifact { get; private set; }
+
+    public int AttemptCount { get; private set; }
+
+    public double ProgressPercent { get; private set; }
+
+    public string? ExternalTaskId { get; private set; }
+
+    public string? ExternalTaskType { get; private set; }
+
+    public DateTimeOffset? ExternalTaskStartedAt { get; private set; }
+
+    public DateTimeOffset? NextAttemptAt { get; private set; }
+
+    public DateTimeOffset? VerificationStartedAt { get; private set; }
+
+    public string? ErrorMessage { get; private set; }
+
+    public DateTimeOffset RequestedAt { get; private set; }
+
+    public DateTimeOffset? StartedAt { get; private set; }
+
+    public DateTimeOffset UpdatedAt { get; private set; }
+
+    public DateTimeOffset? CompletedAt { get; private set; }
+
+    public void RefreshRequest(
+        string providerEndpoint,
+        string sourceVideoPath,
+        string targetVideoPath,
+        long videoSizeBytes,
+        string? sourceDanmakuPath,
+        string? targetDanmakuPath,
+        long? danmakuSizeBytes,
+        bool deleteLocalFilesAfterUpload,
+        DateTimeOffset requestedAt)
+    {
+        ProviderEndpoint = NormalizeRequired(providerEndpoint);
+        SourceVideoPath = NormalizeRequired(sourceVideoPath);
+        TargetVideoPath = NormalizeRequired(targetVideoPath);
+        VideoSizeBytes = Math.Max(0, videoSizeBytes);
+        SourceDanmakuPath = NormalizeNullable(sourceDanmakuPath);
+        TargetDanmakuPath = NormalizeNullable(targetDanmakuPath);
+        DanmakuSizeBytes = danmakuSizeBytes.HasValue ? Math.Max(0, danmakuSizeBytes.Value) : null;
+        DeleteLocalFilesAfterUpload = deleteLocalFilesAfterUpload;
+        Status = RecordArtifactUploadStatus.Queued;
+        CurrentArtifact = RecordUploadArtifactStage.Video;
+        AttemptCount = 0;
+        ProgressPercent = 0;
+        ExternalTaskId = null;
+        ExternalTaskType = null;
+        ExternalTaskStartedAt = null;
+        NextAttemptAt = null;
+        VerificationStartedAt = null;
+        ErrorMessage = null;
+        RequestedAt = requestedAt;
+        StartedAt = null;
+        CompletedAt = null;
+        UpdatedAt = requestedAt;
+    }
+
+    public void MarkProcessing(DateTimeOffset updatedAt)
+    {
+        Status = RecordArtifactUploadStatus.Uploading;
+        StartedAt ??= updatedAt;
+        NextAttemptAt = null;
+        ErrorMessage = null;
+        UpdatedAt = updatedAt;
+    }
+
+    public void BeginAttempt(DateTimeOffset updatedAt)
+    {
+        MarkProcessing(updatedAt);
+        AttemptCount++;
+    }
+
+    public void TrackExternalTask(string taskId, string taskType, double progressPercent, DateTimeOffset updatedAt)
+    {
+        ExternalTaskId = NormalizeRequired(taskId);
+        ExternalTaskType = NormalizeRequired(taskType);
+        ExternalTaskStartedAt ??= updatedAt;
+        SetProgress(progressPercent, updatedAt);
+    }
+
+    public void SetProgress(double progressPercent, DateTimeOffset updatedAt)
+    {
+        ProgressPercent = Math.Clamp(progressPercent, 0, 100);
+        UpdatedAt = updatedAt;
+    }
+
+    public void StartVerification(DateTimeOffset updatedAt)
+    {
+        VerificationStartedAt ??= updatedAt;
+        UpdatedAt = updatedAt;
+    }
+
+    public void CompleteCurrentArtifact(DateTimeOffset updatedAt)
+    {
+        ExternalTaskId = null;
+        ExternalTaskType = null;
+        ExternalTaskStartedAt = null;
+        VerificationStartedAt = null;
+        ErrorMessage = null;
+
+        if (CurrentArtifact == RecordUploadArtifactStage.Video && !string.IsNullOrWhiteSpace(SourceDanmakuPath))
+        {
+            CurrentArtifact = RecordUploadArtifactStage.Danmaku;
+            ProgressPercent = CalculateCompletedVideoProgress();
+        }
+        else
+        {
+            CurrentArtifact = RecordUploadArtifactStage.Completed;
+            ProgressPercent = 100;
+        }
+
+        UpdatedAt = updatedAt;
+    }
+
+    public void ScheduleRetry(string? errorMessage, DateTimeOffset nextAttemptAt, DateTimeOffset updatedAt, bool clearExternalTask)
+    {
+        Status = RecordArtifactUploadStatus.WaitingRetry;
+        ErrorMessage = NormalizeNullable(errorMessage);
+        NextAttemptAt = nextAttemptAt;
+        if (clearExternalTask)
+        {
+            ExternalTaskId = null;
+            ExternalTaskType = null;
+            ExternalTaskStartedAt = null;
+            VerificationStartedAt = null;
+        }
+
+        UpdatedAt = updatedAt;
+    }
+
+    public void MarkSucceeded(DateTimeOffset completedAt)
+    {
+        Status = RecordArtifactUploadStatus.Succeeded;
+        CurrentArtifact = RecordUploadArtifactStage.Completed;
+        ProgressPercent = 100;
+        ExternalTaskId = null;
+        ExternalTaskType = null;
+        ExternalTaskStartedAt = null;
+        NextAttemptAt = null;
+        VerificationStartedAt = null;
+        ErrorMessage = null;
+        CompletedAt = completedAt;
+        UpdatedAt = completedAt;
+    }
+
+    public void MarkFailed(string? errorMessage, DateTimeOffset completedAt)
+    {
+        Status = RecordArtifactUploadStatus.Failed;
+        ExternalTaskId = null;
+        ExternalTaskType = null;
+        ExternalTaskStartedAt = null;
+        NextAttemptAt = null;
+        VerificationStartedAt = null;
+        ErrorMessage = NormalizeNullable(errorMessage);
+        CompletedAt = completedAt;
+        UpdatedAt = completedAt;
+    }
+
+    public string GetCurrentSourcePath() => CurrentArtifact switch
+    {
+        RecordUploadArtifactStage.Video => SourceVideoPath,
+        RecordUploadArtifactStage.Danmaku => SourceDanmakuPath
+            ?? throw new InvalidOperationException("Danmaku source path is not configured."),
+        _ => throw new InvalidOperationException("The upload job has no remaining artifact.")
+    };
+
+    public string GetCurrentTargetPath() => CurrentArtifact switch
+    {
+        RecordUploadArtifactStage.Video => TargetVideoPath,
+        RecordUploadArtifactStage.Danmaku => TargetDanmakuPath
+            ?? throw new InvalidOperationException("Danmaku target path is not configured."),
+        _ => throw new InvalidOperationException("The upload job has no remaining artifact.")
+    };
+
+    public long GetCurrentSizeBytes() => CurrentArtifact switch
+    {
+        RecordUploadArtifactStage.Video => VideoSizeBytes,
+        RecordUploadArtifactStage.Danmaku => DanmakuSizeBytes ?? 0,
+        _ => 0
+    };
+
+    public double CalculateOverallProgress(double currentArtifactProgress)
+    {
+        var danmakuSize = SourceDanmakuPath is null ? 0 : Math.Max(0, DanmakuSizeBytes ?? 0);
+        var totalSize = Math.Max(1, VideoSizeBytes + danmakuSize);
+        var completedSize = CurrentArtifact switch
+        {
+            RecordUploadArtifactStage.Video => 0,
+            RecordUploadArtifactStage.Danmaku => VideoSizeBytes,
+            _ => totalSize
+        };
+        var currentSize = CurrentArtifact switch
+        {
+            RecordUploadArtifactStage.Video => VideoSizeBytes,
+            RecordUploadArtifactStage.Danmaku => danmakuSize,
+            _ => 0
+        };
+
+        return Math.Clamp((completedSize + currentSize * Math.Clamp(currentArtifactProgress, 0, 100) / 100d) * 100d / totalSize, 0, 100);
+    }
+
+    private double CalculateCompletedVideoProgress()
+    {
+        var totalSize = Math.Max(1, VideoSizeBytes + Math.Max(0, DanmakuSizeBytes ?? 0));
+        return Math.Clamp(VideoSizeBytes * 100d / totalSize, 0, 100);
+    }
+
+    private static string NormalizeRequired(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException("A non-empty value is required.", nameof(value));
+        }
+
+        return value.Trim();
+    }
+
+    private static string? NormalizeNullable(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}

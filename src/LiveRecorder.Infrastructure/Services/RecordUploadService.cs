@@ -18,15 +18,18 @@ public sealed class RecordUploadService
     private readonly LiveRecorderDbContext _dbContext;
     private readonly ISystemSettingsService _systemSettingsService;
     private readonly ISystemLogService _systemLogService;
+    private readonly OpenListUploadQueueService _openListUploadQueue;
 
     public RecordUploadService(
         LiveRecorderDbContext dbContext,
         ISystemSettingsService systemSettingsService,
-        ISystemLogService systemLogService)
+        ISystemLogService systemLogService,
+        OpenListUploadQueueService openListUploadQueue)
     {
         _dbContext = dbContext;
         _systemSettingsService = systemSettingsService;
         _systemLogService = systemLogService;
+        _openListUploadQueue = openListUploadQueue;
     }
 
     public async Task<RecordArtifactUploadItemResultDto?> TryAutoUploadTaskAsync(
@@ -39,6 +42,11 @@ public sealed class RecordUploadService
             return null;
         }
 
+        if (settings.UploadTarget == UploadTargetType.OpenList)
+        {
+            return await _openListUploadQueue.TryEnqueueAutomaticAsync(recordTaskId, cancellationToken);
+        }
+
         return await UploadTaskInternalAsync(recordTaskId, settings, automatic: true, cancellationToken);
     }
 
@@ -47,6 +55,11 @@ public sealed class RecordUploadService
         CancellationToken cancellationToken = default)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        if (settings.UploadTarget == UploadTargetType.OpenList)
+        {
+            return await _openListUploadQueue.EnqueueAsync(recordTaskId, cancellationToken);
+        }
+
         return await UploadTaskInternalAsync(recordTaskId, settings, automatic: false, cancellationToken);
     }
 
@@ -55,6 +68,11 @@ public sealed class RecordUploadService
         CancellationToken cancellationToken = default)
     {
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        if (settings.UploadTarget == UploadTargetType.OpenList)
+        {
+            return await _openListUploadQueue.EnqueueSessionAsync(recordSessionId, cancellationToken);
+        }
+
         var session = await _dbContext.RecordSessions
             .AsNoTracking()
             .Include(item => item.RecordTasks)

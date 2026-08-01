@@ -113,7 +113,8 @@ async function uploadSessionArtifacts() {
 
   try {
     const { data } = await apiClient.post<RecordArtifactUploadBatchResult>(`/record-sessions/${props.id}/upload`);
-    const message = `会话上传完成：成功 ${data.successCount}，失败 ${data.failedCount}。`;
+    const queued = data.items.some(item => item.uploadStatus === 4 || item.uploadStatus === 5);
+    const message = `${queued ? "会话上传已加入队列" : "会话上传完成"}：已受理 ${data.successCount}，失败 ${data.failedCount}。`;
     ElMessage[data.failedCount === 0 ? "success" : "warning"](message);
     await loadDetail();
   } catch (error) {

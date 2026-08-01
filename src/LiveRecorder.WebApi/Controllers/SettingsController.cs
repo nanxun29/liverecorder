@@ -21,19 +21,22 @@ public sealed class SettingsController : ControllerBase
     private readonly IEventScriptService _eventScriptService;
     private readonly IWebhookNotificationService _webhookNotificationService;
     private readonly RetentionCleanupService _retentionCleanupService;
+    private readonly IOpenListClient _openListClient;
 
     public SettingsController(
         ISystemSettingsService systemSettingsService,
         IEmailNotificationService emailNotificationService,
         IEventScriptService eventScriptService,
         IWebhookNotificationService webhookNotificationService,
-        RetentionCleanupService retentionCleanupService)
+        RetentionCleanupService retentionCleanupService,
+        IOpenListClient openListClient)
     {
         _systemSettingsService = systemSettingsService;
         _emailNotificationService = emailNotificationService;
         _eventScriptService = eventScriptService;
         _webhookNotificationService = webhookNotificationService;
         _retentionCleanupService = retentionCleanupService;
+        _openListClient = openListClient;
     }
 
     [HttpGet]
@@ -101,6 +104,18 @@ public sealed class SettingsController : ControllerBase
             ?? throw new InvalidOperationException("Retention cleanup is disabled.");
         return Ok(operation);
     }
+
+    [HttpPost("openlist/test")]
+    public async Task<ActionResult<OpenListConnectionTestDto>> TestOpenList(
+        [FromBody] OpenListConnectionRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _openListClient.TestConnectionAsync(request, cancellationToken));
+
+    [HttpPost("openlist/directories")]
+    public async Task<ActionResult<OpenListDirectoryListDto>> ListOpenListDirectories(
+        [FromBody] OpenListDirectoryRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _openListClient.ListDirectoriesAsync(request, cancellationToken));
 
     private static void ApplyLegacyPlatformSettings(JsonElement root, UpdateSystemSettingsRequest request)
     {

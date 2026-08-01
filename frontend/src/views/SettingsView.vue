@@ -6,6 +6,9 @@ import type {
   CleanupOperation,
   CleanupVideoFileCondition,
   EventScriptTestResult,
+  OpenListConnectionTestResult,
+  OpenListDirectoryItem,
+  OpenListDirectoryListResult,
   PlatformProxySettings,
   PlatformRequestSettings,
   SystemSettings,
@@ -47,6 +50,13 @@ const saving = ref(false);
 const changingPassword = ref(false);
 const testingEmail = ref(false);
 const testingWebhook = ref(false);
+const testingOpenList = ref(false);
+const openListDirectoryLoading = ref(false);
+const openListDirectoryDialogVisible = ref(false);
+const openListDirectoryPickerTarget = ref<"source" | "destination">("source");
+const openListCurrentDirectory = ref("/");
+const openListCurrentDirectoryCanWrite = ref(false);
+const openListDirectories = ref<OpenListDirectoryItem[]>([]);
 const runningRetentionCleanup = ref(false);
 const exportingSettings = ref(false);
 const importingSettings = ref(false);
@@ -155,6 +165,14 @@ const form = reactive<SettingsFormModel>({
     secretKey: "",
     prefix: "",
     forcePathStyle: false
+  },
+  openListUpload: {
+    baseUrl: "",
+    username: "",
+    password: "",
+    basePath: "",
+    sourcePath: "",
+    destinationPath: ""
   },
   enableEventScripts: false,
   enableLiveStartedScript: false,
@@ -386,7 +404,8 @@ const eventScriptModeOptions = [
 const uploadTargetOptions = [
   { label: "Do not upload", value: 0 },
   { label: "WebDAV", value: 1 },
-  { label: "S3", value: 2 }
+  { label: "S3", value: 2 },
+  { label: "OpenList", value: 3 }
 ];
 
 const retentionVideoFileOptions = [
@@ -470,6 +489,117 @@ const nestedSegmentedExamplePath = computed(() => {
   const extension = form.defaultOutputFormat === 1 ? "ts" : "mp4";
   return `Douyin/origin/2026/04/15/主播名_221530_origin_主播名_直播标题_123456789/221530_origin_主播名_直播标题_123456789_00001.${extension}`;
 });
+
+function normalizeOpenListPath(path: string) {
+  const segments = path.replace(/\\/g, "/").split("/").filter(Boolean);
+  return segments.length === 0 ? "/" : `/${segments.join("/")}`;
+}
+
+function joinOpenListPath(root: string, relativePath: string) {
+  return normalizeOpenListPath(`${root}/${relativePath}`);
+}
+
+const openListSourcePreview = computed(() =>
+  form.openListUpload.sourcePath.trim()
+    ? joinOpenListPath(form.openListUpload.sourcePath, segmentedExamplePath.value)
+    : "请先选择源挂载根目录"
+);
+
+const openListDestinationPreview = computed(() =>
+  form.openListUpload.destinationPath.trim()
+    ? joinOpenListPath(form.openListUpload.destinationPath, segmentedExamplePath.value)
+    : "请先选择目标归档根目录"
+);
+
+const openListPickerTitle = computed(() =>
+  openListDirectoryPickerTarget.value === "source"
+    ? "选择 OpenList 源挂载根目录"
+    : "选择 OpenList 目标归档根目录"
+);
+
+const openListParentDirectory = computed(() => {
+  const normalized = normalizeOpenListPath(openListCurrentDirectory.value);
+  if (normalized === "/") {
+    return "/";
+  }
+
+  const index = normalized.lastIndexOf("/");
+  return index <= 0 ? "/" : normalized.slice(0, index);
+});
+
+function buildOpenListConnectionPayload() {
+  return {
+    baseUrl: form.openListUpload.baseUrl,
+    username: form.openListUpload.username,
+    password: form.openListUpload.password
+  };
+}
+
+async function testOpenListConnection() {
+  testingOpenList.value = true;
+
+  try {
+    const { data } = await apiClient.post<OpenListConnectionTestResult>(
+      "/settings/openlist/test",
+      buildOpenListConnectionPayload()
+    );
+    ElMessage[data.success ? "success" : "warning"](data.message);
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "OpenList 连接测试失败"));
+  } finally {
+    testingOpenList.value = false;
+  }
+}
+
+async function loadOpenListDirectories(path: string) {
+  openListDirectoryLoading.value = true;
+
+  try {
+    const { data } = await apiClient.post<OpenListDirectoryListResult>(
+      "/settings/openlist/directories",
+      {
+        ...buildOpenListConnectionPayload(),
+        path: normalizeOpenListPath(path)
+      }
+    );
+    openListCurrentDirectory.value = data.path;
+    openListCurrentDirectoryCanWrite.value = data.canWrite;
+    openListDirectories.value = data.directories;
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "OpenList 目录加载失败"));
+  } finally {
+    openListDirectoryLoading.value = false;
+  }
+}
+
+async function openOpenListDirectoryPicker(target: "source" | "destination") {
+  openListDirectoryPickerTarget.value = target;
+  openListDirectoryDialogVisible.value = true;
+  const configuredPath = target === "source"
+    ? form.openListUpload.sourcePath
+    : form.openListUpload.destinationPath;
+  await loadOpenListDirectories(configuredPath || "/");
+}
+
+async function enterOpenListDirectory(path: string) {
+  await loadOpenListDirectories(path);
+}
+
+function selectOpenListCurrentDirectory() {
+  if (openListDirectoryPickerTarget.value === "destination" && !openListCurrentDirectoryCanWrite.value) {
+    ElMessage.warning("该目录未声明写入权限，请选择可写的归档目录。");
+    return;
+  }
+
+  if (openListDirectoryPickerTarget.value === "source") {
+    form.openListUpload.sourcePath = openListCurrentDirectory.value;
+  } else {
+    form.openListUpload.destinationPath = openListCurrentDirectory.value;
+    form.openListUpload.basePath = openListCurrentDirectory.value;
+  }
+
+  openListDirectoryDialogVisible.value = false;
+}
 
 async function loadSettings() {
   loading.value = true;
@@ -1326,9 +1456,9 @@ watch(
         </el-form>
       </el-card>
 
-      <el-card v-if="false" class="surface-card settings-card settings-grid__full" shadow="never">
-        <h3 class="section-title">Upload and archive</h3>
-        <p class="section-subtitle">Upload video files and matching danmaku XML automatically or manually, then optionally delete local files after a successful upload.</p>
+      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
+        <h3 class="section-title">上传与归档</h3>
+        <p class="section-subtitle">分片完成后可自动加入上传队列；视频和对应弹幕 XML 均校验成功后，才会按设置清理本地文件。</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
@@ -1338,12 +1468,12 @@ watch(
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="鑷姩涓婁紶">
+              <el-form-item label="自动上传">
                 <el-switch v-model="form.enableAutoUpload" :disabled="!form.enableFileUpload" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="涓婁紶鍚庡垹鏈湴">
+              <el-form-item label="上传后删本地">
                 <el-switch v-model="form.deleteLocalFilesAfterUpload" :disabled="!form.enableFileUpload" />
               </el-form-item>
             </el-col>
@@ -1427,7 +1557,7 @@ watch(
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="鍓嶇紑">
+                <el-form-item label="前缀">
                   <el-input v-model="form.s3Upload.prefix" placeholder="live-recorder/" />
                 </el-form-item>
               </el-col>
@@ -1450,10 +1580,118 @@ watch(
           </el-form>
         </div>
 
+        <div v-if="form.enableFileUpload && form.uploadTarget === 3" class="template-section">
+          <div class="template-section__header">
+            <div>
+              <h4 class="template-section__title">OpenList 服务端复制</h4>
+              <p class="template-section__subtitle">
+                源目录应是 OpenList 可见的本地录制挂载，目标目录是归档根目录。系统由 OpenList 在服务端复制，避免大文件经 Live Recorder 中转。
+              </p>
+            </div>
+            <el-button :loading="testingOpenList" @click="testOpenListConnection">测试连接</el-button>
+          </div>
+
+          <el-form label-position="top">
+            <el-row :gutter="16">
+              <el-col :span="12">
+                <el-form-item label="OpenList 地址">
+                  <el-input v-model="form.openListUpload.baseUrl" placeholder="https://openlist.example.com" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="用户名">
+                  <el-input v-model="form.openListUpload.username" autocomplete="username" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="密码">
+                  <el-input
+                    v-model="form.openListUpload.password"
+                    type="password"
+                    autocomplete="current-password"
+                    show-password
+                  />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="源挂载根目录">
+                  <el-input v-model="form.openListUpload.sourcePath" readonly placeholder="从 OpenList 现有目录中选择">
+                    <template #append>
+                      <el-button @click="openOpenListDirectoryPicker('source')">选择</el-button>
+                    </template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="目标归档根目录">
+                  <el-input v-model="form.openListUpload.destinationPath" readonly placeholder="从 OpenList 现有目录中选择">
+                    <template #append>
+                      <el-button @click="openOpenListDirectoryPicker('destination')">选择</el-button>
+                    </template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+            </el-row>
+          </el-form>
+
+          <div class="openlist-path-preview">
+            <div>
+              <span>源文件示例</span>
+              <code>{{ openListSourcePreview }}</code>
+            </div>
+            <div>
+              <span>归档结果示例</span>
+              <code>{{ openListDestinationPreview }}</code>
+            </div>
+          </div>
+
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="路径中已有平台、日期或主播目录时会直接复用；系统只逐级创建缺失目录。同名文件大小或可用哈希不一致时会标记冲突，绝不覆盖。"
+          />
+        </div>
+
         <div class="helper-panel">
           自动上传固定处理“视频文件 + 对应弹幕 XML”。只有两者都上传成功并且你打开“上传后删本地”时，系统才会清理本地文件。
         </div>
       </el-card>
+
+      <el-dialog v-model="openListDirectoryDialogVisible" :title="openListPickerTitle" width="min(680px, 92vw)">
+        <div class="openlist-directory-toolbar">
+          <el-button
+            :disabled="openListCurrentDirectory === '/' || openListDirectoryLoading"
+            @click="enterOpenListDirectory(openListParentDirectory)"
+          >
+            返回上级
+          </el-button>
+          <code>{{ openListCurrentDirectory }}</code>
+          <el-tag :type="openListCurrentDirectoryCanWrite ? 'success' : 'info'">
+            {{ openListCurrentDirectoryCanWrite ? "可写" : "只读或未知" }}
+          </el-tag>
+        </div>
+
+        <div v-loading="openListDirectoryLoading" class="openlist-directory-list">
+          <el-empty v-if="!openListDirectoryLoading && openListDirectories.length === 0" description="当前目录没有子目录" />
+          <button
+            v-for="directory in openListDirectories"
+            :key="directory.path"
+            type="button"
+            class="openlist-directory-item"
+            @click="enterOpenListDirectory(directory.path)"
+          >
+            <span>📁</span>
+            <strong>{{ directory.name }}</strong>
+            <code>{{ directory.path }}</code>
+          </button>
+        </div>
+
+        <template #footer>
+          <el-button @click="openListDirectoryDialogVisible = false">取消</el-button>
+          <el-button type="primary" @click="selectOpenListCurrentDirectory">选择当前目录</el-button>
+        </template>
+      </el-dialog>
 
       <el-card v-if="false" class="surface-card settings-card settings-grid__full" shadow="never">
         <h3 class="section-title">平台代理</h3>
@@ -2575,6 +2813,76 @@ watch(
   line-height: 1.7;
 }
 
+.openlist-path-preview {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 16px;
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.openlist-path-preview > div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.openlist-path-preview span {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.openlist-path-preview code,
+.openlist-directory-toolbar code,
+.openlist-directory-item code {
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.openlist-directory-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.openlist-directory-toolbar code {
+  flex: 1;
+}
+
+.openlist-directory-list {
+  min-height: 220px;
+  max-height: 52vh;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+.openlist-directory-item {
+  display: grid;
+  grid-template-columns: auto minmax(120px, auto) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-primary);
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+}
+
+.openlist-directory-item:hover {
+  border-color: var(--primary);
+  background: var(--surface-raised);
+}
+
 @media (max-width: 960px) {
   .settings-overview-grid {
     grid-template-columns: 1fr;
@@ -2641,6 +2949,16 @@ watch(
 
   .template-section {
     padding: 16px 16px 2px;
+  }
+
+  .openlist-path-preview > div,
+  .openlist-directory-item {
+    grid-template-columns: 1fr;
+  }
+
+  .openlist-directory-toolbar {
+    align-items: flex-start;
+    flex-wrap: wrap;
   }
 
   .settings-savebar__content {

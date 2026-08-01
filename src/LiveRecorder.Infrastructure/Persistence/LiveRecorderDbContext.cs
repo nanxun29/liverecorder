@@ -19,6 +19,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
 
     public DbSet<RecordResult> RecordResults => Set<RecordResult>();
 
+    public DbSet<RecordUploadJob> RecordUploadJobs => Set<RecordUploadJob>();
+
     public DbSet<SystemLogEntry> SystemLogEntries => Set<SystemLogEntry>();
 
     public DbSet<CleanupOperation> CleanupOperations => Set<CleanupOperation>();
@@ -116,6 +118,28 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.HasOne(static x => x.RecordTask)
                 .WithOne(static x => x.Result)
                 .HasForeignKey<RecordResult>(static x => x.RecordTaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RecordUploadJob>(builder =>
+        {
+            builder.ToTable("RecordUploadJobs");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Status).HasConversion<int>();
+            builder.Property(static x => x.CurrentArtifact).HasConversion<int>();
+            builder.Property(static x => x.ProviderEndpoint).HasMaxLength(2048);
+            builder.Property(static x => x.SourceVideoPath).HasMaxLength(2048);
+            builder.Property(static x => x.TargetVideoPath).HasMaxLength(2048);
+            builder.Property(static x => x.SourceDanmakuPath).HasMaxLength(2048);
+            builder.Property(static x => x.TargetDanmakuPath).HasMaxLength(2048);
+            builder.Property(static x => x.ExternalTaskId).HasMaxLength(128);
+            builder.Property(static x => x.ExternalTaskType).HasMaxLength(32);
+            builder.Property(static x => x.ErrorMessage).HasMaxLength(4096);
+            builder.HasIndex(static x => x.RecordTaskId).IsUnique();
+            builder.HasIndex(static x => new { x.Status, x.NextAttemptAt, x.RequestedAt });
+            builder.HasOne(static x => x.RecordTask)
+                .WithOne(static x => x.UploadJob)
+                .HasForeignKey<RecordUploadJob>(static x => x.RecordTaskId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

@@ -462,6 +462,102 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.ToTable("RecordTasks", (string)null);
                 });
 
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordUploadJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CurrentArtifact")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("DanmakuSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("DeleteLocalFilesAfterUpload")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(4096)
+                        .HasColumnType("character varying(4096)");
+
+                    b.Property<string>("ExternalTaskId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("ExternalTaskStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ExternalTaskType")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("ProgressPercent")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("ProviderEndpoint")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<Guid>("RecordTaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SourceDanmakuPath")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("SourceVideoPath")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TargetDanmakuPath")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("TargetVideoPath")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("VerificationStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("VideoSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RecordTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "NextAttemptAt", "RequestedAt");
+
+                    b.ToTable("RecordUploadJobs", (string)null);
+                });
+
             modelBuilder.Entity("LiveRecorder.Domain.Entities.SystemLogEntry", b =>
                 {
                     b.Property<Guid>("Id")
@@ -614,6 +710,17 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.Navigation("RecordSession");
                 });
 
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordUploadJob", b =>
+                {
+                    b.HasOne("LiveRecorder.Domain.Entities.RecordTask", "RecordTask")
+                        .WithOne("UploadJob")
+                        .HasForeignKey("LiveRecorder.Domain.Entities.RecordUploadJob", "RecordTaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("RecordTask");
+                });
+
             modelBuilder.Entity("LiveRecorder.Domain.Entities.UserSession", b =>
                 {
                     b.HasOne("LiveRecorder.Domain.Entities.UserAccount", "UserAccount")
@@ -638,6 +745,8 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordTask", b =>
                 {
                     b.Navigation("Result");
+
+                    b.Navigation("UploadJob");
                 });
 #pragma warning restore 612, 618
         }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { Bell, CircleCheck, CircleClose, UploadFilled } from "@element-plus/icons-vue";
@@ -21,18 +21,25 @@ const totalCount = ref(0);
 const notUploadedCount = ref(0);
 const succeededCount = ref(0);
 const failedCount = ref(0);
+const queuedCount = ref(0);
+const uploadingCount = ref(0);
+const waitingRetryCount = ref(0);
 const uploadStatusFilter = ref<number | null>(null);
 const currentPage = ref(1);
 const pageSize = 50;
 const uploadingTaskId = ref<string | null>(null);
 const retryingFailed = ref(false);
 const uploadingAllPending = ref(false);
+let refreshTimer: number | null = null;
 
 const filterOptions = [
   { label: "全部", value: null as number | null },
   { label: "待上传", value: 0 },
   { label: "已上传", value: 1 },
-  { label: "上传失败", value: 2 }
+  { label: "上传失败", value: 2 },
+  { label: "上传中", value: 3 },
+  { label: "排队中", value: 4 },
+  { label: "等待重试", value: 5 }
 ];
 
 const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize)));
@@ -56,6 +63,9 @@ async function loadUploadStatus() {
     notUploadedCount.value = data.notUploadedCount;
     succeededCount.value = data.succeededCount;
     failedCount.value = data.failedCount;
+    queuedCount.value = data.queuedCount;
+    uploadingCount.value = data.uploadingCount;
+    waitingRetryCount.value = data.waitingRetryCount;
   } catch (error) {
     loadError.value = getApiErrorMessage(error, "上传任务列表加载失败，请稍后重试。");
   } finally {
@@ -113,7 +123,7 @@ async function retryAllFailed() {
     }
 
     ElMessage[successCount > 0 ? "success" : "warning"](
-      `重试完成：成功 ${successCount}，失败 ${failCount}。`
+      `重试请求已处理：已受理 ${successCount}，失败 ${failCount}。`
     );
     await loadUploadStatus();
   } finally {
@@ -147,7 +157,7 @@ async function uploadAllPending() {
     }
 
     ElMessage[successCount > 0 ? "success" : "warning"](
-      `批量上传完成：成功 ${successCount}，失败 ${failCount}。`
+      `批量上传请求已处理：已受理 ${successCount}，失败 ${failCount}。`
     );
     await loadUploadStatus();
   } finally {
@@ -183,7 +193,26 @@ function formatFileSize(bytes?: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-onMounted(loadUploadStatus);
+function formatProgress(value?: number) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${Math.max(0, Math.min(100, value)).toFixed(1)}%`
+    : "-";
+}
+
+onMounted(() => {
+  void loadUploadStatus();
+  refreshTimer = window.setInterval(() => {
+    if (!loading.value && !uploadingTaskId.value && !retryingFailed.value && !uploadingAllPending.value) {
+      void loadUploadStatus();
+    }
+  }, 5000);
+});
+
+onBeforeUnmount(() => {
+  if (refreshTimer !== null) {
+    window.clearInterval(refreshTimer);
+  }
+});
 </script>
 
 <template>
@@ -210,6 +239,8 @@ onMounted(loadUploadStatus);
       <MetricCard label="待上传" :value="notUploadedCount" description="尚未上传的分片" :icon="UploadFilled" />
       <MetricCard label="已上传" :value="succeededCount" description="上传成功的分片" :icon="CircleCheck" />
       <MetricCard label="上传失败" :value="failedCount" description="上传失败的分片" :icon="CircleClose" />
+      <MetricCard label="队列处理中" :value="queuedCount + uploadingCount" description="排队或正在由 OpenList 复制" :icon="UploadFilled" />
+      <MetricCard label="等待重试" :value="waitingRetryCount" description="按退避策略等待下一次尝试" :icon="Bell" />
     </div>
 
     <el-card class="surface-card upload-card" shadow="never">
@@ -305,6 +336,25 @@ onMounted(loadUploadStatus);
               </template>
             </el-table-column>
 
+            <el-table-column label="进度 / 重试" width="150">
+              <template #default="{ row }">
+                <div v-if="row.uploadStatus === 3 || row.uploadStatus === 4 || row.uploadStatus === 5">
+                  <el-progress
+                    :percentage="Math.round(row.uploadProgressPercent || 0)"
+                    :stroke-width="6"
+                    :show-text="false"
+                  />
+                  <div class="cell-subtitle">
+                    {{ formatProgress(row.uploadProgressPercent) }} · 第 {{ row.uploadAttemptCount || 0 }} 次
+                  </div>
+                  <div v-if="row.nextUploadAttemptAt" class="cell-subtitle">
+                    下次：{{ formatDate(row.nextUploadAttemptAt) }}
+                  </div>
+                </div>
+                <span v-else>-</span>
+              </template>
+            </el-table-column>
+
             <el-table-column label="上传方式" width="100">
               <template #default="{ row }">
                 {{ row.lastUploadProvider || "-" }}
@@ -334,7 +384,7 @@ onMounted(loadUploadStatus);
                 <div class="task-actions-cell">
                   <el-button size="small" @click="openDetail(row)">详情</el-button>
                   <el-button
-                    v-if="row.uploadStatus !== 1"
+                    v-if="row.uploadStatus !== 1 && row.uploadStatus !== 3 && row.uploadStatus !== 4 && row.uploadStatus !== 5"
                     size="small"
                     type="primary"
                     :loading="uploadingTaskId === row.recordTaskId"

@@ -91,6 +91,49 @@ public sealed class OpenListUploadSettingsDto
     public string Password { get; set; } = string.Empty;
 
     public string BasePath { get; set; } = string.Empty;
+
+    public string SourcePath { get; set; } = string.Empty;
+
+    public string DestinationPath { get; set; } = string.Empty;
+}
+
+public class OpenListConnectionRequest
+{
+    public string BaseUrl { get; set; } = string.Empty;
+
+    public string Username { get; set; } = string.Empty;
+
+    public string Password { get; set; } = string.Empty;
+}
+
+public sealed class OpenListDirectoryRequest : OpenListConnectionRequest
+{
+    public string Path { get; set; } = "/";
+}
+
+public sealed class OpenListDirectoryItemDto
+{
+    public required string Name { get; init; }
+
+    public required string Path { get; init; }
+}
+
+public sealed class OpenListDirectoryListDto
+{
+    public required string Path { get; init; }
+
+    public bool CanWrite { get; init; }
+
+    public required IReadOnlyList<OpenListDirectoryItemDto> Directories { get; init; }
+}
+
+public sealed class OpenListConnectionTestDto
+{
+    public bool Success { get; init; }
+
+    public string? Version { get; init; }
+
+    public required string Message { get; init; }
 }
 
 public sealed class SystemSettingsDto
