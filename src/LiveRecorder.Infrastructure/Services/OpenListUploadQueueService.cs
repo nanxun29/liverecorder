@@ -375,6 +375,11 @@ public sealed class OpenListUploadQueueService
             return;
         }
 
+        // OpenList returns code 500 when refreshing a directory that does not
+        // exist yet. Create the complete streamer/date hierarchy before the
+        // first target probe so a new recording path can be uploaded normally.
+        await _openListClient.EnsureDirectoryAsync(connection, GetDirectoryName(targetPath), cancellationToken);
+
         var existingTarget = await VerifyTargetAsync(connection, targetPath, localPath, expectedSize, cancellationToken);
         if (existingTarget == TargetVerification.Match)
         {
@@ -402,7 +407,6 @@ public sealed class OpenListUploadQueueService
             throw new InvalidOperationException($"OpenList 源文件大小不一致：期望 {expectedSize}，实际 {sourceObject.Size}，路径 {sourcePath}");
         }
 
-        await _openListClient.EnsureDirectoryAsync(connection, GetDirectoryName(targetPath), cancellationToken);
         var copyResult = await _openListClient.CopyFileAsync(connection, sourcePath, targetPath, cancellationToken);
         if (copyResult.TaskIds.Count == 0)
         {
