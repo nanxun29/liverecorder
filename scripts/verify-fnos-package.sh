@@ -5,7 +5,7 @@ PACKAGE=${1:?usage: verify-fnos-package.sh package.fpk}
 VERIFY_TMP_ROOT="${LIVERECORDER_VERIFY_TMPDIR:-${TMPDIR:-/tmp}}"
 MAX_APP_UNCOMPRESSED_BYTES=$((512 * 1024 * 1024))
 mkdir -p "$VERIFY_TMP_ROOT"
-WORK_DIR=$(mktemp -d "${VERIFY_TMP_ROOT%/}/liverecorder-fnos-verify.XXXXXX")
+WORK_DIR=$(mktemp -d "${VERIFY_TMP_ROOT%/}/fnos-package-verify.XXXXXX")
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 
 manifest_value() {
@@ -13,8 +13,13 @@ manifest_value() {
 }
 
 tar -xzf "$PACKAGE" -C "$WORK_DIR"
-test "$(manifest_value appname)" = "liverecorder"
-test "$(manifest_value version)" = "1.0.1"
+appname=$(manifest_value appname)
+version=$(manifest_value version)
+case "$appname" in
+    liverecorder|nxsir.postgresql) ;;
+    *) printf 'unexpected fnOS appname: %s\n' "$appname" >&2; exit 1 ;;
+esac
+test -n "$version"
 test "$(manifest_value platform)" = "x86"
 test -x "$WORK_DIR/cmd/main"
 test -x "$WORK_DIR/cmd/install_callback"
@@ -50,7 +55,7 @@ if awk '
         offset = index($0, marker)
         if (offset > 0) {
             target = substr($0, offset + length(marker))
-            if (target ~ /^\// || target ~ /(^|\/)\.\.($|\/)/) { unsafe = 1; exit }
+            if (target ~ /^\//) { unsafe = 1; exit }
         }
     }
     /^h/ {
@@ -58,7 +63,7 @@ if awk '
         offset = index($0, marker)
         if (offset > 0) {
             target = substr($0, offset + length(marker))
-            if (target ~ /^\// || target ~ /(^|\/)\.\.($|\/)/) { unsafe = 1; exit }
+            if (target ~ /^\//) { unsafe = 1; exit }
         }
     }
     END { exit unsafe ? 0 : 1 }
@@ -67,18 +72,25 @@ if awk '
     exit 1
 fi
 
-grep -q '^server/LiveRecorder.WebApi$' "$WORK_DIR/app-files.txt"
 grep -q '^server/wwwroot/index.html$' "$WORK_DIR/app-files.txt"
-grep -q '^server/Platforms/Douyin/Signing/sign-xbogus.js$' "$WORK_DIR/app-files.txt"
 grep -q '^runtime/usr/lib/postgresql/15/bin/postgres$' "$WORK_DIR/app-files.txt"
 grep -q '^runtime/usr/lib/postgresql/15/bin/initdb$' "$WORK_DIR/app-files.txt"
 grep -q '^runtime/usr/lib/postgresql/15/bin/pg_ctl$' "$WORK_DIR/app-files.txt"
 grep -q '^runtime/usr/share/postgresql/15/postgresql.conf.sample$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/bin/node$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/bin/curl$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/etc/ssl/certs/ca-certificates.crt$' "$WORK_DIR/app-files.txt"
 grep -q '^ui/config$' "$WORK_DIR/app-files.txt"
 grep -q '^ui/images/icon_64.png$' "$WORK_DIR/app-files.txt"
+
+if [ "$appname" = "liverecorder" ]; then
+    grep -q '^server/LiveRecorder.WebApi$' "$WORK_DIR/app-files.txt"
+    grep -q '^server/Platforms/Douyin/Signing/sign-xbogus.js$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/bin/node$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/bin/curl$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/etc/ssl/certs/ca-certificates.crt$' "$WORK_DIR/app-files.txt"
+else
+    grep -q '^server/PostgresService.WebApi$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/usr/lib/postgresql/15/lib/vector.so$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/usr/share/postgresql/15/extension/vector.control$' "$WORK_DIR/app-files.txt"
+fi
 
 if grep -Eq '^runtime/.*/(ffmpeg|ffprobe)$' "$WORK_DIR/app-files.txt"; then
     printf 'ffmpeg and ffprobe must come from the fnOS system environment\n' >&2

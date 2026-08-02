@@ -16,7 +16,7 @@ const { themeMode } = useUiPreferences();
 
 const form = reactive({
   username: "admin",
-  password: "Admin@123"
+  password: ""
 });
 
 const currentThemeIcon = computed(() => {
@@ -81,7 +81,12 @@ async function handleLogin() {
 
       <el-form label-position="top" class="login-form" @submit.prevent="handleLogin">
         <el-form-item label="用户名">
-          <el-input v-model="form.username" :prefix-icon="User" />
+          <el-input
+            v-model="form.username"
+            :prefix-icon="User"
+            autocomplete="username"
+            spellcheck="false"
+          />
         </el-form-item>
 
         <el-form-item label="密码">
@@ -89,6 +94,7 @@ async function handleLogin() {
             v-model="form.password"
             :prefix-icon="Lock"
             type="password"
+            autocomplete="current-password"
             show-password
             @keyup.enter="handleLogin"
           />

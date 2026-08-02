@@ -1,0 +1,18 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "postgresql",
+        "permission": {
+          "rw": ["nxsir.postgresql"]
+        }
+      },
+      {
+        "name": "postgresql/backups",
+        "permission": {
+          "rw": ["nxsir.postgresql"]
+        }
+      }
+    ]
+  }
+}

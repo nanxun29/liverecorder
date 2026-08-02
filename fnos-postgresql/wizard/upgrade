@@ -1,0 +1,11 @@
+[
+  {
+    "stepTitle": "升级 PostgreSQL 共享服务",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "升级期间所有依赖应用会暂时失去数据库连接。当前版本仅执行 PostgreSQL 15 同主版本升级，并保留数据、凭据、审计记录和备份。"
+      }
+    ]
+  }
+]

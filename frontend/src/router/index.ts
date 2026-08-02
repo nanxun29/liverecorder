@@ -87,7 +87,7 @@ const router = createRouter({
           component: RecoveryView
         },
         {
-          path: "settings",
+          path: "settings/:section?",
           name: "settings",
           component: SettingsView
         }

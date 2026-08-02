@@ -5,6 +5,8 @@
 **/*.suo
 frontend/node_modules/
 frontend/dist/
+frontend/dist-postgres/
+**/.dotnet-cli-home/
 .codex-temp/
 .tools/
 build.log

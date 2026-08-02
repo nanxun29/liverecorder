@@ -281,8 +281,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <el-skeleton v-if="loading" :rows="6" animated />
+
       <EmptyState
-        v-if="!loading && items.length === 0"
+        v-else-if="items.length === 0"
         title="暂无上传任务"
         description="当前筛选条件下没有可展示的上传记录。"
         action-text="刷新列表"
@@ -293,7 +295,6 @@ onBeforeUnmount(() => {
         <div class="table-scroll-shell">
           <el-table
             :data="items"
-            v-loading="loading"
             class="premium-table upload-table"
             table-layout="auto"
             row-key="recordTaskId"
@@ -425,20 +426,8 @@ onBeforeUnmount(() => {
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
-@media (max-width: 960px) {
-  .stats-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
-  .stats-grid {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
 }
 
 .upload-card :deep(.el-card__body) {

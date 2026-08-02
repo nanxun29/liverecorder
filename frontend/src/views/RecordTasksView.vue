@@ -924,23 +924,6 @@ onBeforeUnmount(() => {
         <MetricCard label="弹幕事件" :value="totalDanmakuCount" description="累计写入 XML 的事件总数" :icon="Bell" />
       </div>
 
-      <div class="record-feature-strip">
-        <article class="record-feature-card">
-          <div class="record-feature-card__eyebrow">能力说明</div>
-          <div class="record-feature-card__title">开播自动录制</div>
-          <p class="record-feature-card__description">继续复用后端轮询、自动开录和活动会话保护逻辑，不新增任何前端假状态。</p>
-        </article>
-        <article class="record-feature-card">
-          <div class="record-feature-card__eyebrow">能力说明</div>
-          <div class="record-feature-card__title">分片后处理</div>
-          <p class="record-feature-card__description">保留现有转码、分片完成事件和实时进度展示，聚焦运维可读性。</p>
-        </article>
-        <article class="record-feature-card">
-          <div class="record-feature-card__eyebrow">能力说明</div>
-          <div class="record-feature-card__title">上传归档</div>
-          <p class="record-feature-card__description">继续调用真实上传接口，空数据时显示空状态而不是伪造归档数量。</p>
-        </article>
-      </div>
     </div>
 
     <el-card class="surface-card sessions-card" shadow="never">

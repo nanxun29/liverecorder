@@ -43,6 +43,26 @@
             "message": "管理员密码不能超过 256 个字符"
           }
         ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_postgres_enrollment_token",
+        "label": "PostgreSQL 应用接入令牌",
+        "helpText": "填写安装 PostgreSQL 共享服务时设置的应用接入令牌。令牌只用于首次签发独立数据库凭据。",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入 PostgreSQL 应用接入令牌"
+          },
+          {
+            "min": 20,
+            "message": "接入令牌至少需要 20 个字符"
+          },
+          {
+            "max": 256,
+            "message": "接入令牌不能超过 256 个字符"
+          }
+        ]
       }
     ]
   }

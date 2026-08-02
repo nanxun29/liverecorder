@@ -11,7 +11,7 @@ const STORAGE_KEYS = {
 
 const state = reactive({
   themeMode: "system" as ThemeMode,
-  density: "comfortable" as DensityMode,
+  density: "compact" as DensityMode,
   sidebarCollapsed: false,
   systemTheme: "light" as "light" | "dark",
   initialized: false
@@ -25,7 +25,8 @@ function readStoredThemeMode(): ThemeMode {
 }
 
 function readStoredDensity(): DensityMode {
-  return window.localStorage.getItem(STORAGE_KEYS.density) === "compact" ? "compact" : "comfortable";
+  const stored = window.localStorage.getItem(STORAGE_KEYS.density);
+  return stored === "comfortable" ? "comfortable" : "compact";
 }
 
 function readStoredSidebarCollapsed() {
