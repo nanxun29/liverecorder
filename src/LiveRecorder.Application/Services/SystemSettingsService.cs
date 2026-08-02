@@ -130,7 +130,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
         return new SystemSettingsDto
         {
             FfmpegPath = GetValue(lookup, FfmpegPathKey, "ffmpeg"),
-            OutputRoot = GetValue(lookup, OutputRootKey, "records"),
+            OutputRoot = GetValue(lookup, OutputRootKey, GetDefaultOutputRoot()),
             OutputDirectoryTemplate = GetValue(lookup, OutputDirectoryTemplateKey, "{platform}/{yyyy}/{MM}/{dd}/{anchor}"),
             OutputFileNameTemplate = GetValue(lookup, OutputFileNameTemplateKey, "{HHmmss}_{quality}_{anchor}_{title}_{roomId}{segmentSuffix}"),
             DefaultQuality = GetValue(lookup, DefaultQualityKey, "origin"),
@@ -290,6 +290,12 @@ public sealed class SystemSettingsService : ISystemSettingsService
             NotifyWebhookOnLiveStarted = bool.TryParse(GetValue(lookup, NotifyWebhookOnLiveStartedKey, "true"), out var notifyWebhookOnLiveStarted) && notifyWebhookOnLiveStarted,
             NotifyWebhookOnException = bool.TryParse(GetValue(lookup, NotifyWebhookOnExceptionKey, "true"), out var notifyWebhookOnException) && notifyWebhookOnException
         };
+    }
+
+    private static string GetDefaultOutputRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("LIVE_RECORDER_DEFAULT_OUTPUT_ROOT");
+        return string.IsNullOrWhiteSpace(configured) ? "records" : configured.Trim();
     }
 
     public async Task<SystemSettingsDto> UpdateAsync(UpdateSystemSettingsRequest request, CancellationToken cancellationToken = default)

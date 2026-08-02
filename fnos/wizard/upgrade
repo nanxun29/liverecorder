@@ -1,0 +1,11 @@
+[
+  {
+    "stepTitle": "升级 Live Recorder",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "升级会保留 PostgreSQL 数据库、系统设置、上传任务和录制文件。"
+      }
+    ]
+  }
+]

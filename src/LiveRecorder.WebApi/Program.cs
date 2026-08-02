@@ -247,14 +247,26 @@ builder.Services.AddHostedService<RetentionCleanupBackgroundService>();
 builder.Services.AddHostedService<OpenListUploadBackgroundService>();
 
 var app = builder.Build();
+var webRootPath = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+var hasBundledFrontend = File.Exists(Path.Combine(webRootPath, "index.html"));
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseSwagger();
 app.UseSwaggerUI();
 app.UseCors("frontend");
+if (hasBundledFrontend)
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
+
 app.UseMiddleware<ApiTokenAuthenticationMiddleware>();
 
-app.MapGet("/", () => Results.Redirect("/swagger"));
+if (!hasBundledFrontend)
+{
+    app.MapGet("/", () => Results.Redirect("/swagger"));
+}
+
 app.MapControllers();
 
 // ── Health check endpoints ────────────────────────────────────────────
@@ -357,6 +369,11 @@ if (resetRecordingData)
     }
 
     return;
+}
+
+if (hasBundledFrontend)
+{
+    app.MapFallbackToFile("index.html");
 }
 
 app.Run();

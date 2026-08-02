@@ -6,6 +6,8 @@ namespace LiveRecorder.Infrastructure.Persistence;
 
 public sealed class DatabaseInitializer
 {
+    private const string DefaultAdminPasswordEnvironmentVariable = "LIVE_RECORDER_DEFAULT_ADMIN_PASSWORD";
+
     private readonly LiveRecorderDbContext _dbContext;
 
     public DatabaseInitializer(LiveRecorderDbContext dbContext)
@@ -28,14 +30,16 @@ public sealed class DatabaseInitializer
         if (!await _dbContext.UserAccounts.AnyAsync(cancellationToken))
         {
             var now = DateTimeOffset.UtcNow;
-            var admin = new UserAccount("admin", "Administrator", PasswordHasher.Hash("Admin@123"), now);
+            var passwordHash = PasswordHasher.Hash(GetDefaultAdminPassword());
+            Environment.SetEnvironmentVariable(DefaultAdminPasswordEnvironmentVariable, null);
+            var admin = new UserAccount("admin", "Administrator", passwordHash, now);
             await _dbContext.UserAccounts.AddAsync(admin, cancellationToken);
         }
 
         var defaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["ffmpeg.path"] = "ffmpeg",
-            ["recording.output_root"] = "records",
+            ["recording.output_root"] = GetDefaultOutputRoot(),
             ["recording.output_directory_template"] = "{platform}/{yyyy}/{MM}/{dd}/{anchor}",
             ["recording.output_file_name_template"] = "{HHmmss}_{anchor}_{title}_{roomId}{segmentSuffix}",
             ["recording.default_quality"] = "origin",
@@ -166,5 +170,17 @@ public sealed class DatabaseInitializer
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private static string GetDefaultOutputRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("LIVE_RECORDER_DEFAULT_OUTPUT_ROOT");
+        return string.IsNullOrWhiteSpace(configured) ? "records" : configured.Trim();
+    }
+
+    private static string GetDefaultAdminPassword()
+    {
+        var configured = Environment.GetEnvironmentVariable(DefaultAdminPasswordEnvironmentVariable);
+        return string.IsNullOrEmpty(configured) ? "Admin@123" : configured;
     }
 }

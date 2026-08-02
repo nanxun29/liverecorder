@@ -1,0 +1,18 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "liverecorder",
+        "permission": {
+          "rw": ["liverecorder"]
+        }
+      },
+      {
+        "name": "liverecorder/records",
+        "permission": {
+          "rw": ["liverecorder"]
+        }
+      }
+    ]
+  }
+}

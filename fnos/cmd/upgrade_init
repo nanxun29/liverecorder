@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+
+# PostgreSQL data, logs and application settings live in TRIM_PKGVAR and are
+# intentionally not touched while fnOS replaces the immutable application.
+exit 0
