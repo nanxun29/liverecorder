@@ -6,6 +6,7 @@
 frontend/node_modules/
 frontend/dist/
 .codex-temp/
+.tools/
 build.log
 webapi-build.log
 webapi-build-no-restore.log

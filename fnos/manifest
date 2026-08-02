@@ -1,13 +1,12 @@
 appname=liverecorder
-version=1.0.0
+version=1.0.1
 display_name=Live Recorder
-desc=原生自包含直播录制系统，内置 PostgreSQL、FFmpeg、Node.js 和 Web 管理界面，支持分片录制、弹幕采集与 OpenList 自动上传
+desc=原生直播录制系统，离线内置 PostgreSQL、Node.js 和 Web 管理界面，支持分片录制、弹幕采集与 OpenList 自动上传
 platform=x86
 source=thirdparty
 maintainer=Live Recorder Contributors
 os_min_version=1.2.0
 desktop_uidir=ui
 desktop_applaunchname=liverecorder.Application
-checksum=@CHECKSUM@
 checkport=true
 ctl_stop=true
