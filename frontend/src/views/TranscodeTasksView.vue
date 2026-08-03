@@ -5,34 +5,75 @@ import { ElMessage } from "element-plus";
 import apiClient, { getApiErrorMessage } from "@/api/client";
 import type { TranscodeTaskItem } from "@/types";
 import { formatQualityLabel, outputFormatLabelMap, taskStatusLabelMap } from "@/types";
-import { useViewport } from "@/composables/useViewport";
 
 const router = useRouter();
-const { isMobile } = useViewport();
-
-const loading = ref(false);
+const initialLoading = ref(false);
+const refreshing = ref(false);
+const requestInFlight = ref(false);
 const transcodeStartingTaskId = ref<string | null>(null);
 const loadError = ref("");
 const items = ref<TranscodeTaskItem[]>([]);
-const tableHeight = computed(() => (isMobile.value ? undefined : 560));
+const taskSearch = ref("");
+const taskState = ref("all");
 
 let refreshTimer: number | null = null;
 
 const activeCount = computed(() => items.value.filter((item) => Boolean(item.task.postProcessStage)).length);
 const manualCount = computed(() => items.value.filter((item) => item.canManualTranscode).length);
 const mp4Count = computed(() => items.value.filter((item) => item.task.outputFormat === 0).length);
+const filteredItems = computed(() => {
+  const keyword = taskSearch.value.trim().toLowerCase();
+  return items.value.filter((item) => {
+    const matchesKeyword = !keyword || [
+      item.task.liveRoomTitle,
+      item.task.recordSessionId,
+      item.task.id,
+      item.sourceFilePath,
+      item.result?.filePath,
+      item.task.outputFilePath
+    ].some((value) => String(value || "").toLowerCase().includes(keyword));
+    const matchesState = taskState.value === "all" ||
+      (taskState.value === "processing" && Boolean(item.task.postProcessStage)) ||
+      (taskState.value === "manual" && item.canManualTranscode) ||
+      (taskState.value === "completed" && !item.task.postProcessStage && !item.canManualTranscode);
+    return matchesKeyword && matchesState;
+  });
+});
 
-async function loadItems() {
-  loading.value = true;
-  loadError.value = "";
+function clearFilters() {
+  taskSearch.value = "";
+  taskState.value = "all";
+}
+
+function mergeItems(nextItems: TranscodeTaskItem[]) {
+  const previousById = new Map(items.value.map((item) => [item.task.id, item]));
+  return nextItems.map((item) => {
+    const previous = previousById.get(item.task.id);
+    return previous && JSON.stringify(previous) === JSON.stringify(item) ? previous : item;
+  });
+}
+
+async function loadItems(background = false) {
+  if (requestInFlight.value) {
+    return;
+  }
+
+  requestInFlight.value = true;
+  initialLoading.value = !background && items.value.length === 0;
+  refreshing.value = !initialLoading.value;
+  if (!background) {
+    loadError.value = "";
+  }
 
   try {
     const { data } = await apiClient.get<TranscodeTaskItem[]>("/transcode-tasks");
-    items.value = data;
+    items.value = mergeItems(data);
   } catch (error) {
     loadError.value = getApiErrorMessage(error, "转码任务加载失败，请稍后重试。");
   } finally {
-    loading.value = false;
+    requestInFlight.value = false;
+    initialLoading.value = false;
+    refreshing.value = false;
   }
 }
 
@@ -42,7 +83,7 @@ async function startManualTranscode(taskId: string) {
   try {
     await apiClient.post(`/record-tasks/${taskId}/transcode`);
     ElMessage.success("已开始手动转码，请稍后刷新查看进度。");
-    await loadItems();
+    await loadItems(true);
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, "手动转码启动失败。"));
   } finally {
@@ -110,7 +151,7 @@ function setupAutoRefresh() {
 
   refreshTimer = window.setInterval(() => {
     if (document.visibilityState === "visible") {
-      loadItems();
+      void loadItems(true);
     }
   }, 15000);
 }
@@ -141,7 +182,7 @@ onBeforeUnmount(() => {
       <el-space wrap class="header-actions">
         <el-button @click="router.push({ name: 'record-tasks' })">返回录制任务</el-button>
         <el-button @click="router.push({ name: 'media-browser' })">录制目录</el-button>
-        <el-button @click="loadItems">刷新列表</el-button>
+        <el-button :loading="refreshing" @click="loadItems(false)">刷新列表</el-button>
       </el-space>
     </div>
 
@@ -178,10 +219,23 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <el-empty v-if="!loading && items.length === 0" description="当前没有需要关注的转码任务" />
+      <div class="list-filterbar">
+        <el-input v-model="taskSearch" clearable placeholder="搜索直播间、会话、任务或文件路径" />
+        <el-select v-model="taskState" aria-label="转码状态筛选">
+          <el-option label="全部状态" value="all" />
+          <el-option label="处理中" value="processing" />
+          <el-option label="可手动转码" value="manual" />
+          <el-option label="已结束" value="completed" />
+        </el-select>
+        <span class="list-filterbar__count">{{ filteredItems.length }} / {{ items.length }}</span>
+      </div>
+
+      <el-empty v-if="!initialLoading && filteredItems.length === 0" :description="items.length === 0 ? '当前没有需要关注的转码任务' : '没有匹配的转码任务'">
+        <el-button v-if="items.length > 0" type="primary" @click="clearFilters">清除筛选</el-button>
+      </el-empty>
 
       <div v-else class="table-scroll-shell">
-        <el-table :data="items" :height="tableHeight" class="premium-table" table-layout="auto">
+        <el-table :data="filteredItems" class="premium-table transcode-table" table-layout="auto">
           <el-table-column label="直播间 / 分片" min-width="260">
             <template #default="{ row }">
               <div class="cell-title">{{ row.task.liveRoomTitle }}</div>
@@ -222,21 +276,21 @@ onBeforeUnmount(() => {
               {{ formatDate(row.task.endedAt || row.task.startedAt || row.task.createdAt) }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="250" fixed="right">
+          <el-table-column label="操作" width="170" fixed="right">
             <template #default="{ row }">
               <div class="action-row">
-                <el-button size="small" @click="openTask(row.task.id)">查看分片</el-button>
-                <el-button size="small" @click="openSession(row.task.recordSessionId)">查看会话</el-button>
-                <el-button
-                  v-if="row.canManualTranscode"
-                  size="small"
-                  type="primary"
-                  plain
-                  :loading="transcodeStartingTaskId === row.task.id"
-                  @click="startManualTranscode(row.task.id)"
-                >
-                  手动转码
-                </el-button>
+                <el-button size="small" type="primary" @click="openTask(row.task.id)">查看</el-button>
+                <el-dropdown trigger="click">
+                  <el-button size="small">更多</el-button>
+                  <template #dropdown><el-dropdown-menu>
+                    <el-dropdown-item @click="openSession(row.task.recordSessionId)">查看会话</el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="row.canManualTranscode"
+                      :disabled="transcodeStartingTaskId === row.task.id"
+                      @click="startManualTranscode(row.task.id)"
+                    >手动转码</el-dropdown-item>
+                  </el-dropdown-menu></template>
+                </el-dropdown>
               </div>
             </template>
           </el-table-column>

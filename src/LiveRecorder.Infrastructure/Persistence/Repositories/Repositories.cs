@@ -76,6 +76,7 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
         _dbContext.RecordTasks
             .Include(item => item.LiveRoom)
             .Include(item => item.Result)
+            .Include(item => item.UploadJob)
             .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
 
     public async Task<IReadOnlyList<RecordTask>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default)
@@ -88,6 +89,7 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
         return await _dbContext.RecordTasks
             .Include(item => item.LiveRoom)
             .Include(item => item.Result)
+            .Include(item => item.UploadJob)
             .Where(item => ids.Contains(item.Id))
             .ToListAsync(cancellationToken);
     }
@@ -98,6 +100,7 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordSession)
             .Include(item => item.Result)
+            .Include(item => item.UploadJob)
             .AsNoTracking();
 
         if (liveRoomId.HasValue)
@@ -117,6 +120,7 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordSession)
             .Include(item => item.Result)
+            .Include(item => item.UploadJob)
             .AsNoTracking()
             .Where(item => item.RecordSessionId == recordSessionId)
             .ToListAsync(cancellationToken);
@@ -153,6 +157,45 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
     public void RemoveRange(IEnumerable<RecordTask> recordTasks) => _dbContext.RecordTasks.RemoveRange(recordTasks);
 }
 
+public sealed class OperationsMetricsRepository : IOperationsMetricsRepository
+{
+    private static readonly TimeSpan UploadStallThreshold = TimeSpan.FromMinutes(60);
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public OperationsMetricsRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public async Task<OperationsMetricsSnapshot> GetAsync(CancellationToken cancellationToken = default)
+    {
+        var stalledBefore = DateTimeOffset.UtcNow.Subtract(UploadStallThreshold);
+        var oldestTranscodeUpdatedAt = await _dbContext.RecordTasks
+            .AsNoTracking()
+            .Where(static task => task.Status == RecordTaskStatus.Processing)
+            .Select(static task => (DateTimeOffset?)task.UpdatedAt)
+            .MinAsync(cancellationToken);
+        var oldestUploadProgressAt = await _dbContext.RecordUploadJobs
+            .AsNoTracking()
+            .Where(static job => job.Status == RecordArtifactUploadStatus.Uploading)
+            .Select(job => (DateTimeOffset?)(job.LastProgressAt ?? job.ExternalTaskStartedAt ?? job.UpdatedAt))
+            .MinAsync(cancellationToken);
+        var stalledUploadCount = await _dbContext.RecordUploadJobs.CountAsync(
+            job => job.Status == RecordArtifactUploadStatus.Uploading &&
+                   (job.LastProgressAt ?? job.ExternalTaskStartedAt ?? job.UpdatedAt) < stalledBefore,
+            cancellationToken);
+        var cleanupFailureCount = await _dbContext.RecordUploadJobs.CountAsync(
+            static job => job.Status == RecordArtifactUploadStatus.WaitingRetry &&
+                          job.CurrentArtifact == RecordUploadArtifactStage.Completed,
+            cancellationToken);
+        return new OperationsMetricsSnapshot(
+            oldestTranscodeUpdatedAt,
+            oldestUploadProgressAt,
+            stalledUploadCount,
+            cleanupFailureCount);
+    }
+}
+
 public sealed class RecordSessionRepository : IRecordSessionRepository
 {
     private readonly LiveRecorderDbContext _dbContext;
@@ -167,7 +210,29 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
             .ThenInclude(item => item.Result)
+            .Include(item => item.RecordTasks)
+            .ThenInclude(item => item.UploadJob)
             .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyList<RecordSession>> GetByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        return await _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .Include(item => item.RecordTasks)
+            .ThenInclude(item => item.UploadJob)
+            .AsSplitQuery()
+            .Where(item => ids.Contains(item.Id))
+            .ToListAsync(cancellationToken);
+    }
 
     public async Task<IReadOnlyList<RecordSession>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
     {
@@ -175,6 +240,7 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
             .ThenInclude(item => item.Result)
+            .AsSplitQuery()
             .AsNoTracking();
 
         if (liveRoomId.HasValue)
@@ -182,16 +248,181 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
             query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
         }
 
-        var items = await query.ToListAsync(cancellationToken);
-        return items
+        return await query
+            .OrderByDescending(static item => item.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<RecordSession>> ListOverviewAsync(
+        Guid? liveRoomId,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<RecordSession> query = _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .AsSplitQuery()
+            .AsNoTracking();
+
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        var recent = await query
+            .OrderByDescending(static item => item.CreatedAt)
+            .Take(Math.Clamp(take, 1, 500))
+            .ToListAsync(cancellationToken);
+
+        var recentIds = recent.Select(static item => item.Id).ToHashSet();
+        var missingActiveIds = (await ListActiveIdsAsync(liveRoomId, cancellationToken))
+            .Where(id => !recentIds.Contains(id))
+            .ToArray();
+        if (missingActiveIds.Length == 0)
+        {
+            return recent;
+        }
+
+        var missingActive = await _dbContext.RecordSessions
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .AsSplitQuery()
+            .AsNoTracking()
+            .Where(item => missingActiveIds.Contains(item.Id))
+            .ToListAsync(cancellationToken);
+
+        return recent
+            .Concat(missingActive)
             .OrderByDescending(static item => item.CreatedAt)
             .ToList();
+    }
+
+    public async Task<(IReadOnlyList<RecordSession> Items, int TotalCount)> ListPageAsync(
+        Guid? liveRoomId,
+        IReadOnlyCollection<RecordSessionStatus>? statuses,
+        string? search,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var query = BuildPageQuery(liveRoomId, statuses, search);
+        var totalCount = await query.CountAsync(cancellationToken);
+        var normalizedSkip = Math.Max(0, skip);
+        var normalizedTake = Math.Clamp(take, 1, 100);
+        var items = await query
+            .Include(item => item.LiveRoom)
+            .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
+            .ThenInclude(item => item.Result)
+            .AsSplitQuery()
+            .AsNoTracking()
+            .OrderBy(static item =>
+                item.Status == RecordSessionStatus.Pending ||
+                item.Status == RecordSessionStatus.Starting ||
+                item.Status == RecordSessionStatus.Running ||
+                item.Status == RecordSessionStatus.Stopping
+                    ? 0
+                    : 1)
+            .ThenByDescending(static item => item.CreatedAt)
+            .Skip(normalizedSkip)
+            .Take(normalizedTake)
+            .ToListAsync(cancellationToken);
+
+        return (items, totalCount);
+    }
+
+    public async Task<RecordSessionOverviewTotals> GetOverviewTotalsAsync(
+        Guid? liveRoomId = null,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<RecordSession> sessions = _dbContext.RecordSessions.AsNoTracking();
+        if (liveRoomId.HasValue)
+        {
+            sessions = sessions.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        var totalSessionCount = await sessions.CountAsync(cancellationToken);
+        var activeSessionCount = await sessions.CountAsync(
+            item => item.Status == RecordSessionStatus.Starting ||
+                    item.Status == RecordSessionStatus.Running ||
+                    item.Status == RecordSessionStatus.Stopping,
+            cancellationToken);
+        var totalTaskCount = await sessions
+            .SelectMany(static item => item.RecordTasks)
+            .CountAsync(cancellationToken);
+        var totalDanmakuCount = await sessions
+            .SelectMany(static item => item.RecordTasks)
+            .Where(static item => item.Result != null)
+            .SumAsync(static item => (int?)item.Result!.DanmakuMessageCount, cancellationToken) ?? 0;
+
+        return new RecordSessionOverviewTotals(
+            totalSessionCount,
+            activeSessionCount,
+            totalTaskCount,
+            totalDanmakuCount);
+    }
+
+    private IQueryable<RecordSession> BuildPageQuery(
+        Guid? liveRoomId,
+        IReadOnlyCollection<RecordSessionStatus>? statuses,
+        string? search)
+    {
+        IQueryable<RecordSession> query = _dbContext.RecordSessions.AsNoTracking();
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        if (statuses is { Count: > 0 })
+        {
+            query = query.Where(item => statuses.Contains(item.Status));
+        }
+
+        var normalizedSearch = search?.Trim().ToLower();
+        if (!string.IsNullOrEmpty(normalizedSearch))
+        {
+            query = query.Where(item =>
+                item.Id.ToString().Contains(normalizedSearch) ||
+                (item.LiveRoom != null &&
+                 ((item.LiveRoom.Title != null && item.LiveRoom.Title.ToLower().Contains(normalizedSearch)) ||
+                  (item.LiveRoom.AnchorName != null && item.LiveRoom.AnchorName.ToLower().Contains(normalizedSearch)) ||
+                  item.LiveRoom.RoomId.ToLower().Contains(normalizedSearch))) ||
+                item.RecordTasks.Any(task =>
+                    task.Id.ToString().Contains(normalizedSearch) ||
+                    (task.OutputFilePath != null && task.OutputFilePath.ToLower().Contains(normalizedSearch))));
+        }
+
+        return query;
+    }
+
+    public async Task<IReadOnlyCollection<Guid>> ListActiveIdsAsync(
+        Guid? liveRoomId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.RecordSessions
+            .AsNoTracking()
+            .Where(item => item.Status == RecordSessionStatus.Starting ||
+                           item.Status == RecordSessionStatus.Pending ||
+                           item.Status == RecordSessionStatus.Running ||
+                           item.Status == RecordSessionStatus.Stopping);
+
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        return await query
+            .OrderBy(static item => item.CreatedAt)
+            .Select(static item => item.Id)
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyCollection<Guid>> ListActiveLiveRoomIdsAsync(CancellationToken cancellationToken = default) =>
         await _dbContext.RecordSessions
             .AsNoTracking()
             .Where(item => item.Status == RecordSessionStatus.Starting ||
+                           item.Status == RecordSessionStatus.Pending ||
                            item.Status == RecordSessionStatus.Running ||
                            item.Status == RecordSessionStatus.Stopping)
             .Select(item => item.LiveRoomId)
@@ -203,9 +434,12 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordTasks)
             .ThenInclude(item => item.Result)
+            .Include(item => item.RecordTasks)
+            .ThenInclude(item => item.UploadJob)
             .FirstOrDefaultAsync(
                 item => item.LiveRoomId == liveRoomId &&
-                        (item.Status == RecordSessionStatus.Starting ||
+                        (item.Status == RecordSessionStatus.Pending ||
+                         item.Status == RecordSessionStatus.Starting ||
                          item.Status == RecordSessionStatus.Running ||
                          item.Status == RecordSessionStatus.Stopping),
                 cancellationToken);
@@ -215,7 +449,9 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
 
     public Task<int> CountActiveAsync(CancellationToken cancellationToken = default) =>
         _dbContext.RecordSessions.CountAsync(item =>
-            item.Status == RecordSessionStatus.Starting || item.Status == RecordSessionStatus.Running, cancellationToken);
+            item.Status == RecordSessionStatus.Pending ||
+            item.Status == RecordSessionStatus.Starting ||
+            item.Status == RecordSessionStatus.Running, cancellationToken);
 
     public async Task<IReadOnlyList<RecordSession>> ListRecentAsync(int take, CancellationToken cancellationToken = default) =>
         await _dbContext.RecordSessions
@@ -270,12 +506,27 @@ public sealed class RecordResultRepository : IRecordResultRepository
     }
 
     public Task<int> CountPendingUploadAsync(CancellationToken cancellationToken = default) =>
-        _dbContext.RecordResults.CountAsync(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded, cancellationToken);
+        _dbContext.RecordResults.CountAsync(
+            item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
+                    item.RecordTask != null &&
+                    (item.RecordTask.Status == RecordTaskStatus.Completed ||
+                     item.RecordTask.Status == RecordTaskStatus.Stopped),
+            cancellationToken);
 
     public Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default) =>
         _dbContext.RecordResults
-            .Where(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded)
+            .Where(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
+                           item.RecordTask != null &&
+                           (item.RecordTask.Status == RecordTaskStatus.Completed ||
+                            item.RecordTask.Status == RecordTaskStatus.Stopped))
             .SumAsync(item => item.FileSizeBytes ?? 0L, cancellationToken);
+
+    public Task<int> CountFailedArtifactAsync(CancellationToken cancellationToken = default) =>
+        _dbContext.RecordResults.CountAsync(
+            item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
+                    item.RecordTask != null &&
+                    item.RecordTask.Status == RecordTaskStatus.Failed,
+            cancellationToken);
 
     public async Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,

@@ -74,6 +74,13 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 var settingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
                 var settings = await settingsService.GetAsync(stoppingToken);
                 var ffmpegService = scope.ServiceProvider.GetRequiredService<IFfmpegService>();
+                var recoveredOrphanedSessions = await ffmpegService.RecoverOrphanedTerminalSessionTasksAsync(stoppingToken);
+                if (recoveredOrphanedSessions > 0)
+                {
+                    _logger.LogWarning(
+                        "Recovered {SessionCount} terminal recording sessions that still contained active segment tasks.",
+                        recoveredOrphanedSessions);
+                }
                 // Always try to resume paused MP4 finalizations — even (especially) under the Red
                 // tier. Finalization is what flips a task to Completed, which fires the
                 // segment_completed script (upload + delete source) that frees disk space. Skipping
@@ -431,28 +438,37 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 return;
             }
 
-            var hasRunningSession = await dbContext.RecordSessions.AnyAsync(
+            var activeSessionId = await dbContext.RecordSessions
+                .Where(
                 item => item.LiveRoomId == liveRoom.Id &&
                         (item.Status == RecordSessionStatus.Starting ||
                          item.Status == RecordSessionStatus.Running ||
-                         item.Status == RecordSessionStatus.Stopping),
-                cancellationToken);
+                         item.Status == RecordSessionStatus.Stopping))
+                .OrderByDescending(static item => item.CreatedAt)
+                .Select(static item => (Guid?)item.Id)
+                .FirstOrDefaultAsync(cancellationToken);
 
-            if (hasRunningSession)
+            if (activeSessionId.HasValue)
             {
-                await UpdateAutoStartDecisionAsync(
+                var decisionChanged = await UpdateAutoStartDecisionIfChangedAsync(
                     dbContext,
                     liveRoom,
                     AutoStartDecisionCodes.SkippedActiveSession,
                     "Auto-start skipped because an active recording session already exists.",
-                    detail: null,
+                    $"activeSessionId={activeSessionId.Value}",
                     cancellationToken);
-                await logService.WriteAsync(
-                    SystemLogLevel.Info,
-                    "Scheduler",
-                    "Auto-start skipped because an active recording session already exists.",
-                    liveRoomId: liveRoom.Id,
-                    cancellationToken: cancellationToken);
+                if (decisionChanged)
+                {
+                    await logService.WriteAsync(
+                        SystemLogLevel.Info,
+                        "Scheduler",
+                        "Auto-start skipped because an active recording session already exists.",
+                        $"activeSessionId={activeSessionId.Value}",
+                        liveRoomId: liveRoom.Id,
+                        recordSessionId: activeSessionId.Value,
+                        cancellationToken: cancellationToken);
+                }
+
                 return;
             }
 
@@ -859,6 +875,40 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
             DateTimeOffset.UtcNow);
         await SaveChangesWithRetryAsync(dbContext, cancellationToken);
     }
+
+    private static async Task<bool> UpdateAutoStartDecisionIfChangedAsync(
+        LiveRecorderDbContext dbContext,
+        Domain.Entities.LiveRoom liveRoom,
+        string code,
+        string summary,
+        string? detail,
+        CancellationToken cancellationToken)
+    {
+        var normalizedCode = Truncate(code, 64);
+        var normalizedSummary = Truncate(summary, 256);
+        var normalizedDetail = Truncate(detail, 2048);
+        if (!HasAutoStartDecisionChanged(liveRoom, normalizedCode, normalizedSummary, normalizedDetail))
+        {
+            return false;
+        }
+
+        liveRoom.SetLastAutoStartDecision(
+            normalizedCode,
+            normalizedSummary,
+            normalizedDetail,
+            DateTimeOffset.UtcNow);
+        await SaveChangesWithRetryAsync(dbContext, cancellationToken);
+        return true;
+    }
+
+    internal static bool HasAutoStartDecisionChanged(
+        Domain.Entities.LiveRoom liveRoom,
+        string? code,
+        string? summary,
+        string? detail) =>
+        !string.Equals(liveRoom.LastAutoStartDecisionCode, code, StringComparison.Ordinal) ||
+        !string.Equals(liveRoom.LastAutoStartDecisionSummary, summary, StringComparison.Ordinal) ||
+        !string.Equals(liveRoom.LastAutoStartDecisionDetail, detail, StringComparison.Ordinal);
 
     private static async Task SaveChangesWithRetryAsync(LiveRecorderDbContext dbContext, CancellationToken cancellationToken)
     {

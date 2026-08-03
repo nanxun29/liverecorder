@@ -61,7 +61,6 @@ async function toggleDanmaku() {
   showDanmaku.value = true;
 }
 const rowGutter = computed(() => (isMobile.value ? 14 : 18));
-const logTableHeight = computed(() => (isMobile.value ? undefined : 420));
 const activeTaskStatuses = new Set([1, 2, 3, 7]);
 const canManualTranscode = computed(() => {
   const task = detail.value?.task;
@@ -282,7 +281,7 @@ onMounted(loadDetailAndPreview);
         </p>
       </div>
 
-      <el-space class="header-actions">
+      <el-space wrap class="header-actions">
         <el-button @click="router.push({ name: 'record-tasks' })">返回列表</el-button>
         <el-button @click="loadDetailAndPreview">刷新</el-button>
         <el-button
@@ -466,7 +465,7 @@ onMounted(loadDetailAndPreview);
         <p class="section-subtitle">日志已带上会话与任务关联，可看到 ffmpeg、巡检和弹幕采集的上下文。</p>
 
         <div class="table-scroll-shell detail-logs-shell">
-          <el-table :data="detail.logs" :height="logTableHeight" class="premium-table detail-logs-table">
+          <el-table :data="detail.logs" class="premium-table detail-logs-table">
           <el-table-column label="级别" width="100">
             <template #default="{ row }">
               <el-tag :type="logTagType(row.level)">
@@ -511,10 +510,6 @@ onMounted(loadDetailAndPreview);
 .detail-logs-shell {
   margin-inline: -4px;
   padding-inline: 4px;
-}
-
-.detail-logs-table {
-  min-width: 940px;
 }
 
 .detail-card :deep(.el-card__body),

@@ -239,6 +239,8 @@ public sealed class UploadTaskListResponse
 
     public int NotUploadedCount { get; init; }
 
+    public int FailedArtifactCount { get; init; }
+
     public int SucceededCount { get; init; }
 
     public int FailedCount { get; init; }

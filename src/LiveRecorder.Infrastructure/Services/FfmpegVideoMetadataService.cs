@@ -1,12 +1,22 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LiveRecorder.Application.Abstractions.Recording;
+using Microsoft.Extensions.Logging;
 
 namespace LiveRecorder.Infrastructure.Services;
 
 public sealed class FfmpegVideoMetadataService : IVideoMetadataService
 {
     private const string ThumbnailsSubDir = ".thumbnails";
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(60);
+    private readonly ILogger<FfmpegVideoMetadataService> _logger;
+
+    public FfmpegVideoMetadataService(ILogger<FfmpegVideoMetadataService> logger)
+    {
+        _logger = logger;
+    }
 
     public async Task<VideoMetadata?> ExtractMetadataAsync(string filePath, CancellationToken cancellationToken = default)
     {
@@ -17,12 +27,11 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
 
         try
         {
-            var process = new Process
+            using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = GetFfprobePath(),
-                    Arguments = $"-v quiet -print_format json -show_format -show_streams \"{filePath}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
@@ -30,21 +39,55 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
                 }
             };
 
-            process.Start();
-            var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-
-            if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(output))
+            foreach (var argument in new[] { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath })
             {
-                return null;
+                process.StartInfo.ArgumentList.Add(argument);
             }
 
-            return ParseFfprobeOutput(output);
+            SanitizeFfprobeProcessEnvironment(process.StartInfo);
+
+            process.Start();
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(ProbeTimeout);
+            var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+            await process.WaitForExitAsync(timeoutCts.Token);
+            var output = await outputTask;
+            var error = await errorTask;
+
+            if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
+            {
+                var metadata = ParseFfprobeOutput(output);
+                if (metadata is not null)
+                {
+                    return metadata;
+                }
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "ffprobe failed for {FilePath}: exitCode={ExitCode}; stderr={Error}",
+                    filePath,
+                    process.ExitCode,
+                    string.IsNullOrWhiteSpace(error) ? "(empty)" : error.Trim());
+            }
         }
-        catch
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("ffprobe timed out after {TimeoutSeconds}s for {FilePath}", ProbeTimeout.TotalSeconds, filePath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "ffprobe could not be started or read media metadata for {FilePath}", filePath);
+        }
+
+        if (cancellationToken.IsCancellationRequested)
         {
             return null;
         }
+
+        _logger.LogWarning("Falling back to ffmpeg header probing for {FilePath}", filePath);
+        return await ExtractMetadataWithFfmpegAsync(filePath, cancellationToken);
     }
 
     public async Task<string?> GenerateThumbnailAsync(string filePath, string outputDir, CancellationToken cancellationToken = default)
@@ -93,7 +136,10 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
             };
 
             process.Start();
+            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
+            await Task.WhenAll(outputTask, errorTask);
 
             if (process.ExitCode == 0 && File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0)
             {
@@ -165,6 +211,155 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
         }
     }
 
+    private async Task<VideoMetadata?> ExtractMetadataWithFfmpegAsync(
+        string filePath,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = GetFfmpegPath(),
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+
+            foreach (var argument in new[] { "-hide_banner", "-i", filePath, "-t", "0", "-f", "null", "-" })
+            {
+                process.StartInfo.ArgumentList.Add(argument);
+            }
+
+            // The recorder already proves that fnOS can launch this ffmpeg with
+            // the inherited application environment. Do not apply the ffprobe-
+            // specific library cleanup to this compatibility fallback.
+            process.Start();
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(ProbeTimeout);
+            var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+            await process.WaitForExitAsync(timeoutCts.Token);
+            await outputTask;
+            var error = await errorTask;
+
+            var metadata = ParseFfmpegHeaderOutput(error);
+            if (process.ExitCode == 0 && metadata is not null)
+            {
+                _logger.LogInformation("ffmpeg header probing succeeded for {FilePath}", filePath);
+                return metadata;
+            }
+
+            _logger.LogWarning(
+                "ffmpeg header probing failed for {FilePath}: exitCode={ExitCode}; stderr={Error}",
+                filePath,
+                process.ExitCode,
+                string.IsNullOrWhiteSpace(error) ? "(empty)" : error.Trim());
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                "ffmpeg header probing timed out after {TimeoutSeconds}s for {FilePath}",
+                ProbeTimeout.TotalSeconds,
+                filePath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "ffmpeg header probing could not read media metadata for {FilePath}", filePath);
+        }
+
+        return null;
+    }
+
+    internal static VideoMetadata? ParseFfmpegHeaderOutput(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        var durationMatch = Regex.Match(
+            output,
+            @"Duration:\s*(?<hours>\d+):(?<minutes>\d{2}):(?<seconds>\d{2}(?:\.\d+)?)",
+            RegexOptions.CultureInvariant);
+        if (!durationMatch.Success ||
+            !double.TryParse(durationMatch.Groups["hours"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours) ||
+            !double.TryParse(durationMatch.Groups["minutes"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) ||
+            !double.TryParse(durationMatch.Groups["seconds"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+        {
+            return null;
+        }
+
+        var durationSeconds = hours * 3600 + minutes * 60 + seconds;
+        if (durationSeconds <= 0)
+        {
+            return null;
+        }
+
+        string? videoLine = null;
+        string? audioLine = null;
+        foreach (var line in output.Split('\n'))
+        {
+            if (line.Contains("Stream mapping:", StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            if (videoLine is null && line.Contains("Video:", StringComparison.Ordinal))
+            {
+                videoLine = line;
+            }
+            else if (audioLine is null && line.Contains("Audio:", StringComparison.Ordinal))
+            {
+                audioLine = line;
+            }
+        }
+
+        var videoCodec = MatchValue(videoLine, @"Video:\s*(?<value>[^\s,(]+)");
+        var audioCodec = MatchValue(audioLine, @"Audio:\s*(?<value>[^\s,(]+)");
+        var dimensions = videoLine is null
+            ? Match.Empty
+            : Regex.Match(videoLine, @"(?<!\d)(?<width>\d{2,5})x(?<height>\d{2,5})(?!\d)", RegexOptions.CultureInvariant);
+        var frameRate = MatchDouble(videoLine, @",\s*(?<value>\d+(?:\.\d+)?)\s+fps(?:,|\s)");
+        var bitRateKbps = MatchDouble(
+            output,
+            @"Duration:[^\r\n]*bitrate:\s*(?<value>\d+(?:\.\d+)?)\s*kb/s");
+
+        int? width = dimensions.Success && int.TryParse(dimensions.Groups["width"].Value, out var parsedWidth)
+            ? parsedWidth
+            : null;
+        int? height = dimensions.Success && int.TryParse(dimensions.Groups["height"].Value, out var parsedHeight)
+            ? parsedHeight
+            : null;
+        long? bitRate = bitRateKbps.HasValue
+            ? (long)Math.Round(bitRateKbps.Value * 1000, MidpointRounding.AwayFromZero)
+            : null;
+
+        return new VideoMetadata(durationSeconds, width, height, videoCodec, audioCodec, frameRate, bitRate);
+    }
+
+    private static string? MatchValue(string? input, string pattern)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return null;
+        }
+
+        var match = Regex.Match(input, pattern, RegexOptions.CultureInvariant);
+        return match.Success ? match.Groups["value"].Value : null;
+    }
+
+    private static double? MatchDouble(string? input, string pattern)
+    {
+        var value = MatchValue(input, pattern);
+        return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
+    }
+
     private static double? ParseFrameRate(string fraction)
     {
         var parts = fraction.Split('/');
@@ -181,4 +376,12 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
 
     private static string GetFfmpegPath() => "ffmpeg";
     private static string GetFfprobePath() => "ffprobe";
+
+    internal static void SanitizeFfprobeProcessEnvironment(ProcessStartInfo startInfo)
+    {
+        // The fnOS package ships private Debian libraries for its bundled curl.
+        // Inheriting that LD_LIBRARY_PATH into the host's ffmpeg/ffprobe can make
+        // otherwise valid system binaries fail with incompatible shared libraries.
+        startInfo.Environment.Remove("LD_LIBRARY_PATH");
+    }
 }

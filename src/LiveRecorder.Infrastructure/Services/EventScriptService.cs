@@ -100,11 +100,13 @@ public sealed class EventScriptService : IEventScriptService
         string segmentFilePath,
         DateTimeOffset occurredAt,
         bool forceRun = false,
+        Guid? eventId = null,
         CancellationToken cancellationToken = default)
     {
         var settings = await _settingsService.GetAsync(cancellationToken);
         var environment = BuildLiveRoomEnvironment(liveRoom, occurredAt);
         environment["LIVE_RECORDER_EVENT"] = "segment_completed";
+        environment["LIVE_RECORDER_EVENT_ID"] = (eventId ?? recordTask.Id).ToString();
         environment["LIVE_RECORDER_RECORD_SESSION_ID"] = recordSession.Id.ToString();
         environment["LIVE_RECORDER_RECORD_TASK_ID"] = recordTask.Id.ToString();
         environment["LIVE_RECORDER_SEGMENT_INDEX"] = recordTask.SegmentIndex.ToString();

@@ -34,6 +34,7 @@ public sealed class RecordService
     private readonly LiveRoomStatusService _liveRoomStatusService;
     private readonly LiveRoomRecordingSettingsResolver _liveRoomRecordingSettingsResolver;
     private readonly IStorageGuardService _storageGuardService;
+    private readonly IRecordingStartLock _recordingStartLock;
     private readonly IUnitOfWork _unitOfWork;
 
     public RecordService(
@@ -53,6 +54,7 @@ public sealed class RecordService
         LiveRoomStatusService liveRoomStatusService,
         LiveRoomRecordingSettingsResolver liveRoomRecordingSettingsResolver,
         IStorageGuardService storageGuardService,
+        IRecordingStartLock recordingStartLock,
         IUnitOfWork unitOfWork)
     {
         _liveRoomRepository = liveRoomRepository;
@@ -71,6 +73,7 @@ public sealed class RecordService
         _liveRoomStatusService = liveRoomStatusService;
         _liveRoomRecordingSettingsResolver = liveRoomRecordingSettingsResolver;
         _storageGuardService = storageGuardService;
+        _recordingStartLock = recordingStartLock;
         _unitOfWork = unitOfWork;
     }
 
@@ -249,13 +252,24 @@ public sealed class RecordService
         var now = DateTimeOffset.UtcNow;
         var storageAnchorName = GetStorageAnchorName(liveRoom, settings);
 
-        var recordSession = new RecordSession(liveRoom.Id, preferredQuality, outputFormat, saveMode, now);
-        await _recordSessionRepository.AddAsync(recordSession, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        RecordSession recordSession;
+        RecordTask initialTask;
+        await using (await _recordingStartLock.AcquireAsync(liveRoom.Id, cancellationToken))
+        {
+            activeSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken);
+            if (activeSession is not null)
+            {
+                throw new InvalidOperationException("An active recording session already exists for the live room.");
+            }
 
-        var initialTask = new RecordTask(liveRoom.Id, recordSession.Id, 1, preferredQuality, outputFormat, now);
-        await _recordTaskRepository.AddAsync(initialTask, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+            recordSession = new RecordSession(liveRoom.Id, preferredQuality, outputFormat, saveMode, now);
+            await _recordSessionRepository.AddAsync(recordSession, cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            initialTask = new RecordTask(liveRoom.Id, recordSession.Id, 1, preferredQuality, outputFormat, now);
+            await _recordTaskRepository.AddAsync(initialTask, cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
 
         try
         {
@@ -300,7 +314,9 @@ public sealed class RecordService
                 streamResult.SelectedQuality,
                 outputFormat,
                 saveMode,
+                recordSession.Id,
                 now);
+            outputPattern = EnsureNonConflictingOutputPattern(outputPattern, outputFormat, saveMode, recordSession.Id);
             var initialOutputPath = ResolveSegmentOutputPath(outputPattern, outputFormat, saveMode, 1);
 
             recordSession.MarkStarting(streamResult.SelectedUrl, outputPattern, now);
@@ -422,6 +438,12 @@ public sealed class RecordService
                 continue;
             }
 
+            if (IsUploadProtected(recordTask.UploadJob?.Status ?? recordTask.Result?.UploadStatus))
+            {
+                warnings.Add($"Task {recordTask.Id} is waiting for OpenList upload or cleanup and cannot be deleted.");
+                continue;
+            }
+
             if (request.DeleteFiles)
             {
                 TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths);
@@ -452,11 +474,10 @@ public sealed class RecordService
 
         if (affectedSessionIds.Count > 0)
         {
-            var sessions = await _recordSessionRepository.ListAsync(cancellationToken: cancellationToken);
-            foreach (var session in sessions.Where(item => affectedSessionIds.Contains(item.Id)))
+            var sessions = await _recordSessionRepository.GetByIdsAsync(affectedSessionIds, cancellationToken);
+            foreach (var session in sessions)
             {
-                var remainingTasks = await _recordTaskRepository.ListBySessionIdAsync(session.Id, cancellationToken);
-                if (remainingTasks.Count != 0 || IsActiveSessionStatus(session.Status))
+                if (session.RecordTasks.Count != 0 || IsActiveSessionStatus(session.Status))
                 {
                     continue;
                 }
@@ -605,7 +626,7 @@ public sealed class RecordService
             segmentFilePath,
             occurredAt,
             forceRun: true,
-            cancellationToken);
+            cancellationToken: cancellationToken);
 
         await _systemLogService.WriteAsync(
             SystemLogLevel.Info,
@@ -844,7 +865,8 @@ public sealed class RecordService
     };
 
     private static bool IsActiveTaskStatus(RecordTaskStatus status) =>
-        status is RecordTaskStatus.Starting
+        status is RecordTaskStatus.Pending
+            or RecordTaskStatus.Starting
             or RecordTaskStatus.Running
             or RecordTaskStatus.Stopping
             or RecordTaskStatus.Processing;
@@ -868,7 +890,12 @@ public sealed class RecordService
     }
 
     private static bool IsActiveSessionStatus(RecordSessionStatus status) =>
-        status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+        status is RecordSessionStatus.Pending or RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+
+    internal static bool IsUploadProtected(RecordArtifactUploadStatus? status) =>
+        status is RecordArtifactUploadStatus.Queued
+            or RecordArtifactUploadStatus.Uploading
+            or RecordArtifactUploadStatus.WaitingRetry;
 
     private static string BuildOutputPathPattern(
         string outputRoot,
@@ -881,6 +908,7 @@ public sealed class RecordService
         string selectedQuality,
         RecordOutputFormat outputFormat,
         RecordSaveMode saveMode,
+        Guid recordSessionId,
         DateTimeOffset now)
     {
         var localNow = ChinaTime.ToBeijingTime(now);
@@ -894,6 +922,7 @@ public sealed class RecordService
             title,
             selectedQuality,
             localNow,
+            recordSessionId,
             segmentSuffix: string.Empty);
         var directoryPath = BuildDirectoryPath(
             outputDirectoryTemplate,
@@ -903,6 +932,7 @@ public sealed class RecordService
             title,
             selectedQuality,
             localNow,
+            recordSessionId,
             baseFileStem);
         var fileNameStem = BuildFileNameStem(
             effectiveFileNameTemplate,
@@ -912,10 +942,69 @@ public sealed class RecordService
             title,
             selectedQuality,
             localNow,
+            recordSessionId,
             saveMode == RecordSaveMode.Segmented ? "_%05d" : string.Empty);
         var folder = Path.Combine(outputRoot, directoryPath);
         var extension = outputFormat == RecordOutputFormat.Ts ? "ts" : "mp4";
         return Path.Combine(folder, $"{fileNameStem}.{extension}");
+    }
+
+    private static string EnsureNonConflictingOutputPattern(
+        string outputPattern,
+        RecordOutputFormat outputFormat,
+        RecordSaveMode saveMode,
+        Guid recordSessionId)
+    {
+        var absolutePattern = Path.IsPathRooted(outputPattern)
+            ? Path.GetFullPath(outputPattern)
+            : Path.GetFullPath(outputPattern, AppContext.BaseDirectory);
+        if (!HasOutputPatternConflict(absolutePattern, outputFormat, saveMode))
+        {
+            return outputPattern;
+        }
+
+        var extension = Path.GetExtension(outputPattern);
+        var stem = outputPattern[..^extension.Length];
+        var shortSessionId = recordSessionId.ToString("N")[..8];
+        return $"{stem}_{shortSessionId}{extension}";
+    }
+
+    private static bool HasOutputPatternConflict(
+        string outputPattern,
+        RecordOutputFormat outputFormat,
+        RecordSaveMode saveMode)
+    {
+        if (saveMode == RecordSaveMode.SingleFile)
+        {
+            if (File.Exists(outputPattern))
+            {
+                return true;
+            }
+
+            return outputFormat == RecordOutputFormat.Mp4 &&
+                   File.Exists(Path.Combine(
+                       Path.GetDirectoryName(outputPattern)!,
+                       $"{Path.GetFileNameWithoutExtension(outputPattern)}.recording.ts"));
+        }
+
+        var directory = Path.GetDirectoryName(outputPattern);
+        var filePattern = Path.GetFileName(outputPattern);
+        var tokenIndex = filePattern.IndexOf("%05d", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(directory) || tokenIndex < 0 || !Directory.Exists(directory))
+        {
+            return false;
+        }
+
+        var prefix = filePattern[..tokenIndex];
+        var finalSuffix = filePattern[(tokenIndex + 4)..];
+        var recorderSuffix = outputFormat == RecordOutputFormat.Mp4
+            ? Path.ChangeExtension(finalSuffix, ".ts")
+            : finalSuffix;
+        return Directory.EnumerateFiles(directory, $"{prefix}*", SearchOption.TopDirectoryOnly)
+            .Select(Path.GetFileName)
+            .Any(name => name is not null &&
+                         (name.EndsWith(finalSuffix, StringComparison.OrdinalIgnoreCase) ||
+                          name.EndsWith(recorderSuffix, StringComparison.OrdinalIgnoreCase)));
     }
 
     private static string? GetStorageAnchorName(LiveRoom liveRoom, Application.Models.Settings.SystemSettingsDto settings)
@@ -952,6 +1041,7 @@ public sealed class RecordService
         string? title,
         string quality,
         DateTimeOffset now,
+        Guid recordSessionId,
         string fileStem)
     {
         var raw = ApplyOutputTemplate(
@@ -962,6 +1052,7 @@ public sealed class RecordService
             title,
             quality,
             now,
+            recordSessionId,
             forPathSegment: true,
             fileStem,
             segmentSuffix: string.Empty);
@@ -982,6 +1073,7 @@ public sealed class RecordService
         string? title,
         string quality,
         DateTimeOffset now,
+        Guid recordSessionId,
         string segmentSuffix)
     {
         var raw = ApplyOutputTemplate(
@@ -992,6 +1084,7 @@ public sealed class RecordService
             title,
             quality,
             now,
+            recordSessionId,
             forPathSegment: false,
             fileStem: string.Empty,
             segmentSuffix);
@@ -1026,6 +1119,7 @@ public sealed class RecordService
         string? title,
         string quality,
         DateTimeOffset now,
+        Guid recordSessionId,
         bool forPathSegment,
         string fileStem,
         string segmentSuffix)
@@ -1042,6 +1136,7 @@ public sealed class RecordService
             ["anchor"] = NormalizeTokenValue(anchorName, "unknown-anchor"),
             ["title"] = NormalizeTokenValue(title, "untitled"),
             ["quality"] = NormalizeTokenValue(quality, "origin"),
+            ["sessionId"] = recordSessionId.ToString("N")[..8],
             ["fileStem"] = fileStem,
             ["segmentSuffix"] = segmentSuffix,
             ["yyyy"] = now.ToString("yyyy"),

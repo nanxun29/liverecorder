@@ -14,15 +14,36 @@ const browser = ref<MediaBrowserResponse | null>(null);
 const previewVisible = ref(false);
 const previewTitle = ref("");
 const previewUrl = ref("");
+const mediaSearch = ref("");
+const mediaType = ref("all");
 
 const currentPathLabel = computed(() => browser.value?.currentPath || "平台目录");
 const directoryCount = computed(() => browser.value?.items.filter((item) => item.type === "directory").length ?? 0);
 const mediaFileCount = computed(() => browser.value?.items.filter((item) => item.type !== "directory").length ?? 0);
 const transcodeReadyCount = computed(() => browser.value?.items.filter((item) => item.canTranscode).length ?? 0);
+const filteredItems = computed(() => {
+  const keyword = mediaSearch.value.trim().toLowerCase();
+  return (browser.value?.items ?? []).filter((item) => {
+    const matchesKeyword = !keyword || [item.name, item.relativePath].some((value) => value.toLowerCase().includes(keyword));
+    const matchesType = mediaType.value === "all" ||
+      (mediaType.value === "directory" && item.type === "directory") ||
+      (mediaType.value === "video" && (item.type === "mp4" || item.type === "ts")) ||
+      (mediaType.value === "xml" && item.type === "xml") ||
+      (mediaType.value === "other" && !["directory", "mp4", "ts", "xml"].includes(item.type));
+    return matchesKeyword && matchesType;
+  });
+});
+
+function clearFilters() {
+  mediaSearch.value = "";
+  mediaType.value = "all";
+}
 
 async function loadDirectory(path = "") {
   loading.value = true;
   loadError.value = "";
+  mediaSearch.value = "";
+  mediaType.value = "all";
 
   try {
     const { data } = await apiClient.get<MediaBrowserResponse>("/media/browser", {
@@ -181,18 +202,30 @@ onMounted(() => {
         </el-button>
       </div>
 
+      <div class="list-filterbar media-filterbar">
+        <el-input v-model="mediaSearch" clearable placeholder="搜索文件名或相对路径" />
+        <el-select v-model="mediaType" aria-label="文件类型筛选">
+          <el-option label="全部类型" value="all" />
+          <el-option label="目录" value="directory" />
+          <el-option label="视频" value="video" />
+          <el-option label="XML" value="xml" />
+          <el-option label="其他" value="other" />
+        </el-select>
+        <span class="list-filterbar__count">{{ filteredItems.length }} / {{ browser?.items.length ?? 0 }}</span>
+      </div>
+
       <el-skeleton v-if="loading && !browser" animated :rows="8" />
 
       <EmptyState
-        v-else-if="browser && browser.items.length === 0"
-        title="暂无数据"
-        description="当前筛选条件下没有可展示内容"
-        action-text="刷新目录"
-        @action="refreshCurrentDirectory"
+        v-else-if="browser && filteredItems.length === 0"
+        :title="browser.items.length === 0 ? '目录为空' : '没有匹配的文件'"
+        :description="browser.items.length === 0 ? '当前目录下没有可展示内容' : '请调整搜索词或文件类型'"
+        :action-text="browser.items.length === 0 ? '刷新目录' : '清除筛选'"
+        @action="browser.items.length === 0 ? refreshCurrentDirectory() : clearFilters()"
       />
 
-      <div v-else-if="browser" class="table-scroll-shell">
-        <el-table :data="browser.items" class="premium-table" table-layout="auto">
+      <div v-else-if="browser" class="table-scroll-shell" data-testid="media-table-scroll">
+        <el-table :data="filteredItems" class="premium-table media-table" table-layout="auto">
           <el-table-column label="名称" min-width="260">
             <template #default="{ row }">
               <div class="file-cell">
@@ -219,30 +252,24 @@ onMounted(() => {
               {{ formatDate(row.modifiedAt) }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" min-width="320" fixed="right">
+          <el-table-column label="操作" width="170" fixed="right">
             <template #default="{ row }">
               <div class="action-row">
-                <el-button v-if="row.type === 'directory'" size="small" @click="openDirectory(row.relativePath)">进入目录</el-button>
-                <el-button v-if="row.type === 'mp4'" size="small" @click="previewVideo(row)">预览视频</el-button>
-                <el-button v-if="row.type === 'xml'" size="small" @click="openFile(row)">查看 XML</el-button>
-                <el-button
-                  v-if="row.type !== 'directory'"
-                  size="small"
-                  plain
-                  @click="openFile(row, true)"
-                >
-                  下载
-                </el-button>
-                <el-button
-                  v-if="row.canTranscode"
-                  size="small"
-                  type="primary"
-                  plain
-                  :loading="transcodePath === row.relativePath"
-                  @click="transcodeFile(row)"
-                >
-                  转码为 MP4
-                </el-button>
+                <el-button v-if="row.type === 'directory'" size="small" type="primary" @click="openDirectory(row.relativePath)">进入</el-button>
+                <el-button v-else-if="row.type === 'mp4'" size="small" type="primary" @click="previewVideo(row)">预览</el-button>
+                <el-button v-else-if="row.type === 'xml'" size="small" type="primary" @click="openFile(row)">查看</el-button>
+                <el-button v-else size="small" type="primary" @click="openFile(row, true)">下载</el-button>
+                <el-dropdown v-if="row.type !== 'directory'" trigger="click">
+                  <el-button size="small">更多</el-button>
+                  <template #dropdown><el-dropdown-menu>
+                    <el-dropdown-item @click="openFile(row, true)">下载文件</el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="row.canTranscode"
+                      :disabled="transcodePath === row.relativePath"
+                      @click="transcodeFile(row)"
+                    >转码为 MP4</el-dropdown-item>
+                  </el-dropdown-menu></template>
+                </el-dropdown>
               </div>
             </template>
           </el-table-column>

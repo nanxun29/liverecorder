@@ -72,6 +72,10 @@ public sealed class RecordUploadJob
 
     public DateTimeOffset? ExternalTaskStartedAt { get; private set; }
 
+    public DateTimeOffset? LastProgressAt { get; private set; }
+
+    public string? TransferTargetPath { get; private set; }
+
     public DateTimeOffset? NextAttemptAt { get; private set; }
 
     public DateTimeOffset? VerificationStartedAt { get; private set; }
@@ -112,6 +116,8 @@ public sealed class RecordUploadJob
         ExternalTaskId = null;
         ExternalTaskType = null;
         ExternalTaskStartedAt = null;
+        LastProgressAt = null;
+        TransferTargetPath = null;
         NextAttemptAt = null;
         VerificationStartedAt = null;
         ErrorMessage = null;
@@ -141,12 +147,19 @@ public sealed class RecordUploadJob
         ExternalTaskId = NormalizeRequired(taskId);
         ExternalTaskType = NormalizeRequired(taskType);
         ExternalTaskStartedAt ??= updatedAt;
+        LastProgressAt ??= updatedAt;
         SetProgress(progressPercent, updatedAt);
     }
 
     public void SetProgress(double progressPercent, DateTimeOffset updatedAt)
     {
-        ProgressPercent = Math.Clamp(progressPercent, 0, 100);
+        var normalizedProgress = Math.Clamp(progressPercent, 0, 100);
+        if (normalizedProgress > ProgressPercent + 0.001)
+        {
+            LastProgressAt = updatedAt;
+        }
+
+        ProgressPercent = normalizedProgress;
         UpdatedAt = updatedAt;
     }
 
@@ -161,6 +174,8 @@ public sealed class RecordUploadJob
         ExternalTaskId = null;
         ExternalTaskType = null;
         ExternalTaskStartedAt = null;
+        LastProgressAt = null;
+        TransferTargetPath = null;
         VerificationStartedAt = null;
         ErrorMessage = null;
 
@@ -188,6 +203,7 @@ public sealed class RecordUploadJob
             ExternalTaskId = null;
             ExternalTaskType = null;
             ExternalTaskStartedAt = null;
+            LastProgressAt = null;
             VerificationStartedAt = null;
         }
 
@@ -202,6 +218,8 @@ public sealed class RecordUploadJob
         ExternalTaskId = null;
         ExternalTaskType = null;
         ExternalTaskStartedAt = null;
+        LastProgressAt = null;
+        TransferTargetPath = null;
         NextAttemptAt = null;
         VerificationStartedAt = null;
         ErrorMessage = null;
@@ -215,6 +233,8 @@ public sealed class RecordUploadJob
         ExternalTaskId = null;
         ExternalTaskType = null;
         ExternalTaskStartedAt = null;
+        LastProgressAt = null;
+        TransferTargetPath = null;
         NextAttemptAt = null;
         VerificationStartedAt = null;
         ErrorMessage = NormalizeNullable(errorMessage);
@@ -237,6 +257,41 @@ public sealed class RecordUploadJob
             ?? throw new InvalidOperationException("Danmaku target path is not configured."),
         _ => throw new InvalidOperationException("The upload job has no remaining artifact.")
     };
+
+    public string GetCurrentTransferTargetPath() => TransferTargetPath ?? GetCurrentTargetPath();
+
+    public void ResolveCurrentTargetConflict(string targetPath, string transferTargetPath, DateTimeOffset updatedAt)
+    {
+        if (CurrentArtifact == RecordUploadArtifactStage.Video)
+        {
+            TargetVideoPath = NormalizeRequired(targetPath);
+        }
+        else if (CurrentArtifact == RecordUploadArtifactStage.Danmaku)
+        {
+            TargetDanmakuPath = NormalizeRequired(targetPath);
+        }
+        else
+        {
+            throw new InvalidOperationException("The upload job has no remaining artifact.");
+        }
+
+        TransferTargetPath = NormalizeRequired(transferTargetPath);
+        VerificationStartedAt = null;
+        UpdatedAt = updatedAt;
+    }
+
+    public void CompleteTransferPromotion(DateTimeOffset updatedAt)
+    {
+        TransferTargetPath = null;
+        VerificationStartedAt = null;
+        UpdatedAt = updatedAt;
+    }
+
+    public void UpdateTransferTargetPath(string transferTargetPath, DateTimeOffset updatedAt)
+    {
+        TransferTargetPath = NormalizeRequired(transferTargetPath);
+        UpdatedAt = updatedAt;
+    }
 
     public long GetCurrentSizeBytes() => CurrentArtifact switch
     {

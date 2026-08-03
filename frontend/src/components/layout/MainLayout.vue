@@ -229,7 +229,7 @@ watch(() => route.fullPath, () => { mobileNavVisible.value = false; });
 
 <style scoped>
 /* ==================== Shell ==================== */
-.app-shell { display: flex; min-height: 100vh; }
+.app-shell { display: flex; width: 100%; height: 100dvh; min-height: 0; overflow: hidden; }
 .scrim { position: fixed; inset: 0; background: rgba(15,23,42,.5); z-index: 39; opacity: 0; pointer-events: none; transition: opacity .2s; }
 .scrim.open { opacity: 1; pointer-events: auto; }
 
@@ -287,12 +287,16 @@ html[data-theme="dark"] .app-health__txt { color: #6ee7b7; }
 .collapsed .app-health { justify-content: center; padding: 10px 0; }
 
 /* ==================== Main column ==================== */
-.app-main-col { flex: 1; margin-left: var(--sidebar-w); min-width: 0; transition: margin .2s ease; }
+.app-main-col {
+  display: flex; flex: 1; flex-direction: column; height: 100dvh;
+  min-width: 0; min-height: 0; margin-left: var(--sidebar-w); overflow: hidden;
+  transition: margin .2s ease;
+}
 .app-sidebar.collapsed ~ .app-main-col { margin-left: var(--sidebar-w-collapsed); }
 
 /* ==================== Topbar ==================== */
 .app-topbar {
-  position: sticky; top: 0; z-index: 20;
+  position: relative; z-index: 20; flex: 0 0 var(--topbar-h);
   height: var(--topbar-h); display: flex; align-items: center; gap: 12px;
   padding: 0 24px;
   background: color-mix(in srgb, var(--surface) 70%, transparent);
@@ -312,7 +316,10 @@ html[data-theme="dark"] .app-topbar { border-bottom-color: rgba(255,255,255,.06)
 .app-user-btn__name { font-size: 13px; font-weight: 700; }
 
 /* ==================== Main ==================== */
-.app-main { padding: 28px 32px; overflow-x: hidden; }
+.app-main {
+  flex: 1; min-width: 0; min-height: 0; padding: 24px 28px 0;
+  overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .backend-alert { width: min(100%, var(--page-max)); margin: 0 auto 18px; border-radius: var(--radius-md); }
 
 /* ==================== Responsive ==================== */
@@ -322,7 +329,7 @@ html[data-theme="dark"] .app-topbar { border-bottom-color: rgba(255,255,255,.06)
   .app-sidebar:not(.mobile-open) .app-brand { display: none; }
   .app-sidebar:not(.mobile-open) .app-sidebar__foot { display: none; }
   .app-main-col { margin-left: 0 !important; }
-  .app-main { padding: 12px 12px; }
+  .app-main { padding: 12px 12px 0; }
   .app-topbar { padding: 0 10px; gap: 6px; }
   .app-topbar__menu-btn { display: grid; }
   .app-breadcrumb { font-size: 11.5px; max-width: 130px; }

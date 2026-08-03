@@ -21,6 +21,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
 
     public DbSet<RecordUploadJob> RecordUploadJobs => Set<RecordUploadJob>();
 
+    public DbSet<RecordCompletionDispatch> RecordCompletionDispatches => Set<RecordCompletionDispatch>();
+
     public DbSet<SystemLogEntry> SystemLogEntries => Set<SystemLogEntry>();
 
     public DbSet<CleanupOperation> CleanupOperations => Set<CleanupOperation>();
@@ -81,7 +83,7 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
                 .WithMany(static x => x.RecordTasks)
                 .HasForeignKey(static x => x.RecordSessionId)
                 .OnDelete(DeleteBehavior.Cascade);
-            builder.HasIndex(static x => new { x.RecordSessionId, x.SegmentIndex });
+            builder.HasIndex(static x => new { x.RecordSessionId, x.SegmentIndex }).IsUnique();
         });
 
         modelBuilder.Entity<RecordSession>(builder =>
@@ -99,6 +101,9 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
                 .WithMany()
                 .HasForeignKey(static x => x.LiveRoomId)
                 .OnDelete(DeleteBehavior.Cascade);
+            builder.HasIndex(static x => x.LiveRoomId)
+                .IsUnique()
+                .HasFilter("\"Status\" IN (0, 1, 2, 3)");
         });
 
         modelBuilder.Entity<RecordResult>(builder =>
@@ -134,12 +139,26 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.TargetDanmakuPath).HasMaxLength(2048);
             builder.Property(static x => x.ExternalTaskId).HasMaxLength(128);
             builder.Property(static x => x.ExternalTaskType).HasMaxLength(32);
+            builder.Property(static x => x.TransferTargetPath).HasMaxLength(2048);
             builder.Property(static x => x.ErrorMessage).HasMaxLength(4096);
             builder.HasIndex(static x => x.RecordTaskId).IsUnique();
             builder.HasIndex(static x => new { x.Status, x.NextAttemptAt, x.RequestedAt });
             builder.HasOne(static x => x.RecordTask)
                 .WithOne(static x => x.UploadJob)
                 .HasForeignKey<RecordUploadJob>(static x => x.RecordTaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RecordCompletionDispatch>(builder =>
+        {
+            builder.ToTable("RecordCompletionDispatches");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.LastError).HasMaxLength(4096);
+            builder.HasIndex(static x => x.RecordTaskId).IsUnique();
+            builder.HasIndex(static x => new { x.CompletedAt, x.NextAttemptAt, x.CreatedAt });
+            builder.HasOne(static x => x.RecordTask)
+                .WithOne()
+                .HasForeignKey<RecordCompletionDispatch>(static x => x.RecordTaskId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -195,5 +214,46 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
                 .HasForeignKey(static x => x.UserAccountId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
+    }
+
+    public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureCompletionDispatchesAsync(cancellationToken);
+        return await base.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task EnsureCompletionDispatchesAsync(CancellationToken cancellationToken)
+    {
+        var terminalTasks = ChangeTracker.Entries<RecordTask>()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified)
+            .Select(static entry => entry.Entity)
+            .Where(static task => task.Status is Domain.Enums.RecordTaskStatus.Completed or Domain.Enums.RecordTaskStatus.Stopped)
+            .ToArray();
+        foreach (var task in terminalTasks)
+        {
+            var result = task.Result ?? ChangeTracker.Entries<RecordResult>()
+                .Select(static entry => entry.Entity)
+                .FirstOrDefault(item => item.RecordTaskId == task.Id);
+            result ??= await RecordResults
+                .AsNoTracking()
+                .FirstOrDefaultAsync(item => item.RecordTaskId == task.Id, cancellationToken);
+            var path = result?.FilePath;
+            if (string.IsNullOrWhiteSpace(path) ||
+                result?.DurationSeconds is null or < 5 ||
+                (task.OutputFormat == Domain.Enums.RecordOutputFormat.Mp4 && !path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var absolutePath = Path.IsPathRooted(path) ? path : Path.GetFullPath(path, AppContext.BaseDirectory);
+            if (!File.Exists(absolutePath) || new FileInfo(absolutePath).Length <= 0 ||
+                RecordCompletionDispatches.Local.Any(item => item.RecordTaskId == task.Id) ||
+                await RecordCompletionDispatches.AnyAsync(item => item.RecordTaskId == task.Id, cancellationToken))
+            {
+                continue;
+            }
+
+            await RecordCompletionDispatches.AddAsync(new RecordCompletionDispatch(task.Id, DateTimeOffset.UtcNow), cancellationToken);
+        }
     }
 }

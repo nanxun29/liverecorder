@@ -315,7 +315,7 @@ public sealed class PostgresAdminService
     {
         await using var connection = await OpenAsync("postgres", cancellationToken);
         await using var command = new NpgsqlCommand("""
-            SELECT pid, COALESCE(datname, ''), usename, COALESCE(state, ''),
+            SELECT pid, COALESCE(datname, ''), COALESCE(usename, ''), COALESCE(state, ''),
                    left(query, 1000), query_start
             FROM pg_stat_activity
             WHERE pid <> pg_backend_pid()

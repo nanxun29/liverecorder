@@ -12,6 +12,9 @@ namespace LiveRecorder.Application.Services;
 
 public sealed class SystemSettingsService : ISystemSettingsService
 {
+    private const double MinimumStorageGreenThresholdPercent = 10;
+    private const double MinimumStorageRedThresholdPercent = 5;
+    private const double MinimumStorageThresholdGapPercent = 5;
     private const string FfmpegPathKey = "ffmpeg.path";
     private const string OutputRootKey = "recording.output_root";
     private const string OutputDirectoryTemplateKey = "recording.output_directory_template";
@@ -85,6 +88,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
     private const string EnableRetentionCleanupKey = "retention.cleanup.enabled";
     private const string RetentionDaysKey = "retention.cleanup.days";
     private const string RetentionDeleteFilesKey = "retention.cleanup.delete_files";
+    private const string RetentionRequireUploadSuccessKey = "retention.cleanup.require_upload_success";
     private const string RetentionVideoFileConditionKey = "retention.cleanup.video_file_condition";
     private const string RetentionTaskStatusesKey = "retention.cleanup.task_statuses";
     private const string EnableEmailNotificationKey = "notification.email.enabled";
@@ -126,6 +130,15 @@ public sealed class SystemSettingsService : ISystemSettingsService
     {
         var settings = await _appSettingRepository.ListAsync(cancellationToken);
         var lookup = settings.ToDictionary(static item => item.Key, static item => item.Value, StringComparer.OrdinalIgnoreCase);
+        var storageGreenThresholdPercent = GetDoubleValue(
+            lookup,
+            StorageGreenThresholdPercentKey,
+            30,
+            MinimumStorageGreenThresholdPercent,
+            90);
+        var storageRedThresholdPercent = Math.Min(
+            GetDoubleValue(lookup, StorageRedThresholdPercentKey, 10, MinimumStorageRedThresholdPercent, 85),
+            storageGreenThresholdPercent - MinimumStorageThresholdGapPercent);
 
         return new SystemSettingsDto
         {
@@ -149,8 +162,8 @@ public sealed class SystemSettingsService : ISystemSettingsService
             EnableStorageGuard = bool.TryParse(GetValue(lookup, EnableStorageGuardKey, "true"), out var enableStorageGuard) && enableStorageGuard,
             PauseRecordingWhenFreeSpaceBelowMegabytes = GetIntValue(lookup, PauseRecordingWhenFreeSpaceBelowMegabytesKey, 1024, 0, 1048576),
             ResumeRecordingWhenFreeSpaceAboveMegabytes = GetIntValue(lookup, ResumeRecordingWhenFreeSpaceAboveMegabytesKey, 4096, 0, 1048576),
-            StorageGreenThresholdPercent = GetDoubleValue(lookup, StorageGreenThresholdPercentKey, 30, 5, 90),
-            StorageRedThresholdPercent = GetDoubleValue(lookup, StorageRedThresholdPercentKey, 10, 1, 85),
+            StorageGreenThresholdPercent = storageGreenThresholdPercent,
+            StorageRedThresholdPercent = storageRedThresholdPercent,
             EnableAutoReconnect = bool.TryParse(GetValue(lookup, EnableReconnectKey, "true"), out var enableReconnect) && enableReconnect,
             ReconnectDelayMaxSeconds = GetIntValue(lookup, ReconnectDelayMaxSecondsKey, 5, 1, 300),
             ReadWriteTimeoutMilliseconds = GetIntValue(lookup, ReadWriteTimeoutMillisecondsKey, 15000000, 1000, 60000000),
@@ -232,6 +245,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
             EnableRetentionCleanup = bool.TryParse(GetValue(lookup, EnableRetentionCleanupKey, "false"), out var enableRetentionCleanup) && enableRetentionCleanup,
             RetentionDays = GetIntValue(lookup, RetentionDaysKey, 30, 1, 3650),
             RetentionDeleteFiles = bool.TryParse(GetValue(lookup, RetentionDeleteFilesKey, "false"), out var retentionDeleteFiles) && retentionDeleteFiles,
+            RetentionRequireUploadSuccess = bool.TryParse(GetValue(lookup, RetentionRequireUploadSuccessKey, "false"), out var retentionRequireUploadSuccess) && retentionRequireUploadSuccess,
             RetentionVideoFileCondition = NormalizeCleanupVideoFileCondition(GetValue(lookup, RetentionVideoFileConditionKey, CleanupVideoFileConditions.Any)),
             RetentionTaskStatuses = GetIntListValue(lookup, RetentionTaskStatusesKey),
             EnableEmailNotification = bool.TryParse(GetValue(lookup, EnableEmailNotificationKey, "false"), out var enableEmailNotification) && enableEmailNotification,
@@ -305,6 +319,14 @@ public sealed class SystemSettingsService : ISystemSettingsService
         var now = DateTimeOffset.UtcNow;
         var webDavUpload = request.WebDavUpload ?? new WebDavUploadSettingsDto();
         var s3Upload = request.S3Upload ?? new S3UploadSettingsDto();
+        var storageGreenThresholdPercent = Math.Clamp(
+            request.StorageGreenThresholdPercent,
+            MinimumStorageGreenThresholdPercent,
+            90);
+        var storageRedThresholdPercent = Math.Clamp(
+            request.StorageRedThresholdPercent,
+            MinimumStorageRedThresholdPercent,
+            Math.Min(85, storageGreenThresholdPercent - MinimumStorageThresholdGapPercent));
 
         await UpsertAsync(FfmpegPathKey, request.FfmpegPath.Trim(), now, cancellationToken);
         await UpsertAsync(OutputRootKey, request.OutputRoot.Trim(), now, cancellationToken);
@@ -338,12 +360,12 @@ public sealed class SystemSettingsService : ISystemSettingsService
             cancellationToken);
         await UpsertAsync(
             StorageGreenThresholdPercentKey,
-            Math.Clamp(request.StorageGreenThresholdPercent, 5, 90).ToString("F1", CultureInfo.InvariantCulture),
+            storageGreenThresholdPercent.ToString("F1", CultureInfo.InvariantCulture),
             now,
             cancellationToken);
         await UpsertAsync(
             StorageRedThresholdPercentKey,
-            Math.Clamp(request.StorageRedThresholdPercent, 1, 85).ToString("F1", CultureInfo.InvariantCulture),
+            storageRedThresholdPercent.ToString("F1", CultureInfo.InvariantCulture),
             now,
             cancellationToken);
         await UpsertAsync(EnableReconnectKey, request.EnableAutoReconnect.ToString(), now, cancellationToken);
@@ -410,6 +432,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
         await UpsertAsync(EnableRetentionCleanupKey, request.EnableRetentionCleanup.ToString(), now, cancellationToken);
         await UpsertAsync(RetentionDaysKey, Math.Clamp(request.RetentionDays, 1, 3650).ToString(), now, cancellationToken);
         await UpsertAsync(RetentionDeleteFilesKey, request.RetentionDeleteFiles.ToString(), now, cancellationToken);
+        await UpsertAsync(RetentionRequireUploadSuccessKey, request.RetentionRequireUploadSuccess.ToString(), now, cancellationToken);
         await UpsertAsync(RetentionVideoFileConditionKey, NormalizeCleanupVideoFileCondition(request.RetentionVideoFileCondition), now, cancellationToken);
         await UpsertAsync(RetentionTaskStatusesKey, SerializeIntList(request.RetentionTaskStatuses), now, cancellationToken);
         await UpsertAsync(EnableEmailNotificationKey, request.EnableEmailNotification.ToString(), now, cancellationToken);

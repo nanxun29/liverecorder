@@ -48,6 +48,17 @@ public sealed class RecordSessionCleanupResolver
     {
         var cutoff = DateTimeOffset.UtcNow.AddDays(-Math.Max(1, filters.RetentionDays));
         var nonEmptySessionIds = await ResolveConditionalSessionIdsAsync(filters, cutoff, cancellationToken);
+        if (filters.RequireUploadSuccess && nonEmptySessionIds.Count > 0)
+        {
+            nonEmptySessionIds = await _dbContext.RecordSessions
+                .AsNoTracking()
+                .Where(session => nonEmptySessionIds.Contains(session.Id) &&
+                    _dbContext.RecordTasks
+                        .Where(task => task.RecordSessionId == session.Id)
+                        .All(task => task.Result != null && task.Result.UploadStatus == RecordArtifactUploadStatus.Succeeded))
+                .Select(static session => session.Id)
+                .ToArrayAsync(cancellationToken);
+        }
         var emptySessionIds = await ResolveEmptySessionIdsAsync(cutoff, cancellationToken);
 
         return nonEmptySessionIds
@@ -75,8 +86,14 @@ public sealed class RecordSessionCleanupResolver
         IQueryable<RecordSession> query = _dbContext.RecordSessions
             .AsNoTracking()
             .Where(static item => item.Status != RecordSessionStatus.Starting &&
+                                  item.Status != RecordSessionStatus.Pending &&
                                   item.Status != RecordSessionStatus.Running &&
                                   item.Status != RecordSessionStatus.Stopping)
+            .Where(item => !_dbContext.RecordTasks.Any(task =>
+                task.RecordSessionId == item.Id && task.UploadJob != null &&
+                (task.UploadJob.Status == RecordArtifactUploadStatus.Queued ||
+                 task.UploadJob.Status == RecordArtifactUploadStatus.Uploading ||
+                 task.UploadJob.Status == RecordArtifactUploadStatus.WaitingRetry)))
             .Where(item => _dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id));
 
         if (createdBeforeUtc.HasValue)
@@ -133,6 +150,7 @@ public sealed class RecordSessionCleanupResolver
         IQueryable<RecordSession> query = _dbContext.RecordSessions
             .AsNoTracking()
             .Where(static item => item.Status != RecordSessionStatus.Starting &&
+                                  item.Status != RecordSessionStatus.Pending &&
                                   item.Status != RecordSessionStatus.Running &&
                                   item.Status != RecordSessionStatus.Stopping)
             .Where(item => !_dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id));
@@ -153,6 +171,7 @@ public sealed class RecordSessionCleanupResolver
         var activeSessionIds = await _dbContext.RecordSessions
             .AsNoTracking()
             .Where(static item => item.Status == RecordSessionStatus.Starting ||
+                                  item.Status == RecordSessionStatus.Pending ||
                                   item.Status == RecordSessionStatus.Running ||
                                   item.Status == RecordSessionStatus.Stopping)
             .Select(static item => item.Id)

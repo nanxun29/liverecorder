@@ -37,6 +37,7 @@ using Microsoft.OpenApi.Models;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Host.ConfigureHostOptions(options => options.ShutdownTimeout = TimeSpan.FromSeconds(45));
 var resetRecordingData = args.Contains("--reset-recording-data", StringComparer.OrdinalIgnoreCase);
 var migrateSqlitePath = GetOptionValue(args, "--migrate-sqlite");
 var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173"];
@@ -180,7 +181,9 @@ builder.Services.AddScoped<ILiveRoomRepository, LiveRoomRepository>();
 builder.Services.AddScoped<IRecordSessionRepository, RecordSessionRepository>();
 builder.Services.AddScoped<IRecordTaskRepository, RecordTaskRepository>();
 builder.Services.AddScoped<IRecordResultRepository, RecordResultRepository>();
+builder.Services.AddScoped<IRecordingStartLock, PostgresRecordingStartLock>();
 builder.Services.AddScoped<ISystemLogRepository, SystemLogRepository>();
+builder.Services.AddScoped<IOperationsMetricsRepository, OperationsMetricsRepository>();
 builder.Services.AddScoped<IUserAccountRepository, UserAccountRepository>();
 builder.Services.AddScoped<IUserSessionRepository, UserSessionRepository>();
 
@@ -207,6 +210,7 @@ builder.Services.AddScoped<StoppedOrphanRecordSessionCleanupService>();
 builder.Services.AddScoped<PlatformHttpClientFactory>();
 builder.Services.AddScoped<PlatformHttpRequestService>();
 builder.Services.AddScoped<RecordUploadService>();
+builder.Services.AddScoped<CompletionDispatchService>();
 builder.Services.AddScoped<OpenListUploadQueueService>();
 builder.Services.AddSingleton<IOpenListClient, OpenListClient>();
 builder.Services.AddScoped<IDanmakuService, DanmakuService>();
@@ -241,10 +245,13 @@ builder.Services.AddSingleton<IStorageGuardService, StorageGuardService>();
 builder.Services.AddScoped<IRecordMediaService, RecordMediaService>();
 builder.Services.AddSingleton<LiveRoomPollingBackgroundService>();
 builder.Services.AddSingleton<ILiveRoomPollingSignal>(provider => provider.GetRequiredService<LiveRoomPollingBackgroundService>());
+builder.Services.AddHostedService<FfmpegShutdownHostedService>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<LiveRoomPollingBackgroundService>());
 builder.Services.AddHostedService<CleanupOperationBackgroundService>();
 builder.Services.AddHostedService<RetentionCleanupBackgroundService>();
 builder.Services.AddHostedService<OpenListUploadBackgroundService>();
+builder.Services.AddHostedService<CompletionDispatchBackgroundService>();
+builder.Services.AddHostedService<SystemLogRetentionBackgroundService>();
 
 var app = builder.Build();
 var webRootPath = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
@@ -322,6 +329,33 @@ app.MapGet("/health/ready", async (CancellationToken cancellationToken) =>
         };
         return Results.Json(readyResult, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
+});
+
+app.MapGet("/api/operations/health", async (
+    IOperationsMetricsRepository metricsRepository,
+    ISystemSettingsService settingsService,
+    IStorageGuardService storageGuardService,
+    CancellationToken cancellationToken) =>
+{
+    var metrics = await metricsRepository.GetAsync(cancellationToken);
+    var settings = await settingsService.GetAsync(cancellationToken);
+    var storage = storageGuardService.CheckCanStartOrResume(settings);
+    var degraded = storage.Tier == StorageTier.Red ||
+                   metrics.StalledUploadCount > 0 ||
+                   metrics.CleanupFailureCount > 0;
+    return Results.Ok(new
+    {
+        status = degraded ? "degraded" : "healthy",
+        timestamp = DateTimeOffset.UtcNow,
+        storage = new
+        {
+            tier = storage.Tier.ToString(),
+            storage.FreePercent,
+            storage.AvailableBytes,
+            storage.Message
+        },
+        operations = metrics
+    });
 });
 
 using (var scope = app.Services.CreateScope())

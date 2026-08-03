@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { useViewport } from "@/composables/useViewport";
 import apiClient, { getApiErrorMessage, buildApiUrl } from "@/api/client";
 import { useDanmakuPlayer } from "@/composables/useDanmakuPlayer";
 import DanmakuPlayer from "@/components/player/DanmakuPlayer.vue";
@@ -29,7 +28,6 @@ const props = defineProps<{
 }>();
 
 const router = useRouter();
-const { isMobile } = useViewport();
 
 // Danmaku replay dialog
 const { danmakuEvents: replayDanmakuEvents, loading: danmakuLoading, error: danmakuError, loadTaskDanmaku, clear: clearDanmaku } = useDanmakuPlayer();
@@ -77,7 +75,6 @@ const uploadLoading = ref(false);
 const loadError = ref("");
 const detail = ref<RecordSessionDetail | null>(null);
 const visibleLayers = ref(["session", "segments", "processing", "danmaku", "automation"]);
-const logTableHeight = computed(() => (isMobile.value ? undefined : 360));
 
 const timelineDurationSeconds = computed(() => {
   const total = detail.value?.timeline.totalDurationSeconds ?? 0;
@@ -283,7 +280,7 @@ onMounted(loadDetail);
         </p>
       </div>
 
-      <el-space class="header-actions">
+      <el-space wrap class="header-actions">
         <el-button @click="router.push({ name: 'record-tasks' })">返回列表</el-button>
         <el-button @click="loadDetail">刷新</el-button>
         <el-button :loading="uploadLoading" @click="uploadSessionArtifacts">上传会话</el-button>
@@ -547,7 +544,7 @@ onMounted(loadDetail);
                 {{ formatDuration(row.durationSeconds) }}
               </template>
             </el-table-column>
-            <el-table-column label="操作" min-width="200">
+            <el-table-column label="操作" width="220" fixed="right">
               <template #default="{ row }">
                 <el-button size="small" @click="openTaskDetail(row.recordTaskId)">查看分片</el-button>
                 <el-button
@@ -574,7 +571,7 @@ onMounted(loadDetail);
         </div>
 
         <div class="table-scroll-shell">
-          <el-table :data="detail.logs" :height="logTableHeight" class="premium-table" table-layout="auto">
+          <el-table :data="detail.logs" class="premium-table detail-logs-table" table-layout="auto">
             <el-table-column label="级别" width="100">
               <template #default="{ row }">
                 <el-tag :type="logTagType(row.level)">
@@ -790,6 +787,12 @@ onMounted(loadDetail);
 .log-detail {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.segment-label,
+.log-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .preview-empty {

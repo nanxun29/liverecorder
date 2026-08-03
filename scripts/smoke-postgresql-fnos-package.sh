@@ -71,6 +71,7 @@ curl -fsS -c "$COOKIE_JAR" -H 'Content-Type: application/json' \
     --data "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" \
     "$BASE_URL/api/v1/auth/login" >/dev/null
 curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/v1/overview" | grep -q '"version"'
+curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/v1/sessions" | grep -q '^\['
 
 enroll() {
     app_id=$1

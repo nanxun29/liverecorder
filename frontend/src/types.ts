@@ -191,6 +191,17 @@ export interface RecordSession {
   tasks: RecordTask[];
 }
 
+export interface RecordSessionListResponse {
+  items: RecordSession[];
+  totalCount: number;
+  skip: number;
+  take: number;
+  totalSessionCount: number;
+  activeSessionCount: number;
+  totalTaskCount: number;
+  totalDanmakuCount: number;
+}
+
 export interface SystemLog {
   id: string;
   level: number;
@@ -301,6 +312,7 @@ export interface UploadTaskListResponse {
   items: UploadTaskItem[];
   totalCount: number;
   notUploadedCount: number;
+  failedArtifactCount: number;
   succeededCount: number;
   failedCount: number;
   queuedCount: number;
@@ -472,6 +484,7 @@ export interface SystemSettings {
   enableRetentionCleanup: boolean;
   retentionDays: number;
   retentionDeleteFiles: boolean;
+  retentionRequireUploadSuccess: boolean;
   retentionVideoFileCondition: CleanupVideoFileCondition;
   retentionTaskStatuses: number[];
   enableAutoReconnect: boolean;
@@ -659,10 +672,18 @@ export interface RecoveryOverview {
 
 export interface StorageGuardStatus {
   isEnabled: boolean;
+  isAvailable: boolean;
   hasEnoughSpace: boolean;
   checkedPath: string;
+  totalBytes: number;
+  usedBytes: number;
   availableBytes: number;
   requiredBytes: number;
+  usagePercent: number;
+  freePercent: number;
+  greenThresholdPercent: number;
+  redThresholdPercent: number;
+  tier: string;
   message: string;
 }
 
@@ -745,7 +766,7 @@ export const availabilityLabelMap: Record<number, string> = {
 
 export const currentRecordingStateLabelMap: Record<number, string> = {
   0: "未开播",
-  1: "开播中",
+  1: "已开播（未录制）",
   2: "录制中"
 };
 
@@ -826,6 +847,22 @@ export const autoStartDecisionLabelMap: Record<string, string> = {
   poll_failed: "轮询失败"
 };
 
+export const autoStartDecisionSummaryMap: Record<string, string> = {
+  started: "自动开录已成功启动。",
+  skipped_disabled: "直播间已禁用，本次自动开录已跳过。",
+  skipped_storage: "存储空间不满足录制要求，本次自动开录已跳过。",
+  skipped_active_session: "已有活动录制会话，本次自动开录已跳过。",
+  skipped_offline: "直播间当前未开播，本次自动开录已跳过。",
+  skipped_debounce: "仍处于防抖等待时间，本次自动开录已跳过。",
+  failed_startup: "录制进程启动失败。",
+  poll_failed_transient: "直播状态巡检暂时失败，系统将自动重试。",
+  poll_failed: "直播状态巡检失败。"
+};
+
+export function formatAutoStartDecisionSummary(code?: string, fallback?: string) {
+  return (code && autoStartDecisionSummaryMap[code]) || fallback || "暂无自动开录摘要";
+}
+
 export const platformLabelMap: Record<number, string> = {
   0: "未知",
   1: "Douyin",
@@ -899,20 +936,34 @@ export interface DashboardData {
   todayDanmakuCount: number;
   activeSessionCount: number;
   recentErrorCount: number;
+  currentErrorCount: number;
   storageStatus: DashboardStorageStatus;
   recentSessions: DashboardRecentSession[];
   topRooms: DashboardTopRoom[];
   pendingTranscodeCount: number;
   pendingUploadCount: number;
   queuedDataBytes: number;
+  oldestTranscodeUpdatedAt?: string | null;
+  oldestUploadProgressAt?: string | null;
+  stalledUploadCount: number;
+  uploadCleanupFailureCount: number;
 }
 
 export interface DashboardStorageStatus {
+  isEnabled: boolean;
+  isAvailable: boolean;
   hasEnoughSpace: boolean;
   message: string;
+  checkedPath: string;
+  totalBytes: number;
+  usedBytes: number;
   availableBytes: number;
+  requiredBytes: number;
   tier: string;
   usagePercent: number;
+  freePercent: number;
+  greenThresholdPercent: number;
+  redThresholdPercent: number;
 }
 
 export interface DashboardRecentSession {

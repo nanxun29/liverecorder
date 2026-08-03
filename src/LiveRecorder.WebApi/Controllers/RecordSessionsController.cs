@@ -14,8 +14,7 @@ namespace LiveRecorder.WebApi.Controllers;
 [Route("api/record-sessions")]
 public sealed class RecordSessionsController : ControllerBase
 {
-    private static readonly TimeSpan StreamInterval = TimeSpan.FromSeconds(2);
-    private static readonly JsonSerializerOptions StreamJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan StreamInterval = TimeSpan.FromSeconds(5);
     private readonly RecordSessionService _recordSessionService;
     private readonly RecordUploadService _recordUploadService;
     private readonly CleanupOperationCoordinator _cleanupOperationCoordinator;
@@ -37,6 +36,16 @@ public sealed class RecordSessionsController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<RecordSessionDto>>> List([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken) =>
         Ok(await _recordSessionService.ListAsync(liveRoomId, cancellationToken));
 
+    [HttpGet("page")]
+    public async Task<ActionResult<RecordSessionListResponse>> ListPage(
+        [FromQuery] Guid? liveRoomId,
+        [FromQuery] string? state,
+        [FromQuery] string? search,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 20,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _recordSessionService.ListPageAsync(liveRoomId, state, search, skip, take, cancellationToken));
+
     [HttpGet("stream")]
     public async Task Stream([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken)
     {
@@ -45,28 +54,18 @@ public sealed class RecordSessionsController : ControllerBase
         Response.Headers.Append("X-Accel-Buffering", "no");
         Response.ContentType = "text/event-stream";
 
-        string? lastPayload = null;
-
         try
         {
+            await Response.WriteAsync($": connected {DateTimeOffset.UtcNow:O}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+
             while (!cancellationToken.IsCancellationRequested)
             {
-                var sessions = await _recordSessionService.ListAsync(liveRoomId, cancellationToken);
-                var payload = JsonSerializer.Serialize(sessions, StreamJsonOptions);
-
-                if (!string.Equals(payload, lastPayload, StringComparison.Ordinal))
-                {
-                    await Response.WriteAsync($"event: sessions{Environment.NewLine}", cancellationToken);
-                    await Response.WriteAsync($"data: {payload}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
-                    lastPayload = payload;
-                }
-                else
-                {
-                    await Response.WriteAsync($": keepalive {DateTimeOffset.UtcNow:O}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
-                }
-
-                await Response.Body.FlushAsync(cancellationToken);
                 await Task.Delay(StreamInterval, cancellationToken);
+                var payload = JsonSerializer.Serialize(new { at = DateTimeOffset.UtcNow });
+                await Response.WriteAsync($"event: refresh{Environment.NewLine}", cancellationToken);
+                await Response.WriteAsync($"data: {payload}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
+                await Response.Body.FlushAsync(cancellationToken);
             }
         }
         catch (OperationCanceledException)

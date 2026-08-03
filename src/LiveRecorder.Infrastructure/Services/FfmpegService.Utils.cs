@@ -1,7 +1,9 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using LiveRecorder.Application.Abstractions.Platforms;
+using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Persistence;
@@ -13,7 +15,9 @@ namespace LiveRecorder.Infrastructure.Services;
 
 public sealed partial class FfmpegService
 {
-    private const string LowStoragePauseErrorPrefix = "MP4 finalization paused because storage tier is Red (critically low).";
+    private const string LowStoragePauseErrorPrefix = "MP4 finalization paused because there is not enough temporary disk space.";
+    private const string ShutdownFinalizationPauseErrorPrefix = "MP4 finalization paused because the application is shutting down.";
+    private const string RecorderSegmentsManifestSuffix = ".segments.json";
     private static readonly TimeSpan Mp4FinalizeInactivityTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Mp4FinalizePollInterval = TimeSpan.FromSeconds(1);
 
@@ -23,14 +27,24 @@ public sealed partial class FfmpegService
         int mp4FinalizeTimeoutMinutes,
         Guid recordSessionId,
         Guid recordTaskId,
-        string sourcePath,
+        IReadOnlyList<string> sourcePaths,
         string targetPath,
         double? expectedDurationSeconds,
+        string? segmentsManifestPath,
         CancellationToken cancellationToken)
     {
-        if (!File.Exists(sourcePath))
+        using var shutdownLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        cancellationToken = shutdownLinkedCts.Token;
+        var normalizedSourcePaths = sourcePaths
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(NormalizeAbsolutePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (normalizedSourcePaths.Length == 0 || normalizedSourcePaths.Any(path => !File.Exists(path)))
         {
-            return (File.Exists(targetPath) ? targetPath : sourcePath, "The intermediate recording file was not found for MP4 finalization.");
+            return (
+                File.Exists(targetPath) ? targetPath : normalizedSourcePaths.FirstOrDefault() ?? targetPath,
+                "One or more intermediate recording files were not found for MP4 finalization.");
         }
 
         var tempPath = Path.Combine(
@@ -47,9 +61,9 @@ public sealed partial class FfmpegService
             using var storageScope = _serviceScopeFactory.CreateScope();
             var settingsService = storageScope.ServiceProvider.GetRequiredService<LiveRecorder.Application.Abstractions.Settings.ISystemSettingsService>();
             var settings = await settingsService.GetAsync(cancellationToken);
-            var sourceSizeBytes = new FileInfo(sourcePath).Length;
-            var storageCheck = _storageGuardService.CheckCanStartOrResume(settings, sourceSizeBytes);
-            return storageCheck.ShouldPauseActive
+            var sourceSizeBytes = normalizedSourcePaths.Sum(path => new FileInfo(path).Length);
+            var storageCheck = _storageGuardService.CheckCanFinalize(settings, sourceSizeBytes);
+            return !storageCheck.HasEnoughSpace
                 ? $"{LowStoragePauseErrorPrefix} {storageCheck.Message}"
                 : null;
         }
@@ -58,7 +72,7 @@ public sealed partial class FfmpegService
         if (!string.IsNullOrWhiteSpace(lowStoragePauseMessage))
         {
             SetPostProcessState(recordSessionId, recordTaskId, "Paused: Low storage", null, lowStoragePauseMessage);
-            return (sourcePath, lowStoragePauseMessage);
+            return (normalizedSourcePaths[0], lowStoragePauseMessage);
         }
 
         SetPostProcessState(
@@ -74,7 +88,7 @@ public sealed partial class FfmpegService
         if (!string.IsNullOrWhiteSpace(lowStoragePauseMessage))
         {
             SetPostProcessState(recordSessionId, recordTaskId, "Paused: Low storage", null, lowStoragePauseMessage);
-            return (sourcePath, lowStoragePauseMessage);
+            return (normalizedSourcePaths[0], lowStoragePauseMessage);
         }
 
         var stderrLines = new Queue<string>();
@@ -178,6 +192,10 @@ public sealed partial class FfmpegService
 
             SetPostProcessState(recordSessionId, recordTaskId, stage, 0, detail);
 
+            var concatInputPath = normalizedSourcePaths.Length > 1
+                ? await WriteFfconcatInputAsync(targetPath, recordTaskId, normalizedSourcePaths, cancellationToken)
+                : null;
+
             using var finalizeProcess = new Process
             {
                 StartInfo = new ProcessStartInfo
@@ -190,7 +208,11 @@ public sealed partial class FfmpegService
                 }
             };
 
-            foreach (var argument in BuildMp4FinalizeArgumentList(sourcePath, tempPath, strategy))
+            foreach (var argument in BuildMp4FinalizeArgumentList(
+                         concatInputPath ?? normalizedSourcePaths[0],
+                         tempPath,
+                         strategy,
+                         concatInputPath is not null))
             {
                 finalizeProcess.StartInfo.ArgumentList.Add(argument);
             }
@@ -238,6 +260,7 @@ public sealed partial class FfmpegService
             try
             {
                 finalizeProcess.Start();
+                _postProcessProcesses[recordTaskId] = finalizeProcess;
                 finalizeProcess.BeginOutputReadLine();
                 finalizeProcess.BeginErrorReadLine();
 
@@ -278,6 +301,22 @@ public sealed partial class FfmpegService
 
                 return ex.Message;
             }
+            catch (OperationCanceledException) when (_shutdownCts.IsCancellationRequested)
+            {
+                try
+                {
+                    if (!finalizeProcess.HasExited)
+                    {
+                        finalizeProcess.Kill(true);
+                    }
+                }
+                catch (Exception killEx)
+                {
+                    _logger.LogWarning(killEx, "Shutdown-interrupted MP4 finalization process could not be killed for task {RecordTaskId}", recordTaskId);
+                }
+
+                return ShutdownFinalizationPauseErrorPrefix;
+            }
             catch (Exception ex)
             {
                 try
@@ -293,6 +332,14 @@ public sealed partial class FfmpegService
                 }
 
                 return ex.Message;
+            }
+            finally
+            {
+                _postProcessProcesses.TryRemove(recordTaskId, out _);
+                if (!string.IsNullOrWhiteSpace(concatInputPath) && File.Exists(concatInputPath))
+                {
+                    File.Delete(concatInputPath);
+                }
             }
 
             if (finalizeProcess.ExitCode == 0 && File.Exists(tempPath))
@@ -344,9 +391,17 @@ public sealed partial class FfmpegService
                 File.Move(tempPath, targetPath);
             }
 
-            if (!string.Equals(sourcePath, targetPath, StringComparison.OrdinalIgnoreCase) && File.Exists(sourcePath))
+            foreach (var sourcePath in normalizedSourcePaths)
             {
-                File.Delete(sourcePath);
+                if (!string.Equals(sourcePath, targetPath, StringComparison.OrdinalIgnoreCase) && File.Exists(sourcePath))
+                {
+                    File.Delete(sourcePath);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(segmentsManifestPath) && File.Exists(segmentsManifestPath))
+            {
+                File.Delete(segmentsManifestPath);
             }
 
             SetPostProcessState(recordSessionId, recordTaskId, "Completed", 100, "MP4 seek index is ready");
@@ -358,7 +413,7 @@ public sealed partial class FfmpegService
             File.Delete(tempPath);
         }
 
-        var fallbackPath = File.Exists(targetPath) ? targetPath : sourcePath;
+        var fallbackPath = File.Exists(targetPath) ? targetPath : normalizedSourcePaths[0];
         string? errorDetail;
         lock (stderrLines)
         {
@@ -426,9 +481,10 @@ public sealed partial class FfmpegService
                 mp4FinalizeTimeoutMinutes,
                 recordSession.Id,
                 recordTask.Id,
-                recorderOutputPath,
+                [recorderOutputPath],
                 finalOutputPath,
                 expectedDurationSeconds,
+                segmentsManifestPath: null,
                 cancellationToken);
         }
 
@@ -462,100 +518,104 @@ public sealed partial class FfmpegService
             return (File.Exists(finalSegmentOutputPath) ? finalSegmentOutputPath : recordTask.OutputFilePath, null);
         }
 
-        string? materializedSourcePath = null;
-        var cleanupMaterializedSource = false;
-        var preserveMaterializedSource = false;
-        try
+        string? segmentsManifestPath = null;
+        if (normalizedRecorderSegmentPaths.Length > 1)
         {
-            materializedSourcePath = await MaterializeRecorderSegmentSourceAsync(
+            segmentsManifestPath = GetRecorderSegmentsManifestPath(finalSegmentOutputPath);
+            await WriteRecorderSegmentsManifestAsync(
+                segmentsManifestPath,
                 finalSegmentOutputPath,
                 normalizedRecorderSegmentPaths,
                 cancellationToken);
-            if (string.IsNullOrWhiteSpace(materializedSourcePath))
-            {
-                return (File.Exists(finalSegmentOutputPath) ? finalSegmentOutputPath : recordTask.OutputFilePath, null);
-            }
-
-            cleanupMaterializedSource =
-                !string.Equals(materializedSourcePath, normalizedRecorderSegmentPaths[0], StringComparison.OrdinalIgnoreCase);
-
-            var finalizationResult = await TryFinalizeMp4Async(
-                ffmpegPath,
-                maxConcurrentTranscodeTasks,
-                mp4FinalizeTimeoutMinutes,
-                recordSession.Id,
-                recordTask.Id,
-                materializedSourcePath,
-                finalSegmentOutputPath,
-                expectedDurationSeconds,
-                cancellationToken);
-            preserveMaterializedSource = IsLowStoragePauseError(finalizationResult.ErrorMessage);
-            return finalizationResult;
         }
-        finally
-        {
-            if (cleanupMaterializedSource &&
-                !preserveMaterializedSource &&
-                !string.IsNullOrWhiteSpace(materializedSourcePath) &&
-                File.Exists(materializedSourcePath))
-            {
-                File.Delete(materializedSourcePath);
-            }
-        }
+
+        return await TryFinalizeMp4Async(
+            ffmpegPath,
+            maxConcurrentTranscodeTasks,
+            mp4FinalizeTimeoutMinutes,
+            recordSession.Id,
+            recordTask.Id,
+            normalizedRecorderSegmentPaths,
+            finalSegmentOutputPath,
+            expectedDurationSeconds,
+            segmentsManifestPath,
+            cancellationToken);
     }
 
-    private static async Task<string?> MaterializeRecorderSegmentSourceAsync(
+    private static string GetRecorderSegmentsManifestPath(string finalOutputPath) =>
+        $"{NormalizeAbsolutePath(finalOutputPath)}{RecorderSegmentsManifestSuffix}";
+
+    private static async Task WriteRecorderSegmentsManifestAsync(
+        string manifestPath,
         string finalOutputPath,
         IReadOnlyList<string> recorderSegmentPaths,
         CancellationToken cancellationToken)
     {
-        if (recorderSegmentPaths.Count == 0)
-        {
-            return null;
-        }
-
-        if (recorderSegmentPaths.Count == 1)
-        {
-            return recorderSegmentPaths[0];
-        }
-
-        var combinedPath = Path.Combine(
-            Path.GetDirectoryName(finalOutputPath)!,
-            $"{Path.GetFileNameWithoutExtension(finalOutputPath)}.concat.ts");
-
-        if (File.Exists(combinedPath))
-        {
-            File.Delete(combinedPath);
-        }
-
-        await using var outputStream = new FileStream(
-            combinedPath,
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.None,
-            bufferSize: 1024 * 128,
-            useAsync: true);
-
-        foreach (var path in recorderSegmentPaths)
-        {
-            await using var inputStream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite,
-                bufferSize: 1024 * 128,
-                useAsync: true);
-            await inputStream.CopyToAsync(outputStream, 1024 * 128, cancellationToken);
-        }
-
-        await outputStream.FlushAsync(cancellationToken);
-        return combinedPath;
+        var payload = new RecorderSegmentsManifest(
+            NormalizeAbsolutePath(finalOutputPath),
+            recorderSegmentPaths.Select(NormalizeAbsolutePath).ToArray(),
+            DateTimeOffset.UtcNow);
+        var temporaryPath = $"{manifestPath}.{Guid.NewGuid():N}.tmp";
+        await File.WriteAllTextAsync(temporaryPath, JsonSerializer.Serialize(payload), Encoding.UTF8, cancellationToken);
+        File.Move(temporaryPath, manifestPath, overwrite: true);
     }
 
-    private static IReadOnlyList<string> BuildMp4FinalizeArgumentList(
+    internal static IReadOnlyList<string> ReadRecorderSegmentsManifest(string finalOutputPath)
+    {
+        var manifestPath = GetRecorderSegmentsManifestPath(finalOutputPath);
+        if (!File.Exists(manifestPath))
+        {
+            return [];
+        }
+
+        try
+        {
+            var manifest = JsonSerializer.Deserialize<RecorderSegmentsManifest>(File.ReadAllText(manifestPath));
+            return manifest?.SourcePaths
+                .Where(static path => !string.IsNullOrWhiteSpace(path))
+                .Select(NormalizeAbsolutePath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(File.Exists)
+                .ToArray() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+        catch (IOException)
+        {
+            return [];
+        }
+    }
+
+    private static async Task<string> WriteFfconcatInputAsync(
+        string targetPath,
+        Guid recordTaskId,
+        IReadOnlyList<string> sourcePaths,
+        CancellationToken cancellationToken)
+    {
+        var concatPath = Path.Combine(
+            Path.GetDirectoryName(targetPath)!,
+            $".{Path.GetFileName(targetPath)}.{recordTaskId:N}.ffconcat");
+        var content = new StringBuilder("ffconcat version 1.0\n");
+        foreach (var sourcePath in sourcePaths)
+        {
+            content.Append("file '")
+                .Append(NormalizeAbsolutePath(sourcePath)
+                    .Replace("\\", "\\\\", StringComparison.Ordinal)
+                    .Replace("'", "\\'", StringComparison.Ordinal))
+                .Append("'\n");
+        }
+
+        await File.WriteAllTextAsync(concatPath, content.ToString(), Encoding.UTF8, cancellationToken);
+        return concatPath;
+    }
+
+    internal static IReadOnlyList<string> BuildMp4FinalizeArgumentList(
         string sourcePath,
         string targetPath,
-        Mp4FinalizeStrategy strategy)
+        Mp4FinalizeStrategy strategy,
+        bool useConcatDemuxer = false)
     {
         var arguments = new List<string>
         {
@@ -571,16 +631,24 @@ public sealed partial class FfmpegService
             "-fflags",
             "+genpts+igndts+discardcorrupt",
             "-err_detect",
-            "ignore_err",
-            "-i",
-            sourcePath,
+            "ignore_err"
+        };
+
+        if (useConcatDemuxer)
+        {
+            arguments.AddRange(["-f", "concat", "-safe", "0"]);
+        }
+
+        arguments.AddRange(
+        [
+            "-i", sourcePath,
             "-map",
             "0:v:0",
             "-map",
             "0:a:0?",
             "-dn",
             "-sn"
-        };
+        ]);
 
         if (strategy == Mp4FinalizeStrategy.RepairTranscode)
         {
@@ -610,7 +678,7 @@ public sealed partial class FfmpegService
         return arguments;
     }
 
-    private static bool IsRepairableMp4FinalizeError(string errorDetail)
+    internal static bool IsRepairableMp4FinalizeError(string errorDetail)
     {
         if (IsLowStoragePauseError(errorDetail))
         {
@@ -622,25 +690,37 @@ public sealed partial class FfmpegService
                errorDetail.Contains("incorrect codec parameters", StringComparison.OrdinalIgnoreCase) ||
                errorDetail.Contains("codec parameters", StringComparison.OrdinalIgnoreCase) ||
                errorDetail.Contains("Invalid data found when processing input", StringComparison.OrdinalIgnoreCase) ||
-               errorDetail.Contains("Error initializing output stream", StringComparison.OrdinalIgnoreCase);
+               errorDetail.Contains("Error initializing output stream", StringComparison.OrdinalIgnoreCase) ||
+               errorDetail.Contains("Error writing trailer", StringComparison.OrdinalIgnoreCase) ||
+               errorDetail.Contains("Error muxing a packet", StringComparison.OrdinalIgnoreCase) ||
+               errorDetail.Contains("Conversion failed", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsLowStoragePauseError(string? errorDetail) =>
         !string.IsNullOrWhiteSpace(errorDetail) &&
         errorDetail.Contains(LowStoragePauseErrorPrefix, StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsShutdownFinalizationPauseError(string? errorDetail) =>
+        !string.IsNullOrWhiteSpace(errorDetail) &&
+        errorDetail.Contains(ShutdownFinalizationPauseErrorPrefix, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsNoSpaceLeftError(string? errorDetail) =>
         !string.IsNullOrWhiteSpace(errorDetail) &&
         (errorDetail.Contains("No space left on device", StringComparison.OrdinalIgnoreCase) ||
          errorDetail.Contains("database or disk is full", StringComparison.OrdinalIgnoreCase));
 
-    private enum Mp4FinalizeStrategy
+    internal enum Mp4FinalizeStrategy
     {
         StreamCopy,
         RepairTranscode
     }
 
-    private static IReadOnlyList<string> BuildArgumentList(
+    private sealed record RecorderSegmentsManifest(
+        string TargetPath,
+        IReadOnlyList<string> SourcePaths,
+        DateTimeOffset CreatedAt);
+
+    internal static IReadOnlyList<string> BuildArgumentList(
         string streamUrl,
         string outputFilePath,
         RecordOutputFormat outputFormat,
@@ -654,13 +734,15 @@ public sealed partial class FfmpegService
         StreamInputHeaders? inputHeaders,
         string? selectedProtocol,
         string? selectedVideoCodec,
-        FfmpegInputOptionProfile inputOptionProfile)
+        FfmpegInputOptionProfile inputOptionProfile,
+        RecoveryVideoEncoderSelection? recoveryVideoEncoder = null)
     {
-        var arguments = new List<string> { "-hide_banner", "-y", "-progress", "pipe:1" };
+        var arguments = new List<string> { "-hide_banner", "-n", "-progress", "pipe:1" };
+        recoveryVideoEncoder ??= RecoveryVideoEncoderSelection.Software;
         var useIntermediateTransportStream = ShouldUseIntermediateTransportStream(outputFilePath, outputFormat, saveMode);
 
         var effectiveStreamUrl = streamUrl;
-        var isPipeInput = IsHttpInput(streamUrl);
+        var isPipeInput = ShouldUseCurlPipe(streamUrl, selectedProtocol);
         if (isPipeInput)
         {
             // When the input is HTTP, use pipe:0 so that curl handles the HTTP connection.
@@ -671,7 +753,7 @@ public sealed partial class FfmpegService
         }
 
         if (enableReconnect &&
-            inputOptionProfile == FfmpegInputOptionProfile.Baseline &&
+            inputOptionProfile != FfmpegInputOptionProfile.Minimal &&
             !isPipeInput &&
             ShouldEnableReconnect(streamUrl, selectedProtocol))
         {
@@ -684,8 +766,21 @@ public sealed partial class FfmpegService
             ]);
         }
 
-        arguments.AddRange(["-rw_timeout", readWriteTimeoutMilliseconds.ToString(), "-fflags", "+discardcorrupt+genpts", "-i", effectiveStreamUrl]);
-        arguments.AddRange(BuildCodecArguments(recordingTemplate));
+        if (!isPipeInput)
+        {
+            AddNativeHttpInputHeaders(arguments, streamUrl, inputHeaders);
+        }
+
+        if (inputOptionProfile == FfmpegInputOptionProfile.TimestampTranscode)
+        {
+            AddRecoveryEncoderDeviceArguments(arguments, recoveryVideoEncoder);
+        }
+
+        var inputFlags = inputOptionProfile is FfmpegInputOptionProfile.TimestampRepair or FfmpegInputOptionProfile.TimestampTranscode
+            ? "+discardcorrupt+genpts+igndts"
+            : "+discardcorrupt+genpts";
+        arguments.AddRange(["-rw_timeout", readWriteTimeoutMilliseconds.ToString(), "-fflags", inputFlags, "-i", effectiveStreamUrl]);
+        arguments.AddRange(BuildCodecArguments(recordingTemplate, inputOptionProfile, recoveryVideoEncoder));
 
         var writesTransportStream = useIntermediateTransportStream || outputFormat == RecordOutputFormat.Ts;
         var bitstreamFilter = ResolveTransportStreamBitstreamFilter(recordingTemplate, writesTransportStream, selectedVideoCodec);
@@ -728,8 +823,63 @@ public sealed partial class FfmpegService
         return arguments;
     }
 
-    private static IReadOnlyList<string> BuildCodecArguments(RecordingTemplateType recordingTemplate) =>
-        recordingTemplate switch
+    private static IReadOnlyList<string> BuildCodecArguments(
+        RecordingTemplateType recordingTemplate,
+        FfmpegInputOptionProfile inputOptionProfile,
+        RecoveryVideoEncoderSelection recoveryVideoEncoder)
+    {
+        if (inputOptionProfile == FfmpegInputOptionProfile.TimestampTranscode)
+        {
+            var arguments = new List<string>
+            {
+                "-map", "0:v:0",
+                "-map", "0:a:0?",
+            };
+            arguments.AddRange(BuildRecoveryVideoCodecArguments(recoveryVideoEncoder));
+            arguments.AddRange(
+            [
+                "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS",
+                "-c:a", "aac",
+                "-b:a", "128k",
+                "-avoid_negative_ts", "make_zero"
+            ]);
+            return arguments;
+        }
+
+        if (inputOptionProfile == FfmpegInputOptionProfile.TimestampRepair)
+        {
+            return recordingTemplate switch
+            {
+                RecordingTemplateType.BalancedMp4 =>
+                [
+                    "-c:v", "libx264",
+                    "-preset", "veryfast",
+                    "-crf", "23",
+                    "-c:a", "aac",
+                    "-af", "aresample=async=1:first_pts=0",
+                    "-b:a", "128k"
+                ],
+                RecordingTemplateType.ArchiveTs =>
+                [
+                    "-map", "0",
+                    "-c", "copy",
+                    "-c:a", "aac",
+                    "-af", "aresample=async=1:first_pts=0",
+                    "-b:a", "128k"
+                ],
+                _ =>
+                [
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-c:v", "copy",
+                    "-c:a", "aac",
+                    "-af", "aresample=async=1:first_pts=0",
+                    "-b:a", "128k"
+                ]
+            };
+        }
+
+        return recordingTemplate switch
         {
             RecordingTemplateType.BalancedMp4 =>
             [
@@ -747,6 +897,66 @@ public sealed partial class FfmpegService
             _ =>
             [
                 "-c", "copy"
+            ]
+        };
+    }
+
+    internal static void AddRecoveryEncoderDeviceArguments(
+        ICollection<string> arguments,
+        RecoveryVideoEncoderSelection encoder)
+    {
+        if (string.IsNullOrWhiteSpace(encoder.DevicePath))
+        {
+            return;
+        }
+
+        if (encoder.Kind == RecoveryVideoEncoderKind.Qsv)
+        {
+            arguments.Add("-qsv_device");
+            arguments.Add(encoder.DevicePath);
+        }
+        else if (encoder.Kind == RecoveryVideoEncoderKind.Vaapi)
+        {
+            arguments.Add("-vaapi_device");
+            arguments.Add(encoder.DevicePath);
+        }
+    }
+
+    internal static IReadOnlyList<string> BuildRecoveryVideoCodecArguments(
+        RecoveryVideoEncoderSelection encoder) =>
+        encoder.Kind switch
+        {
+            RecoveryVideoEncoderKind.Nvenc =>
+            [
+                "-vf", "settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p",
+                "-c:v", "h264_nvenc",
+                "-preset", "p4",
+                "-cq", "23",
+                "-b:v", "0",
+                "-fps_mode", "vfr"
+            ],
+            RecoveryVideoEncoderKind.Qsv =>
+            [
+                "-vf", "settb=AVTB,setpts=PTS-STARTPTS,format=nv12,hwupload=extra_hw_frames=64",
+                "-c:v", "h264_qsv",
+                "-preset", "veryfast",
+                "-global_quality", "23",
+                "-fps_mode", "vfr"
+            ],
+            RecoveryVideoEncoderKind.Vaapi =>
+            [
+                "-vf", "settb=AVTB,setpts=PTS-STARTPTS,format=nv12,hwupload",
+                "-c:v", "h264_vaapi",
+                "-qp", "23",
+                "-fps_mode", "vfr"
+            ],
+            _ =>
+            [
+                "-vf", "settb=AVTB,setpts=PTS-STARTPTS",
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "23",
+                "-fps_mode", "vfr"
             ]
         };
 
@@ -821,6 +1031,51 @@ public sealed partial class FfmpegService
         return false;
     }
 
+    private async Task<MediaArtifactValidation> ValidateMediaArtifactAsync(
+        string? outputPath,
+        RecordOutputFormat outputFormat,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath) || !File.Exists(outputPath))
+        {
+            return MediaArtifactValidation.Invalid("The recorded media file does not exist.");
+        }
+
+        var fileInfo = new FileInfo(outputPath);
+        if (fileInfo.Length <= 0)
+        {
+            return MediaArtifactValidation.Invalid("The recorded media file is empty.");
+        }
+
+        if (outputFormat == RecordOutputFormat.Mp4 &&
+            !outputPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+        {
+            return MediaArtifactValidation.Invalid(
+                "MP4 finalization did not produce an MP4 file. The intermediate recording was kept locally.");
+        }
+
+        using var scope = _serviceScopeFactory.CreateScope();
+        var metadataService = scope.ServiceProvider.GetRequiredService<IVideoMetadataService>();
+        var metadata = await metadataService.ExtractMetadataAsync(outputPath, cancellationToken);
+        if (metadata is null)
+        {
+            return MediaArtifactValidation.Invalid(FfprobeUnreadableArtifactError);
+        }
+
+        if (string.IsNullOrWhiteSpace(metadata.VideoCodec))
+        {
+            return MediaArtifactValidation.Invalid("The recorded media file does not contain a video stream.", metadata.DurationSeconds);
+        }
+
+        if (!metadata.DurationSeconds.HasValue ||
+            metadata.DurationSeconds.Value < MinimumUnexpectedExitArtifactDuration.TotalSeconds)
+        {
+            return MediaArtifactValidation.Invalid(ShortUnexpectedExitArtifactError, metadata.DurationSeconds);
+        }
+
+        return new MediaArtifactValidation(true, metadata.DurationSeconds, null);
+    }
+
     private static async Task UpsertRecordResultAsync(
         RecordTask recordTask,
         LiveRecorderDbContext dbContext,
@@ -830,6 +1085,7 @@ public sealed partial class FfmpegService
         string? danmakuFilePath,
         int danmakuMessageCount,
         DateTimeOffset endedAt,
+        bool mediaValidatedForDispatch = false,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(effectiveOutputPath))
@@ -838,8 +1094,13 @@ public sealed partial class FfmpegService
         }
 
         var resultId = Guid.NewGuid();
+        var dispatchId = Guid.NewGuid();
         var normalizedDanmakuCount = Math.Max(0, danmakuMessageCount);
         var finalStatus = (int)recordTask.Status;
+        var shouldCreateCompletionDispatch = IsCompletionDispatchEligible(
+            recordTask,
+            effectiveOutputPath,
+            fileSize) && mediaValidatedForDispatch;
 
         // Multiple background paths can reconcile the same segment after ffmpeg exits.
         // Use the database's atomic upsert instead of EF Add-or-Update to avoid
@@ -859,7 +1120,30 @@ public sealed partial class FfmpegService
                 "ErrorMessage" = excluded."ErrorMessage",
                 "UploadStatus" = COALESCE("RecordResults"."UploadStatus", excluded."UploadStatus"),
                 "DeletedLocalFilesAfterUpload" = COALESCE("RecordResults"."DeletedLocalFilesAfterUpload", excluded."DeletedLocalFilesAfterUpload");
+
+            INSERT INTO "RecordCompletionDispatches"
+                ("Id", "RecordTaskId", "ScriptDispatched", "UploadDispatched", "AttemptCount", "LastError", "CreatedAt", "UpdatedAt", "NextAttemptAt", "CompletedAt")
+            SELECT
+                {dispatchId}, {recordTask.Id}, FALSE, FALSE, 0, NULL, {endedAt}, {endedAt}, {endedAt}, NULL
+            WHERE {shouldCreateCompletionDispatch}
+            ON CONFLICT("RecordTaskId") DO NOTHING;
             """, cancellationToken);
+    }
+
+    internal static bool IsCompletionDispatchEligible(
+        RecordTask recordTask,
+        string? effectiveOutputPath,
+        long? fileSize)
+    {
+        if (recordTask.Status is not (RecordTaskStatus.Completed or RecordTaskStatus.Stopped) ||
+            string.IsNullOrWhiteSpace(effectiveOutputPath) ||
+            (recordTask.OutputFormat == RecordOutputFormat.Mp4 &&
+             !effectiveOutputPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        return HasUsableOutput(effectiveOutputPath, fileSize);
     }
 
     private static Task<RecordResult?> LoadRecordResultAsync(
@@ -930,6 +1214,43 @@ public sealed partial class FfmpegService
     private static bool IsHttpInput(string streamUrl) =>
         streamUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
         streamUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ShouldUseCurlPipe(string streamUrl, string? selectedProtocol) =>
+        IsHttpInput(streamUrl) && !IsHlsInput(streamUrl, selectedProtocol);
+
+    private static bool IsHlsInput(string streamUrl, string? selectedProtocol) =>
+        string.Equals(selectedProtocol, "hls", StringComparison.OrdinalIgnoreCase) ||
+        streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+
+    private static void AddNativeHttpInputHeaders(
+        ICollection<string> arguments,
+        string streamUrl,
+        StreamInputHeaders? inputHeaders)
+    {
+        if (!IsHttpInput(streamUrl) || inputHeaders is null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(inputHeaders.UserAgent))
+        {
+            arguments.Add("-user_agent");
+            arguments.Add(inputHeaders.UserAgent.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(inputHeaders.Referer))
+        {
+            arguments.Add("-referer");
+            arguments.Add(inputHeaders.Referer.Trim());
+        }
+
+        var customHeaders = BuildCustomHeaderArgument(inputHeaders);
+        if (!string.IsNullOrWhiteSpace(customHeaders))
+        {
+            arguments.Add("-headers");
+            arguments.Add(customHeaders);
+        }
+    }
 
     private static bool ShouldEnableReconnect(string streamUrl, string? selectedProtocol)
     {
@@ -1134,6 +1455,9 @@ public sealed partial class FfmpegService
     private static bool IsActiveSessionStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
 
+    private static bool IsTerminalSessionStatus(RecordSessionStatus status) =>
+        status is RecordSessionStatus.Completed or RecordSessionStatus.Failed or RecordSessionStatus.Stopped;
+
     private static bool TryParseFfmpegProgressSeconds(string line, out double seconds)
     {
         if (line.StartsWith("out_time=", StringComparison.OrdinalIgnoreCase))
@@ -1163,16 +1487,25 @@ public sealed partial class FfmpegService
         return false;
     }
 
-    private enum FfmpegInputOptionProfile
+    internal enum FfmpegInputOptionProfile
     {
         Baseline = 0,
-        Minimal = 1
+        Minimal = 1,
+        TimestampRepair = 2,
+        TimestampTranscode = 3
+    }
+
+    private sealed record MediaArtifactValidation(bool IsValid, double? DurationSeconds, string? ErrorMessage)
+    {
+        public static MediaArtifactValidation Invalid(string errorMessage, double? durationSeconds = null) =>
+            new(false, durationSeconds, errorMessage);
     }
 
     private enum StartupFailureKind
     {
         None = 0,
         InputOptionCompatibility = 1,
-        StreamHandshake = 2
+        StreamHandshake = 2,
+        HardwareEncoderUnavailable = 3
     }
 }

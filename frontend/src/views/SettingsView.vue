@@ -43,6 +43,7 @@ const authStore = useAuthStore();
 const route = useRoute();
 const router = useRouter();
 const retentionCleanupStorageKey = "live-recorder-settings-retention-cleanup-operation-id";
+const showAdvancedSettings = ref(false);
 const { isMobile } = useViewport();
 const { themeMode, density, sidebarCollapsed } = useUiPreferences();
 
@@ -129,6 +130,7 @@ const form = reactive<SettingsFormModel>({
   enableRetentionCleanup: false,
   retentionDays: 30,
   retentionDeleteFiles: false,
+  retentionRequireUploadSuccess: false,
   retentionVideoFileCondition: "any",
   retentionTaskStatuses: [],
   enableAutoReconnect: true,
@@ -1128,6 +1130,10 @@ onBeforeRouteLeave(async () => {
         <span>折叠侧栏</span>
         <el-switch v-model="sidebarCollapsed" />
       </label>
+      <label class="settings-quickbar__switch">
+        <span>高级设置</span>
+        <el-switch v-model="showAdvancedSettings" />
+      </label>
     </section>
 
     <div class="settings-grid" v-loading="loading">
@@ -1277,7 +1283,7 @@ onBeforeRouteLeave(async () => {
               <el-form-item label="绿色水位线：剩余空间高于 (%)">
                 <el-input-number
                   v-model="form.storageGreenThresholdPercent"
-                  :min="5"
+                  :min="10"
                   :max="90"
                   :step="5"
                   :disabled="!form.enableStorageGuard"
@@ -1289,42 +1295,47 @@ onBeforeRouteLeave(async () => {
               <el-form-item label="红色水位线：剩余空间低于 (%)">
                 <el-input-number
                   v-model="form.storageRedThresholdPercent"
-                  :min="1"
-                  :max="85"
+                  :min="5"
+                  :max="Math.max(5, form.storageGreenThresholdPercent - 5)"
                   :step="5"
                   :disabled="!form.enableStorageGuard"
                 />
-                <div class="field-hint">低于此比例时暂停所有录制和转码，仅保留上传</div>
+                <div class="field-hint">低于此比例时暂停录制；空间满足安全余量时仍允许 MP4 收尾，上传继续</div>
               </el-form-item>
             </el-col>
           </el-row>
         </el-form>
 
         <div class="helper-panel">
-          恢复阈值建议高于暂停阈值，避免磁盘空间在临界值附近反复抖动。MP4 转码会额外占用中间 TS 文件空间。<br/>
-          绿色/红色水位线控制三级存储保护：<b>绿色</b>(正常录制) → <b>黄色</b>(拒绝新录制，现有继续转码上传) → <b>红色</b>(暂停所有录制转码，仅上传清盘)。
+          建议绿色水位线至少 30%、红色水位线至少 10%；系统最低允许 10% / 5%，并强制保留 5% 的黄色缓冲区。恢复阈值建议高于暂停阈值，避免磁盘空间在临界值附近反复抖动。MP4 转码会额外占用中间 TS 文件空间。<br/>
+          绿色/红色水位线控制三级存储保护：<b>绿色</b>(正常录制) → <b>黄色</b>(拒绝新录制，现有继续转码上传) → <b>红色</b>(暂停录制；有安全余量时继续 MP4 收尾，上传继续清盘)。
         </div>
       </el-card>
 
-      <el-card class="surface-card settings-card" shadow="never">
+      <el-card v-show="showAdvancedSettings" class="surface-card settings-card settings-card--advanced" shadow="never">
         <h3 class="section-title">保留清理</h3>
         <p class="section-subtitle">按保留天数清理不活跃的会话、任务、结果和日志，可选删除磁盘文件。</p>
 
         <el-form label-position="top">
           <el-row :gutter="16">
-            <el-col :span="8">
+            <el-col :span="6">
               <el-form-item label="启用自动清理">
                 <el-switch v-model="form.enableRetentionCleanup" />
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :span="6">
               <el-form-item label="保留天数">
                 <el-input-number v-model="form.retentionDays" :min="1" :max="3650" />
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :span="6">
               <el-form-item label="删除磁盘文件">
                 <el-switch v-model="form.retentionDeleteFiles" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="6">
+              <el-form-item label="仅清理已上传任务">
+                <el-switch v-model="form.retentionRequireUploadSuccess" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
@@ -1424,7 +1435,7 @@ onBeforeRouteLeave(async () => {
         </el-form>
       </el-card>
 
-      <el-card class="surface-card settings-card settings-grid__full" shadow="never">
+      <el-card v-show="showAdvancedSettings" class="surface-card settings-card settings-card--advanced settings-grid__full" shadow="never">
         <h3 class="section-title">路径模板</h3>
         <p class="section-subtitle">目录和文件名模板均支持变量，分片目录结构完全由模板控制。</p>
 
@@ -2493,6 +2504,7 @@ onBeforeRouteLeave(async () => {
 .settings-quickbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 18px;
   padding: 12px 16px;
 }
@@ -2626,6 +2638,10 @@ onBeforeRouteLeave(async () => {
 
 .settings-card :deep(.el-card__body) {
   padding-top: 20px;
+}
+
+.settings-card--advanced {
+  border-style: dashed;
 }
 
 .settings-card :deep(.el-form) {

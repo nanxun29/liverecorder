@@ -51,6 +51,11 @@ public sealed class DashboardDto
     public int RecentErrorCount { get; init; }
 
     /// <summary>
+    /// Number of Error-level system logs in the last 30 minutes. This drives the current-health warning.
+    /// </summary>
+    public int CurrentErrorCount { get; init; }
+
+    /// <summary>
     /// Current storage guard status.
     /// </summary>
     public StorageStatusDto StorageStatus { get; init; } = new();
@@ -79,15 +84,32 @@ public sealed class DashboardDto
     /// Total file size in bytes of files awaiting upload.
     /// </summary>
     public long QueuedDataBytes { get; init; }
+
+    public DateTimeOffset? OldestTranscodeUpdatedAt { get; init; }
+
+    public DateTimeOffset? OldestUploadProgressAt { get; init; }
+
+    public int StalledUploadCount { get; init; }
+
+    public int UploadCleanupFailureCount { get; init; }
 }
 
 public sealed class StorageStatusDto
 {
+    public bool IsEnabled { get; init; }
+    public bool IsAvailable { get; init; }
     public bool HasEnoughSpace { get; init; }
     public string Message { get; init; } = string.Empty;
+    public string CheckedPath { get; init; } = string.Empty;
+    public long TotalBytes { get; init; }
+    public long UsedBytes { get; init; }
     public long AvailableBytes { get; init; }
+    public long RequiredBytes { get; init; }
     public string Tier { get; init; } = "Green";
     public double UsagePercent { get; init; }
+    public double FreePercent { get; init; }
+    public double GreenThresholdPercent { get; init; }
+    public double RedThresholdPercent { get; init; }
 }
 
 public sealed class RecentSessionItemDto

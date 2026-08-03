@@ -28,7 +28,16 @@ public interface IFfmpegService
         TimeSpan timeout,
         CancellationToken cancellationToken = default);
 
+    Task<int> StopAllAndWaitAsync(
+        TimeSpan gracefulTimeout,
+        TimeSpan forceKillTimeout,
+        CancellationToken cancellationToken = default);
+
     Task<bool> TryReconcileInactiveSessionAsync(Guid recordSessionId, CancellationToken cancellationToken = default);
+
+    Task<int> RecoverOrphanedTerminalSessionTasksAsync(CancellationToken cancellationToken = default);
+
+    Task<bool> TryRecoverOrphanedTerminalTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
 
     Task<bool> StartManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
 

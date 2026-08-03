@@ -249,6 +249,8 @@ public sealed class SystemSettingsDto
 
     public bool RetentionDeleteFiles { get; set; } = false;
 
+    public bool RetentionRequireUploadSuccess { get; set; } = false;
+
     public string RetentionVideoFileCondition { get; set; } = CleanupVideoFileConditions.Any;
 
     public IReadOnlyList<int> RetentionTaskStatuses { get; set; } = [];
@@ -529,6 +531,8 @@ public sealed class UpdateSystemSettingsRequest
     public int RetentionDays { get; set; } = 30;
 
     public bool RetentionDeleteFiles { get; set; } = false;
+
+    public bool RetentionRequireUploadSuccess { get; set; } = false;
 
     public string RetentionVideoFileCondition { get; set; } = CleanupVideoFileConditions.Any;
 

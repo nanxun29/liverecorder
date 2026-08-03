@@ -19,6 +19,8 @@ public interface IStorageGuardService
     StorageGuardResult CheckCanStartOrResume(SystemSettingsDto settings, long additionalRequiredBytes = 0);
 
     StorageGuardResult CheckShouldPause(SystemSettingsDto settings);
+
+    StorageGuardResult CheckCanFinalize(SystemSettingsDto settings, long estimatedTemporaryBytes);
 }
 
 public sealed record StorageGuardResult(
@@ -29,25 +31,37 @@ public sealed record StorageGuardResult(
     long RequiredBytes,
     string Message)
 {
+    public bool IsAvailable { get; init; }
+
+    public long TotalBytes { get; init; }
+
+    public long UsedBytes { get; init; }
+
+    public double FreePercent { get; init; }
+
+    public double GreenThresholdPercent { get; init; }
+
+    public double RedThresholdPercent { get; init; }
+
     /// <summary>
     /// Current storage tier (Green/Yellow/Red).
     /// </summary>
     public StorageTier Tier { get; init; }
 
     /// <summary>
-    /// Disk usage percentage (0-100). Only populated when IsEnabled is true.
+    /// Disk usage percentage (0-100).
     /// </summary>
     public double UsagePercent { get; init; }
 
     /// <summary>
-    /// True if new recordings can be started. Only true in Green tier.
-    /// This replaces the old binary HasEnoughSpace check — the tier system is the single source of truth.
+    /// True if new recordings can be started. Both the percentage and absolute
+    /// resume thresholds must be satisfied.
     /// </summary>
-    public bool CanStartNewRecording => Tier == StorageTier.Green;
+    public bool CanStartNewRecording => !IsEnabled || Tier == StorageTier.Green;
 
     /// <summary>
-    /// True if active recordings should be paused. Only true in Red tier.
-    /// This replaces the old MB-based CheckShouldPause — consolidated into the tier system.
+    /// True if active recordings should be paused. Either the percentage or
+    /// absolute pause threshold can put storage into the Red tier.
     /// </summary>
-    public bool ShouldPauseActive => Tier == StorageTier.Red;
+    public bool ShouldPauseActive => IsEnabled && Tier == StorageTier.Red;
 }

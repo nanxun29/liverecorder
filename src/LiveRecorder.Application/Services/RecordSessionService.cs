@@ -10,6 +10,9 @@ namespace LiveRecorder.Application.Services;
 
 public sealed class RecordSessionService
 {
+    private const int OverviewSessionLimit = 200;
+    private const int DefaultPageSize = 20;
+    private const int MaximumPageSize = 100;
     private static readonly TimeSpan GracefulDeleteTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ForcedKillTimeout = TimeSpan.FromSeconds(8);
 
@@ -50,16 +53,47 @@ public sealed class RecordSessionService
 
     public async Task<IReadOnlyList<RecordSessionDto>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
     {
-        await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(cancellationToken: cancellationToken);
-        await ReconcileActiveSessionsAsync(liveRoomId, cancellationToken);
-
-        var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
+        var sessions = await _recordSessionRepository.ListOverviewAsync(liveRoomId, OverviewSessionLimit, cancellationToken);
         var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
             sessions.SelectMany(static item => item.RecordTasks).Select(static item => item.Id).ToArray());
         return sessions
             .OrderByDescending(static item => item.CreatedAt)
             .Select(item => RecordModelMapper.MapSession(item, runtimeStates))
             .ToList();
+    }
+
+    public async Task<RecordSessionListResponse> ListPageAsync(
+        Guid? liveRoomId = null,
+        string? state = null,
+        string? search = null,
+        int skip = 0,
+        int take = DefaultPageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedSkip = Math.Max(0, skip);
+        var normalizedTake = Math.Clamp(take, 1, MaximumPageSize);
+        var (sessions, totalCount) = await _recordSessionRepository.ListPageAsync(
+            liveRoomId,
+            ResolveStatusFilter(state),
+            search,
+            normalizedSkip,
+            normalizedTake,
+            cancellationToken);
+        var totals = await _recordSessionRepository.GetOverviewTotalsAsync(liveRoomId, cancellationToken);
+        var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
+            sessions.SelectMany(static item => item.RecordTasks).Select(static item => item.Id).ToArray());
+
+        return new RecordSessionListResponse
+        {
+            Items = sessions.Select(item => RecordModelMapper.MapSession(item, runtimeStates)).ToList(),
+            TotalCount = totalCount,
+            Skip = normalizedSkip,
+            Take = normalizedTake,
+            TotalSessionCount = totals.TotalSessionCount,
+            ActiveSessionCount = totals.ActiveSessionCount,
+            TotalTaskCount = totals.TotalTaskCount,
+            TotalDanmakuCount = totals.TotalDanmakuCount
+        };
     }
 
     public async Task<RecordSessionDetailDto?> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
@@ -276,6 +310,12 @@ public sealed class RecordSessionService
                 session = sessionSnapshot;
             }
 
+            if (session.RecordTasks.Any(task => RecordService.IsUploadProtected(task.UploadJob?.Status ?? task.Result?.UploadStatus)))
+            {
+                warnings.Add($"Session {session.Id} contains OpenList uploads or cleanup retries and was not deleted.");
+                continue;
+            }
+
             if (_ffmpegService.IsRunning(session.Id) || IsActiveStatus(session.Status))
             {
                 warnings.Add($"Session {session.Id} is still active and could not be deleted.");
@@ -344,12 +384,7 @@ public sealed class RecordSessionService
 
     private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)
     {
-        var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
-        var activeIds = sessions
-            .Where(item => IsActiveStatus(item.Status))
-            .Select(item => item.Id)
-            .Distinct()
-            .ToArray();
+        var activeIds = await _recordSessionRepository.ListActiveIdsAsync(liveRoomId, cancellationToken);
 
         foreach (var activeId in activeIds)
         {
@@ -359,6 +394,22 @@ public sealed class RecordSessionService
 
     private static bool IsActiveStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+
+    private static IReadOnlyCollection<RecordSessionStatus>? ResolveStatusFilter(string? state) =>
+        state?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "all" => null,
+            "active" =>
+            [
+                RecordSessionStatus.Starting,
+                RecordSessionStatus.Running,
+                RecordSessionStatus.Stopping
+            ],
+            "completed" => [RecordSessionStatus.Completed],
+            "failed" => [RecordSessionStatus.Failed],
+            "stopped" => [RecordSessionStatus.Stopped],
+            _ => throw new ArgumentException("Unsupported recording session state filter.", nameof(state))
+        };
 
     private static bool CanDeleteMissingFileSession(RecordSession session)
     {

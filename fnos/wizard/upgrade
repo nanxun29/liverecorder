@@ -4,13 +4,13 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "本次升级会自动把原内置 PostgreSQL 数据迁移到共享服务。迁移成功前仍可回退到原数据库，旧数据不会自动删除。"
+        "helpText": "本版本仅使用独立 PostgreSQL 共享服务，不再包含或启动内置数据库。已有共享数据库凭据可继续使用。"
       },
       {
         "type": "password",
         "field": "wizard_postgres_enrollment_token",
         "label": "PostgreSQL 应用接入令牌",
-        "helpText": "首次迁移需要填写共享服务的应用接入令牌；已经完成迁移的后续升级可以留空。",
+        "helpText": "尚未取得共享数据库凭据时需要填写应用接入令牌；已有有效凭据的后续升级可以留空。",
         "rules": [
           {
             "max": 256,

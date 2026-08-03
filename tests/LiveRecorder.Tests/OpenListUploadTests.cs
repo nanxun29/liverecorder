@@ -1,13 +1,16 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LiveRecorder.Application.Abstractions.Logging;
+using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Models.Logs;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Persistence;
+using LiveRecorder.Infrastructure.Persistence.Repositories;
 using LiveRecorder.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -16,6 +19,21 @@ namespace LiveRecorder.Tests;
 
 public sealed class OpenListUploadTests
 {
+    [Fact]
+    public async Task Enqueue_RejectsShortMediaAndKeepsItNotUploaded()
+    {
+        await using var fixture = await QueueFixture.CreateAsync(
+            new VideoMetadata(0.18, 1920, 1080, "h264", "aac", 30, 4_000_000));
+
+        var enqueue = await fixture.Queue.EnqueueAsync(fixture.RecordTaskId);
+
+        Assert.False(enqueue.Success);
+        Assert.Contains("不足 5 秒", enqueue.Message);
+        Assert.Null(await fixture.Context.RecordUploadJobs.SingleOrDefaultAsync());
+        var result = await fixture.Context.RecordResults.SingleAsync();
+        Assert.Equal(RecordArtifactUploadStatus.NotUploaded, result.UploadStatus);
+    }
+
     [Theory]
     [InlineData("https://openlist.example.com/", "https://openlist.example.com")]
     [InlineData("https://openlist.example.com/base/dav/archive/file", "https://openlist.example.com/base")]
@@ -225,6 +243,9 @@ public sealed class OpenListUploadTests
         Assert.Equal(RecordArtifactUploadStatus.Uploading, job.Status);
         Assert.Equal(1, job.AttemptCount);
         Assert.Equal(41.67, job.ProgressPercent, precision: 2);
+        Assert.Equal(now.AddSeconds(2), job.LastProgressAt);
+        job.SetProgress(job.ProgressPercent, now.AddMinutes(1));
+        Assert.Equal(now.AddSeconds(2), job.LastProgressAt);
 
         job.CompleteCurrentArtifact(now.AddSeconds(3));
         Assert.Equal(RecordUploadArtifactStage.Danmaku, job.CurrentArtifact);
@@ -290,7 +311,14 @@ public sealed class OpenListUploadTests
         Assert.Equal("/source/Douyin/2026/08/01/主播/segment.mp4", job.SourceVideoPath);
         Assert.Equal("/destination/Douyin/2026/08/01/主播/segment.mp4", job.TargetVideoPath);
 
-        fixture.OpenList.Objects[job.TargetVideoPath] = FileObject("segment.mp4", job.VideoSizeBytes);
+        fixture.OpenList.Objects[job.TargetVideoPath] = new OpenListObjectInfo(
+            "segment.mp4",
+            job.VideoSizeBytes,
+            false,
+            new Dictionary<string, string>
+            {
+                ["sha256"] = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("video-content"))).ToLowerInvariant()
+            });
         Assert.True(await fixture.Queue.ProcessNextAsync());
 
         fixture.Context.ChangeTracker.Clear();
@@ -308,7 +336,7 @@ public sealed class OpenListUploadTests
     }
 
     [Fact]
-    public async Task Queue_RejectsSameNameConflictWithoutOverwriting()
+    public async Task Queue_RenamesSameNameConflictWithoutOverwriting()
     {
         await using var fixture = await QueueFixture.CreateAsync();
         await fixture.Queue.EnqueueAsync(fixture.RecordTaskId);
@@ -318,11 +346,12 @@ public sealed class OpenListUploadTests
         Assert.True(await fixture.Queue.ProcessNextAsync());
 
         fixture.Context.ChangeTracker.Clear();
-        var failedJob = await fixture.Context.RecordUploadJobs.SingleAsync();
+        var renamedJob = await fixture.Context.RecordUploadJobs.SingleAsync();
         var result = await fixture.Context.RecordResults.SingleAsync();
-        Assert.Equal(RecordArtifactUploadStatus.Failed, failedJob.Status);
-        Assert.Equal(RecordArtifactUploadStatus.Failed, result.UploadStatus);
-        Assert.Contains("内容不一致", failedJob.ErrorMessage);
+        Assert.Equal(RecordArtifactUploadStatus.Uploading, renamedJob.Status);
+        Assert.Equal(RecordArtifactUploadStatus.Uploading, result.UploadStatus);
+        Assert.EndsWith($"_{fixture.RecordTaskId.ToString("N")[..8]}.mp4", renamedJob.TargetVideoPath, StringComparison.Ordinal);
+        Assert.NotNull(renamedJob.TransferTargetPath);
         Assert.Empty(fixture.OpenList.CopyRequests);
     }
 
@@ -378,6 +407,57 @@ public sealed class OpenListUploadTests
         Assert.Equal(1, completedJob.AttemptCount);
         Assert.Equal(RecordArtifactUploadStatus.Succeeded, result.UploadStatus);
         Assert.Single(fixture.OpenList.CopyRequests);
+    }
+
+    [Fact]
+    public async Task AutomaticRecovery_QueuesCompletedTaskThatWasMissedAfterRestart_OnlyOnce()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        var task = await fixture.Context.RecordTasks.SingleAsync();
+        task.MarkCompleted(DateTimeOffset.UtcNow.AddMinutes(-1), 60);
+        await fixture.Context.SaveChangesAsync();
+        Assert.Equal(1, await fixture.Context.RecordCompletionDispatches.CountAsync());
+
+        var recovered = await fixture.Queue.RecoverPendingAutomaticUploadsAsync();
+
+        Assert.Equal(1, recovered);
+        var job = await fixture.Context.RecordUploadJobs.AsNoTracking().SingleAsync();
+        var result = await fixture.Context.RecordResults.AsNoTracking().SingleAsync();
+        Assert.Equal(task.Id, job.RecordTaskId);
+        Assert.Equal(RecordArtifactUploadStatus.Queued, job.Status);
+        Assert.Equal(RecordArtifactUploadStatus.Queued, result.UploadStatus);
+
+        fixture.Context.ChangeTracker.Clear();
+        Assert.Equal(0, await fixture.Queue.RecoverPendingAutomaticUploadsAsync());
+        Assert.Equal(1, await fixture.Context.RecordUploadJobs.CountAsync());
+    }
+
+    [Fact]
+    public async Task CompletionOutbox_IsCreatedWhenRecordResultWasWrittenOutsideEfTracking()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        fixture.Context.ChangeTracker.Clear();
+        var task = await fixture.Context.RecordTasks.SingleAsync();
+
+        task.MarkCompleted(DateTimeOffset.UtcNow, 60);
+        await fixture.Context.SaveChangesAsync();
+
+        var dispatch = await fixture.Context.RecordCompletionDispatches.AsNoTracking().SingleAsync();
+        Assert.Equal(task.Id, dispatch.RecordTaskId);
+    }
+
+    [Fact]
+    public async Task PendingUploadMetrics_SeparateFailedFragmentsFromEligibleArtifacts()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        var task = await fixture.Context.RecordTasks.SingleAsync();
+        task.MarkFailed("broken timestamps", DateTimeOffset.UtcNow);
+        await fixture.Context.SaveChangesAsync();
+        var repository = new RecordResultRepository(fixture.Context);
+
+        Assert.Equal(0, await repository.CountPendingUploadAsync());
+        Assert.Equal(0, await repository.SumPendingUploadBytesAsync());
+        Assert.Equal(1, await repository.CountFailedArtifactAsync());
     }
 
     private static OpenListClient CreateClient(HttpMessageHandler handler) =>
@@ -442,12 +522,14 @@ public sealed class OpenListUploadTests
     {
         private readonly DbContextOptions<LiveRecorderDbContext> _options;
         private readonly FixedSettingsService _settingsService;
+        private readonly IVideoMetadataService _videoMetadataService;
         private readonly string _temporaryRoot;
 
         private QueueFixture(
             DbContextOptions<LiveRecorderDbContext> options,
             LiveRecorderDbContext context,
             FixedSettingsService settingsService,
+            IVideoMetadataService videoMetadataService,
             FakeOpenListClient openList,
             string temporaryRoot,
             Guid recordTaskId)
@@ -455,6 +537,7 @@ public sealed class OpenListUploadTests
             _options = options;
             Context = context;
             _settingsService = settingsService;
+            _videoMetadataService = videoMetadataService;
             OpenList = openList;
             _temporaryRoot = temporaryRoot;
             RecordTaskId = recordTaskId;
@@ -469,7 +552,7 @@ public sealed class OpenListUploadTests
 
         public Guid RecordTaskId { get; }
 
-        public static async Task<QueueFixture> CreateAsync()
+        public static async Task<QueueFixture> CreateAsync(VideoMetadata? metadata = null)
         {
             var temporaryRoot = Path.Combine(Path.GetTempPath(), $"live-recorder-openlist-{Guid.NewGuid():N}");
             var recordDirectory = Path.Combine(temporaryRoot, "Douyin", "2026", "08", "01", "主播");
@@ -504,6 +587,8 @@ public sealed class OpenListUploadTests
                 "origin",
                 RecordOutputFormat.Mp4,
                 now);
+            task.MarkStarting("https://cdn.example/stream.flv", videoPath, now);
+            task.MarkCompleted(now.AddMinutes(1), 60);
             var result = new RecordResult(
                 task.Id,
                 videoPath,
@@ -533,11 +618,14 @@ public sealed class OpenListUploadTests
                 }
             };
             var settingsService = new FixedSettingsService(settings);
+            var videoMetadataService = new FixedVideoMetadataService(
+                metadata ?? new VideoMetadata(60, 1920, 1080, "h264", "aac", 30, 4_000_000));
             var openList = new FakeOpenListClient();
             return new QueueFixture(
                 options,
                 context,
                 settingsService,
+                videoMetadataService,
                 openList,
                 temporaryRoot,
                 task.Id);
@@ -560,7 +648,25 @@ public sealed class OpenListUploadTests
         }
 
         private OpenListUploadQueueService CreateQueue(LiveRecorderDbContext context) =>
-            new(context, _settingsService, OpenList, new NullSystemLogService());
+            new(context, _settingsService, OpenList, new NullSystemLogService(), _videoMetadataService);
+    }
+
+    private sealed class FixedVideoMetadataService : IVideoMetadataService
+    {
+        private readonly VideoMetadata? _metadata;
+
+        public FixedVideoMetadataService(VideoMetadata? metadata)
+        {
+            _metadata = metadata;
+        }
+
+        public Task<VideoMetadata?> ExtractMetadataAsync(string filePath, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_metadata);
+
+        public Task<string?> GenerateThumbnailAsync(
+            string filePath,
+            string outputDir,
+            CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
     }
 
     private sealed class FixedSettingsService : ISystemSettingsService
@@ -660,5 +766,35 @@ public sealed class OpenListUploadTests
             string taskId,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(Tasks.GetValueOrDefault(taskId));
+
+        public Task<bool> TryCancelCopyTaskAsync(
+            OpenListConnectionRequest connection,
+            string taskId,
+            CancellationToken cancellationToken = default)
+        {
+            Operations.Add($"cancel:{taskId}");
+            Tasks.Remove(taskId);
+            return Task.FromResult(true);
+        }
+
+        public Task RenameAsync(
+            OpenListConnectionRequest connection,
+            string path,
+            string newName,
+            CancellationToken cancellationToken = default)
+        {
+            Operations.Add($"rename:{path}->{newName}");
+            return Task.CompletedTask;
+        }
+
+        public Task MoveAsync(
+            OpenListConnectionRequest connection,
+            string sourcePath,
+            string targetDirectory,
+            CancellationToken cancellationToken = default)
+        {
+            Operations.Add($"move:{sourcePath}->{targetDirectory}");
+            return Task.CompletedTask;
+        }
     }
 }

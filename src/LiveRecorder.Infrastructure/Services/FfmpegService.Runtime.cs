@@ -19,6 +19,13 @@ namespace LiveRecorder.Infrastructure.Services;
 public sealed partial class FfmpegService
 {
     private const int MaxInSessionRetryAttempts = 3;
+    private const string ShortUnexpectedExitArtifactError =
+        "Unexpected recorder exit produced only a short fragment. The file was kept locally and excluded from automatic upload.";
+    internal const string FfprobeUnreadableArtifactError = "ffprobe could not read the recorded media file.";
+    private const string ShutdownFinalizationDeferredMessage =
+        "Application shutdown interrupted MP4 finalization. The intermediate recording was kept and will be finalized automatically after restart.";
+    private static readonly TimeSpan MinimumUnexpectedExitArtifactDuration = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StableRuntimeResetThreshold = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan RuntimeSourceFailureWindow = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RuntimeOfflineVerificationStopTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RuntimeOfflineVerificationKillTimeout = TimeSpan.FromSeconds(8);
@@ -31,6 +38,21 @@ public sealed partial class FfmpegService
         }
 
         runtime.RememberOutputLine(line, isError);
+        if (line.Contains("overlong headers", StringComparison.OrdinalIgnoreCase))
+        {
+            runtime.MarkHlsOverlongHeadersFailure();
+        }
+
+        if (IsTimestampDiscontinuityFailureLine(line))
+        {
+            runtime.MarkTimestampDiscontinuityFailure();
+        }
+        else if (runtime.InputOptionProfile == FfmpegInputOptionProfile.TimestampRepair &&
+                 IsTimestampMuxerFailureLine(line))
+        {
+            runtime.MarkTimestampMuxerFailure();
+        }
+
         _logger.LogDebug("ffmpeg[{SessionId}] {Line}", runtime.RecordSessionId, line);
         if (TryParseSegmentOpenPath(line, out var openedPath))
         {
@@ -38,7 +60,14 @@ public sealed partial class FfmpegService
             return;
         }
 
-        if (!runtime.HasOpenedFirstSegment && IsOptionCompatibilityFailureLine(line))
+        if (!runtime.HasOpenedFirstSegment &&
+            runtime.InputOptionProfile == FfmpegInputOptionProfile.TimestampTranscode &&
+            runtime.RecoveryVideoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
+            IsHardwareEncoderFailureLine(line))
+        {
+            runtime.MarkStartupFailure(StartupFailureKind.HardwareEncoderUnavailable, line);
+        }
+        else if (!runtime.HasOpenedFirstSegment && IsOptionCompatibilityFailureLine(line))
         {
             runtime.MarkStartupFailure(StartupFailureKind.InputOptionCompatibility, line);
         }
@@ -123,7 +152,7 @@ public sealed partial class FfmpegService
         }
     }
 
-    private static bool TryClassifyPersistedFfmpegLine(string line, bool isError, out SystemLogLevel level)
+    internal static bool TryClassifyPersistedFfmpegLine(string line, bool isError, out SystemLogLevel level)
     {
         if (IsRecoverableFfmpegWarningLine(line))
         {
@@ -143,7 +172,7 @@ public sealed partial class FfmpegService
         return false;
     }
 
-    private static bool IsRecoverableFfmpegWarningLine(string line)
+    internal static bool IsRecoverableFfmpegWarningLine(string line)
     {
         return line.Contains("Will reconnect at", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("keepalive request failed", StringComparison.OrdinalIgnoreCase) ||
@@ -160,8 +189,37 @@ public sealed partial class FfmpegService
                line.Contains("Concatenated FLV detected", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("might fail to demux, decode and seek", StringComparison.OrdinalIgnoreCase) ||
                line.Contains("Failed to parse temporal unit", StringComparison.OrdinalIgnoreCase) ||
-               line.Contains("Failed to read unit", StringComparison.OrdinalIgnoreCase);
+               line.Contains("Failed to read unit", StringComparison.OrdinalIgnoreCase) ||
+               line.Contains("Invalid data found when processing input", StringComparison.OrdinalIgnoreCase) ||
+               line.Contains("Error opening input file pipe:0", StringComparison.OrdinalIgnoreCase) ||
+               line.Contains("Error writing trailer", StringComparison.OrdinalIgnoreCase) ||
+               line.Contains("Error muxing a packet", StringComparison.OrdinalIgnoreCase) ||
+               line.Contains("Conversion failed", StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool IsTimestampDiscontinuityFailureLine(string line) =>
+        line.Contains("non monotonically increasing dts", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("non-monotonous dts", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsTimestampMuxerFailureLine(string line) =>
+        line.Contains("Error submitting a packet to the muxer", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Error muxing a packet", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Task finished with error code: -22", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsHardwareEncoderFailureLine(string line) =>
+        line.Contains("Unknown encoder", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("No capable devices found", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Cannot load libcuda", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Device creation failed", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("No VA display found", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Failed to initialise VAAPI connection", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Error initializing an internal MFX session", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Error initializing output stream", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Impossible to convert between the formats", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("A hardware device reference is required", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsMeaningfulUnexpectedExitArtifact(double? durationSeconds, long? fileSizeBytes) =>
+        durationSeconds >= MinimumUnexpectedExitArtifactDuration.TotalSeconds;
 
     private static bool IsRuntimeSourceFailureLine(string line)
     {
@@ -400,6 +458,7 @@ public sealed partial class FfmpegService
             }
 
             var previousRecorderSegmentPaths = runtime.CaptureCurrentRecorderSegments();
+            MediaArtifactValidation? previousMediaValidation = null;
 
             var newTask = new RecordTask(
                 session.LiveRoomId,
@@ -421,7 +480,19 @@ public sealed partial class FfmpegService
             }
             else
             {
-                previousTask.MarkCompleted(now, previousDurationSeconds);
+                previousMediaValidation = await ValidateMediaArtifactAsync(
+                    previousEffectiveOutputPath,
+                    session.OutputFormat,
+                    CancellationToken.None);
+                previousDurationSeconds = previousMediaValidation.DurationSeconds;
+                if (previousMediaValidation.IsValid)
+                {
+                    previousTask.MarkCompleted(now, previousDurationSeconds);
+                }
+                else
+                {
+                    previousTask.MarkFailed(previousMediaValidation.ErrorMessage!, now, previousDurationSeconds);
+                }
             }
 
             previousTask.DetachProcess(now);
@@ -475,21 +546,13 @@ public sealed partial class FfmpegService
                     previousTask.DurationSeconds,
                     previousDanmakuSummary?.FilePath,
                     previousDanmakuSummary?.MessageCount ?? 0,
-                    now);
+                    now,
+                    mediaValidatedForDispatch: previousMediaValidation?.IsValid == true);
 
                 await dbContext.SaveChangesAsync();
                 ClearPostProcessState(previousTask.Id);
-                var previousResult = await LoadRecordResultAsync(dbContext, previousTask.Id);
-                var eventScriptService = scope.ServiceProvider.GetRequiredService<IEventScriptService>();
-                await eventScriptService.RunSegmentCompletedAsync(
-                    session.LiveRoom,
-                    session,
-                    previousTask,
-                    previousResult,
-                    previousEffectiveOutputPath,
-                    now);
-                var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
-                await recordUploadService.TryAutoUploadTaskAsync(previousTask.Id, CancellationToken.None);
+                var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+                await completionDispatchService.TryDispatchTaskAsync(previousTask.Id, CancellationToken.None);
             }
         }
         catch (Exception ex)
@@ -562,7 +625,8 @@ public sealed partial class FfmpegService
 
     private async Task<bool> TryRecoverStartupFailureAsync(SessionProcessRuntime runtime)
     {
-        if (runtime.HasOpenedFirstSegment ||
+        if (runtime.ShutdownRequested ||
+            runtime.HasOpenedFirstSegment ||
             runtime.StartupFailureKind == StartupFailureKind.None ||
             string.IsNullOrWhiteSpace(runtime.LastStartupFailureLine))
         {
@@ -596,12 +660,62 @@ public sealed partial class FfmpegService
                 return false;
             }
 
+            var observedAt = DateTimeOffset.UtcNow;
+            if (runtime.StartupFailureKind == StartupFailureKind.HardwareEncoderUnavailable)
+            {
+                if (runtime.RecoveryContext.HasRetriedWithSoftwareEncoder)
+                {
+                    return false;
+                }
+
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "FFmpeg",
+                    $"Hardware recovery encoder {runtime.RecoveryVideoEncoder.Kind} failed to initialize. Retrying with libx264.",
+                    runtime.LastStartupFailureLine,
+                    session.LiveRoomId,
+                    session.Id,
+                    currentTask.Id);
+
+                DisableRecoveryVideoEncoder(runtime.RecoveryVideoEncoder);
+
+                var retryStream = new StreamUrlResult(
+                    runtime.SelectedQuality,
+                    runtime.SelectedProtocol,
+                    runtime.StreamUrl,
+                    runtime.InputHeaders,
+                    Array.Empty<StreamQualityOption>(),
+                    runtime.SelectedVideoCodec);
+                var softwareContext = runtime.RecoveryContext with
+                {
+                    ForceSoftwareEncoder = true,
+                    HasRetriedWithSoftwareEncoder = true
+                };
+
+                session.MarkStarting(retryStream.SelectedUrl, session.OutputPathPattern ?? runtime.OutputPathPattern, observedAt);
+                session.ActivateSegment(Math.Max(1, runtime.CurrentSegmentIndex), observedAt);
+                currentTask.MarkStarting(retryStream.SelectedUrl, currentTask.OutputFilePath ?? runtime.CurrentOutputFilePath, observedAt);
+                await dbContext.SaveChangesAsync();
+
+                await StartInternalAsync(
+                    session,
+                    currentTask,
+                    retryStream,
+                    runtime.RecordingSettings,
+                    softwareContext);
+
+                var restartedAt = DateTimeOffset.UtcNow;
+                session.MarkRunning(restartedAt);
+                currentTask.MarkRunning(restartedAt);
+                await dbContext.SaveChangesAsync();
+                return true;
+            }
+
             if (runtime.RetryAttemptCount >= MaxInSessionRetryAttempts)
             {
                 return false;
             }
 
-            var observedAt = DateTimeOffset.UtcNow;
             if (runtime.StartupFailureKind == StartupFailureKind.InputOptionCompatibility)
             {
                 if (runtime.HasRetriedWithCompatibilityProfile)
@@ -636,10 +750,12 @@ public sealed partial class FfmpegService
                     currentTask,
                     retryStream,
                     runtime.RecordingSettings,
-                    FfmpegInputOptionProfile.Minimal,
-                    hasRetriedWithCompatibilityProfile: true,
-                    hasRetriedWithRefreshedStream: runtime.HasRetriedWithRefreshedStream,
-                    runtime.RetryAttemptCount + 1);
+                    runtime.RecoveryContext with
+                    {
+                        InputOptionProfile = FfmpegInputOptionProfile.Minimal,
+                        AttemptCount = runtime.RetryAttemptCount + 1,
+                        HasRetriedWithCompatibilityProfile = true
+                    });
 
                 var restartedAt = DateTimeOffset.UtcNow;
                 session.MarkRunning(restartedAt);
@@ -660,6 +776,17 @@ public sealed partial class FfmpegService
             if (runtime.StartupFailureKind != StartupFailureKind.StreamHandshake)
             {
                 return false;
+            }
+
+            if (ShouldImmediatelyFallbackFromHls(runtime.SelectedProtocol, runtime.HasHlsOverlongHeadersFailure))
+            {
+                return await TryRetryWithAlternateProtocolAsync(
+                    runtime,
+                    session,
+                    currentTask,
+                    observedAt,
+                    scope,
+                    "HLS input exceeded the native FFmpeg header limit; switching directly to FLV without refreshing HLS.");
             }
 
             if (runtime.HasRetriedWithRefreshedStream)
@@ -695,33 +822,19 @@ public sealed partial class FfmpegService
 
             var refreshedStream = await adapter.GetStreamUrlAsync(session.LiveRoom.RoomId, session.PreferredQuality);
 
-            var selectedUrl = refreshedStream.SelectedUrl;
-            var selectedProtocol = refreshedStream.SelectedProtocol;
-            var selectedQuality = refreshedStream.SelectedQuality;
-            if (refreshedStream.AvailableQualities.Count > 1)
-            {
-                var alternateProtocol = refreshedStream.SelectedProtocol.Equals("flv", StringComparison.OrdinalIgnoreCase)
-                    ? "hls"
-                    : "flv";
-                var alternateOption = refreshedStream.AvailableQualities
-                    .Where(o => o.Protocol.Equals(alternateProtocol, StringComparison.OrdinalIgnoreCase) &&
-                                o.QualityKey == refreshedStream.SelectedQuality)
-                    .MaxBy(o => o.Rank);
+            var refreshedOption = refreshedStream.AvailableQualities
+                .Where(option => option.Protocol.Equals(runtime.SelectedProtocol, StringComparison.OrdinalIgnoreCase) &&
+                                 option.QualityKey.Equals(runtime.SelectedQuality, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(option => option.Rank)
+                .FirstOrDefault()
+                ?? refreshedStream.AvailableQualities
+                    .Where(option => option.Protocol.Equals(runtime.SelectedProtocol, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(option => option.Rank)
+                    .FirstOrDefault();
 
-                if (alternateOption is not null)
-                {
-                    selectedUrl = alternateOption.Url;
-                    selectedProtocol = alternateOption.Protocol;
-                    selectedQuality = alternateOption.QualityKey;
-                    await logService.WriteAsync(
-                        SystemLogLevel.Info,
-                        "FFmpeg",
-                        $"ffmpeg retry will use alternate protocol {selectedProtocol.ToUpperInvariant()} for the same quality tier.",
-                        liveRoomId: session.LiveRoomId,
-                        recordSessionId: session.Id,
-                        recordTaskId: currentTask.Id);
-                }
-            }
+            var selectedUrl = refreshedOption?.Url ?? refreshedStream.SelectedUrl;
+            var selectedProtocol = refreshedOption?.Protocol ?? refreshedStream.SelectedProtocol;
+            var selectedQuality = refreshedOption?.QualityKey ?? refreshedStream.SelectedQuality;
 
             var streamForRetry = new StreamUrlResult(
                 selectedQuality,
@@ -741,10 +854,12 @@ public sealed partial class FfmpegService
                 currentTask,
                 streamForRetry,
                 runtime.RecordingSettings,
-                runtime.InputOptionProfile,
-                hasRetriedWithCompatibilityProfile: runtime.HasRetriedWithCompatibilityProfile,
-                hasRetriedWithRefreshedStream: true,
-                runtime.RetryAttemptCount + 1);
+                AdvanceRecoveryContext(
+                    runtime.RecoveryContext,
+                    runtime.InputOptionProfile,
+                    runtime.SelectedProtocol,
+                    streamForRetry.SelectedProtocol,
+                    refreshedStream: true));
 
             var refreshedRetryStartedAt = DateTimeOffset.UtcNow;
             session.MarkRunning(refreshedRetryStartedAt);
@@ -775,6 +890,7 @@ public sealed partial class FfmpegService
         if (!runtime.HasOpenedFirstSegment ||
             runtime.StopRequested ||
             runtime.CompletionRequested ||
+            runtime.ShutdownRequested ||
             runtime.SaveMode != RecordSaveMode.Segmented ||
             runtime.RetryAttemptCount >= MaxInSessionRetryAttempts)
         {
@@ -788,8 +904,6 @@ public sealed partial class FfmpegService
             var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
             var adapterFactory = scope.ServiceProvider.GetRequiredService<ILivePlatformAdapterFactory>();
             var liveRoomStatusService = scope.ServiceProvider.GetRequiredService<LiveRoomStatusService>();
-            var eventScriptService = scope.ServiceProvider.GetRequiredService<IEventScriptService>();
-            var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
 
             var session = await dbContext.RecordSessions
                 .Include(item => item.LiveRoom)
@@ -842,6 +956,12 @@ public sealed partial class FfmpegService
             await dbContext.RecordTasks.AddAsync(retryTask);
             await dbContext.SaveChangesAsync();
 
+            var retryInputOptionProfile = ResolveRetryInputOptionProfile(runtime);
+            var recoveryContext = AdvanceRecoveryContext(
+                runtime.RecoveryContext,
+                retryInputOptionProfile,
+                runtime.SelectedProtocol,
+                retryStream.SelectedProtocol);
             try
             {
                 await StartInternalAsync(
@@ -849,10 +969,7 @@ public sealed partial class FfmpegService
                     retryTask,
                     retryStream,
                     runtime.RecordingSettings,
-                    runtime.InputOptionProfile,
-                    hasRetriedWithCompatibilityProfile: false,
-                    hasRetriedWithRefreshedStream: false,
-                    retryAttempt);
+                    recoveryContext);
             }
             catch
             {
@@ -866,9 +983,18 @@ public sealed partial class FfmpegService
             var previousDurationSeconds = currentTask.StartedAt.HasValue
                 ? Math.Max(0, (restartedAt - currentTask.StartedAt.Value).TotalSeconds)
                 : (double?)null;
+            var previousProcessRuntime = runtime.ProcessStartedAt.HasValue
+                ? restartedAt - runtime.ProcessStartedAt.Value
+                : TimeSpan.Zero;
+            if (previousProcessRuntime >= StableRuntimeResetThreshold)
+            {
+                ResetRuntimeFailureBackoff(session.LiveRoomId);
+            }
             var previousEffectiveOutputPath = currentTask.OutputFilePath ??
                 NormalizeAbsolutePath(ResolveSegmentOutputPath(outputPathPattern, session.SaveMode, currentTask.SegmentIndex));
             var previousRecorderSegmentPaths = runtime.CaptureCurrentRecorderSegments();
+            long? previousFileSize = null;
+            MediaArtifactValidation? previousMediaValidation = null;
 
             if (session.OutputFormat == RecordOutputFormat.Mp4)
             {
@@ -882,7 +1008,20 @@ public sealed partial class FfmpegService
             }
             else
             {
-                currentTask.MarkCompleted(restartedAt, previousDurationSeconds);
+                previousFileSize = CalculateFileSize(previousEffectiveOutputPath);
+                previousMediaValidation = await ValidateMediaArtifactAsync(
+                    previousEffectiveOutputPath,
+                    session.OutputFormat,
+                    CancellationToken.None);
+                previousDurationSeconds = previousMediaValidation.DurationSeconds;
+                if (previousMediaValidation.IsValid)
+                {
+                    currentTask.MarkCompleted(restartedAt, previousDurationSeconds);
+                }
+                else
+                {
+                    currentTask.MarkFailed(previousMediaValidation.ErrorMessage!, restartedAt, previousDurationSeconds);
+                }
             }
 
             currentTask.DetachProcess(restartedAt);
@@ -899,7 +1038,8 @@ public sealed partial class FfmpegService
                     previousDurationSeconds,
                     restartedAt,
                     activeDanmakuSummary,
-                    previousRecorderSegmentPaths);
+                    previousRecorderSegmentPaths,
+                    unexpectedExit: true);
             }
             else
             {
@@ -907,30 +1047,24 @@ public sealed partial class FfmpegService
                     currentTask,
                     dbContext,
                     previousEffectiveOutputPath,
-                    CalculateFileSize(previousEffectiveOutputPath),
+                    previousFileSize,
                     currentTask.DurationSeconds,
                     activeDanmakuSummary?.FilePath,
                     activeDanmakuSummary?.MessageCount ?? 0,
-                    restartedAt);
+                    restartedAt,
+                    mediaValidatedForDispatch: previousMediaValidation?.IsValid == true);
 
                 await dbContext.SaveChangesAsync();
                 ClearPostProcessState(currentTask.Id);
-                var previousResult = await LoadRecordResultAsync(dbContext, currentTask.Id);
-                await eventScriptService.RunSegmentCompletedAsync(
-                    session.LiveRoom,
-                    session,
-                    currentTask,
-                    previousResult,
-                    previousEffectiveOutputPath,
-                    restartedAt);
-                await recordUploadService.TryAutoUploadTaskAsync(currentTask.Id, CancellationToken.None);
+                var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+                await completionDispatchService.TryDispatchTaskAsync(currentTask.Id, CancellationToken.None);
             }
 
             await logService.WriteAsync(
                 SystemLogLevel.Warning,
                 "FFmpeg",
                 $"ffmpeg exited unexpectedly. Retrying within the current session ({retryAttempt}/{MaxInSessionRetryAttempts}).",
-                runtime.GetRecentOutputSummary(),
+                $"transition={runtime.InputOptionProfile}/{runtime.SelectedProtocol} -> {retryInputOptionProfile}/{retryStream.SelectedProtocol}; output={runtime.GetRecentOutputSummary()}",
                 session.LiveRoomId,
                 session.Id,
                 retryTask.Id);
@@ -949,7 +1083,8 @@ public sealed partial class FfmpegService
         RecordSession session,
         RecordTask currentTask,
         DateTimeOffset observedAt,
-        IServiceScope scope)
+        IServiceScope scope,
+        string? transitionReason = null)
     {
         try
         {
@@ -992,6 +1127,7 @@ public sealed partial class FfmpegService
             await logService.WriteAsync(
                 SystemLogLevel.Warning,
                 "FFmpeg",
+                transitionReason ??
                 $"Refreshed stream URL also failed. Trying alternate protocol {alternateProtocol.ToUpperInvariant()} as last fallback.",
                 runtime.LastStartupFailureLine,
                 session.LiveRoomId,
@@ -1011,17 +1147,17 @@ public sealed partial class FfmpegService
             currentTask.MarkStarting(retryStream.SelectedUrl, currentTask.OutputFilePath ?? runtime.CurrentOutputFilePath, observedAt);
             await dbContext.SaveChangesAsync();
 
-            runtime.HasRetriedWithAlternateProtocol = true;
-
             await StartInternalAsync(
                 session,
                 currentTask,
                 retryStream,
                 runtime.RecordingSettings,
-                runtime.InputOptionProfile,
-                hasRetriedWithCompatibilityProfile: runtime.HasRetriedWithCompatibilityProfile,
-                hasRetriedWithRefreshedStream: true,
-                runtime.RetryAttemptCount + 1);
+                AdvanceRecoveryContext(
+                    runtime.RecoveryContext,
+                    runtime.InputOptionProfile,
+                    runtime.SelectedProtocol,
+                    retryStream.SelectedProtocol,
+                    refreshedStream: runtime.HasRetriedWithRefreshedStream));
 
             var retryStartedAt = DateTimeOffset.UtcNow;
             session.MarkRunning(retryStartedAt);
@@ -1049,6 +1185,29 @@ public sealed partial class FfmpegService
         StreamUrlResult refreshedStream,
         SessionProcessRuntime runtime)
     {
+        if (runtime.HasTimestampDiscontinuityFailure &&
+            runtime.InputOptionProfile == FfmpegInputOptionProfile.Baseline)
+        {
+            var alternateProtocol = runtime.SelectedProtocol.Equals("flv", StringComparison.OrdinalIgnoreCase)
+                ? "hls"
+                : "flv";
+            var alternateSameQuality = refreshedStream.AvailableQualities
+                .Where(item => item.Protocol.Equals(alternateProtocol, StringComparison.OrdinalIgnoreCase) &&
+                               item.QualityKey.Equals(runtime.SelectedQuality, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(item => item.Rank)
+                .FirstOrDefault();
+            if (alternateSameQuality is not null)
+            {
+                return new StreamUrlResult(
+                    alternateSameQuality.QualityKey,
+                    alternateSameQuality.Protocol,
+                    alternateSameQuality.Url,
+                    refreshedStream.InputHeaders,
+                    refreshedStream.AvailableQualities,
+                    refreshedStream.SelectedVideoCodec);
+            }
+        }
+
         var matchedOption = refreshedStream.AvailableQualities
             .Where(item => item.Protocol.Equals(runtime.SelectedProtocol, StringComparison.OrdinalIgnoreCase) &&
                            item.QualityKey.Equals(runtime.SelectedQuality, StringComparison.OrdinalIgnoreCase))
@@ -1075,6 +1234,32 @@ public sealed partial class FfmpegService
             refreshedStream.InputHeaders,
             refreshedStream.AvailableQualities,
             refreshedStream.SelectedVideoCodec);
+    }
+
+    private static FfmpegInputOptionProfile ResolveRetryInputOptionProfile(SessionProcessRuntime runtime)
+        => ResolveRetryInputOptionProfile(
+            runtime.InputOptionProfile,
+            runtime.HasTimestampDiscontinuityFailure,
+            runtime.HasTimestampMuxerFailure);
+
+    internal static FfmpegInputOptionProfile ResolveRetryInputOptionProfile(
+        FfmpegInputOptionProfile inputOptionProfile,
+        bool hasTimestampDiscontinuityFailure,
+        bool hasTimestampMuxerFailure)
+    {
+        if (inputOptionProfile == FfmpegInputOptionProfile.TimestampRepair &&
+            (hasTimestampDiscontinuityFailure || hasTimestampMuxerFailure))
+        {
+            return FfmpegInputOptionProfile.TimestampTranscode;
+        }
+
+        if (inputOptionProfile == FfmpegInputOptionProfile.Baseline &&
+            hasTimestampDiscontinuityFailure)
+        {
+            return FfmpegInputOptionProfile.TimestampRepair;
+        }
+
+        return inputOptionProfile;
     }
 
     private async Task FinalizeExitedSessionAsync(
@@ -1115,6 +1300,7 @@ public sealed partial class FfmpegService
             ? (double?)Math.Max(0, (endedAt - currentTask.StartedAt.Value).TotalSeconds)
             : null;
 
+        var shutdownFinalizationDeferred = false;
         if (session.OutputFormat == RecordOutputFormat.Mp4)
         {
             var recorderOutputPath = NormalizeAbsolutePath(GetRecorderOutputPath(
@@ -1122,7 +1308,31 @@ public sealed partial class FfmpegService
                 session.OutputFormat,
                 session.SaveMode));
 
-            if (runtime.StopRequested && runtime.WasForceKilled)
+            if (runtime.ShutdownRequested)
+            {
+                var recorderSegmentPaths = runtime.CaptureCurrentRecorderSegments()
+                    .Where(static path => !string.IsNullOrWhiteSpace(path))
+                    .Select(NormalizeAbsolutePath)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(File.Exists)
+                    .ToArray();
+                if (recorderSegmentPaths.Length > 1 && !string.IsNullOrWhiteSpace(currentTask.OutputFilePath))
+                {
+                    await WriteRecorderSegmentsManifestAsync(
+                        GetRecorderSegmentsManifestPath(currentTask.OutputFilePath),
+                        currentTask.OutputFilePath,
+                        recorderSegmentPaths,
+                        CancellationToken.None);
+                }
+
+                effectiveOutputPath = recorderSegmentPaths.FirstOrDefault() ??
+                    (File.Exists(recorderOutputPath) ? recorderOutputPath : effectiveOutputPath);
+                shutdownFinalizationDeferred = recorderSegmentPaths.Length > 0 || File.Exists(recorderOutputPath);
+                finalizationError = shutdownFinalizationDeferred
+                    ? ShutdownFinalizationDeferredMessage
+                    : "Application shutdown completed, but no recoverable recording file was found.";
+            }
+            else if (runtime.StopRequested && runtime.WasForceKilled)
             {
                 effectiveOutputPath = File.Exists(recorderOutputPath)
                     ? recorderOutputPath
@@ -1148,27 +1358,37 @@ public sealed partial class FfmpegService
 
         var fileSize = CalculateFileSize(effectiveOutputPath);
         var hasUsableOutput = HasUsableOutput(effectiveOutputPath, fileSize);
+        var mediaValidation = await ValidateMediaArtifactAsync(
+            effectiveOutputPath,
+            session.OutputFormat,
+            CancellationToken.None);
+        durationSeconds = mediaValidation.DurationSeconds ?? durationSeconds;
         var toleratedNonZeroExit = false;
         var danmakuPath = activeDanmakuSummary?.FilePath ?? currentTask.Result?.DanmakuFilePath ?? GuessDanmakuPath(effectiveOutputPath);
         var danmakuMessageCount = activeDanmakuSummary?.MessageCount ?? CountDanmakuMessages(danmakuPath);
 
-        if (IsLowStoragePauseError(finalizationError))
+        var disposition = ClassifyExitedRecording(
+            runtime.ShutdownRequested,
+            runtime.StopRequested,
+            IsLowStoragePauseError(finalizationError) || IsShutdownFinalizationPauseError(finalizationError),
+            !string.IsNullOrWhiteSpace(finalizationError),
+            mediaValidation.IsValid,
+            process.ExitCode,
+            runtime.CompletionRequested,
+            hasUsableOutput,
+            shutdownFinalizationDeferred || ResolveManualFinalizeSourcePaths(currentTask, session).Count > 0);
+
+        if (disposition == ExitedRecordingDisposition.Processing)
         {
             currentTask.MarkProcessing(finalizationError, endedAt);
             session.MarkStopped(endedAt, finalizationError);
         }
-        else if (runtime.StopRequested)
+        else if (disposition == ExitedRecordingDisposition.Stopped)
         {
             currentTask.MarkStopped(endedAt, durationSeconds, finalizationError);
             session.MarkStopped(endedAt, finalizationError);
         }
-        else if (!string.IsNullOrWhiteSpace(finalizationError))
-        {
-            currentTask.MarkFailed(finalizationError, endedAt);
-            session.MarkFailed(finalizationError, endedAt);
-        }
-        else if ((process.ExitCode == 0 || runtime.CompletionRequested && hasUsableOutput) &&
-                 (runtime.CompletionRequested || !runtime.StopRequested))
+        else if (disposition == ExitedRecordingDisposition.Completed)
         {
             toleratedNonZeroExit = process.ExitCode != 0;
             currentTask.MarkCompleted(endedAt, durationSeconds);
@@ -1176,35 +1396,36 @@ public sealed partial class FfmpegService
         }
         else
         {
-            var errorMessage = $"ffmpeg exit code: {process.ExitCode}";
-            currentTask.MarkFailed(errorMessage, endedAt);
+            var errorMessage = finalizationError ?? mediaValidation.ErrorMessage ?? $"ffmpeg exit code: {process.ExitCode}";
+            currentTask.MarkFailed(errorMessage, endedAt, durationSeconds);
             session.MarkFailed(errorMessage, endedAt);
         }
 
         currentTask.DetachProcess(endedAt);
         session.SyncSegmentCount(session.RecordTasks.Count, endedAt);
-        await UpsertRecordResultAsync(currentTask, dbContext, effectiveOutputPath, fileSize, durationSeconds, danmakuPath, danmakuMessageCount, endedAt);
+        await UpsertRecordResultAsync(
+            currentTask,
+            dbContext,
+            effectiveOutputPath,
+            fileSize,
+            durationSeconds,
+            danmakuPath,
+            danmakuMessageCount,
+            endedAt,
+            mediaValidatedForDispatch: mediaValidation.IsValid);
 
         await dbContext.SaveChangesAsync();
         ClearPostProcessState(currentTask.Id);
 
         if (currentTask.Status == RecordTaskStatus.Completed)
         {
-            var recordResult = await LoadRecordResultAsync(dbContext, currentTask.Id);
-            var eventScriptService = scope.ServiceProvider.GetRequiredService<IEventScriptService>();
-            await eventScriptService.RunSegmentCompletedAsync(
-                session.LiveRoom,
-                session,
-                currentTask,
-                recordResult,
-                effectiveOutputPath,
-                endedAt);
-            var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
-            await recordUploadService.TryAutoUploadTaskAsync(currentTask.Id, CancellationToken.None);
+            var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+            await completionDispatchService.TryDispatchTaskAsync(currentTask.Id, CancellationToken.None);
         }
 
         await logService.WriteAsync(
             session.Status == RecordSessionStatus.Completed ? SystemLogLevel.Info :
+            runtime.ShutdownRequested ? SystemLogLevel.Warning :
             session.Status == RecordSessionStatus.Stopped ? SystemLogLevel.Warning :
             SystemLogLevel.Error,
             "FFmpeg",
@@ -1214,17 +1435,32 @@ public sealed partial class FfmpegService
             session.Id,
             currentTask.Id);
 
-        if (!runtime.StopRequested && session.LiveRoomId != Guid.Empty)
+        if (!runtime.StopRequested && !runtime.ShutdownRequested && session.LiveRoomId != Guid.Empty)
         {
             var isStartupFailure = !runtime.HasOpenedFirstSegment &&
                                    runtime.StartupFailureKind != StartupFailureKind.None;
-            var pollDelay = isStartupFailure
-                ? RecordStartupFailure(session.LiveRoomId)
-                : TimeSpan.FromSeconds(2);
+            var processRuntime = runtime.ProcessStartedAt.HasValue
+                ? endedAt - runtime.ProcessStartedAt.Value
+                : TimeSpan.Zero;
+            TimeSpan pollDelay;
+            if (isStartupFailure)
+            {
+                pollDelay = RecordStartupFailure(session.LiveRoomId);
+            }
+            else if (ShouldApplyRuntimeFailureBackoff(session.Status, processRuntime))
+            {
+                pollDelay = RecordRuntimeFailure(session.LiveRoomId);
+            }
+            else
+            {
+                ResetRuntimeFailureBackoff(session.LiveRoomId);
+                pollDelay = TimeSpan.FromSeconds(2);
+            }
+
             _liveRoomPollingSignal.RequestImmediatePoll(session.LiveRoomId, pollDelay);
         }
 
-        if (session.Status == RecordSessionStatus.Failed && session.LiveRoom is not null)
+        if (!runtime.ShutdownRequested && session.Status == RecordSessionStatus.Failed && session.LiveRoom is not null)
         {
             var isStartupFailure = !runtime.HasOpenedFirstSegment &&
                                    runtime.StartupFailureKind != StartupFailureKind.None;
@@ -1251,6 +1487,50 @@ public sealed partial class FfmpegService
         }
     }
 
+    internal static ExitedRecordingDisposition ClassifyExitedRecording(
+        bool shutdownRequested,
+        bool stopRequested,
+        bool finalizationPaused,
+        bool hasFinalizationError,
+        bool mediaValid,
+        int exitCode,
+        bool completionRequested,
+        bool hasUsableOutput,
+        bool hasRecoverableIntermediateOutput)
+    {
+        if (finalizationPaused)
+        {
+            return ExitedRecordingDisposition.Processing;
+        }
+
+        if (stopRequested)
+        {
+            return ExitedRecordingDisposition.Stopped;
+        }
+
+        if (shutdownRequested)
+        {
+            if (!hasFinalizationError && mediaValid && (exitCode == 0 || hasUsableOutput))
+            {
+                return ExitedRecordingDisposition.Completed;
+            }
+
+            return hasRecoverableIntermediateOutput
+                ? ExitedRecordingDisposition.Processing
+                : ExitedRecordingDisposition.Failed;
+        }
+
+        if (hasFinalizationError || !mediaValid)
+        {
+            return ExitedRecordingDisposition.Failed;
+        }
+
+        return (exitCode == 0 || completionRequested && hasUsableOutput) &&
+               (completionRequested || !stopRequested)
+            ? ExitedRecordingDisposition.Completed
+            : ExitedRecordingDisposition.Failed;
+    }
+
     private static string BuildExitLogDetail(
         SessionProcessRuntime runtime,
         int exitCode,
@@ -1262,7 +1542,8 @@ public sealed partial class FfmpegService
         {
             $"exitCode={exitCode}",
             $"output={effectiveOutputPath}",
-            $"recorderOutput={runtime.RecorderOutputPath}"
+            $"recorderOutput={runtime.RecorderOutputPath}",
+            $"shutdownRequested={runtime.ShutdownRequested}"
         };
 
         if (toleratedNonZeroExit)
@@ -1295,7 +1576,8 @@ public sealed partial class FfmpegService
         double? durationSeconds,
         DateTimeOffset endedAt,
         SessionDanmakuXmlRecorder.DanmakuSegmentSummary? danmakuSummary,
-        IReadOnlyList<string>? recorderSegmentPaths)
+        IReadOnlyList<string>? recorderSegmentPaths,
+        bool unexpectedExit = false)
     {
         try
         {
@@ -1351,12 +1633,24 @@ public sealed partial class FfmpegService
             effectiveOutputPath = finalizationResult.OutputPath;
             var finalizationError = finalizationResult.ErrorMessage;
             var fileSize = CalculateFileSize(effectiveOutputPath);
+            var mediaValidation = await ValidateMediaArtifactAsync(
+                effectiveOutputPath,
+                session.OutputFormat,
+                CancellationToken.None);
+            durationSeconds = mediaValidation.DurationSeconds;
+            var mediaValidationError = !mediaValidation.IsValid
+                ? mediaValidation.ErrorMessage
+                : null;
             var danmakuPath = danmakuSummary?.FilePath ?? recordTask.Result?.DanmakuFilePath ?? GuessDanmakuPath(recordTask.OutputFilePath);
             var danmakuMessageCount = danmakuSummary?.MessageCount ?? recordTask.Result?.DanmakuMessageCount ?? CountDanmakuMessages(danmakuPath);
 
-            if (IsLowStoragePauseError(finalizationError))
+            if (IsLowStoragePauseError(finalizationError) || IsShutdownFinalizationPauseError(finalizationError))
             {
                 recordTask.MarkProcessing(finalizationError, endedAt);
+            }
+            else if (!string.IsNullOrWhiteSpace(mediaValidationError))
+            {
+                recordTask.MarkFailed(mediaValidationError, endedAt, durationSeconds);
             }
             else if (string.IsNullOrWhiteSpace(finalizationError))
             {
@@ -1364,7 +1658,7 @@ public sealed partial class FfmpegService
             }
             else
             {
-                recordTask.MarkFailed(finalizationError, endedAt);
+                recordTask.MarkFailed(finalizationError, endedAt, durationSeconds);
             }
 
             await UpsertRecordResultAsync(
@@ -1375,34 +1669,30 @@ public sealed partial class FfmpegService
                 durationSeconds,
                 danmakuPath,
                 danmakuMessageCount,
-                endedAt);
+                endedAt,
+                mediaValidatedForDispatch: mediaValidation.IsValid);
 
             await dbContext.SaveChangesAsync();
 
-            if (recordTask.Status == RecordTaskStatus.Completed)
+            if ((recordTask.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped) &&
+                HasUsableOutput(effectiveOutputPath, fileSize))
             {
-                var recordResult = await LoadRecordResultAsync(dbContext, recordTask.Id);
-                var eventScriptService = scope.ServiceProvider.GetRequiredService<IEventScriptService>();
-                await eventScriptService.RunSegmentCompletedAsync(
-                    session.LiveRoom,
-                    session,
-                    recordTask,
-                    recordResult,
-                    effectiveOutputPath,
-                    endedAt);
-                var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
-                await recordUploadService.TryAutoUploadTaskAsync(recordTask.Id, CancellationToken.None);
+                var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+                await completionDispatchService.TryDispatchTaskAsync(recordTask.Id, CancellationToken.None);
             }
 
-            if (!string.IsNullOrWhiteSpace(finalizationError))
+            if (!string.IsNullOrWhiteSpace(finalizationError) || !string.IsNullOrWhiteSpace(mediaValidationError))
             {
+                var warningDetail = finalizationError ?? mediaValidationError!;
                 await logService.WriteAsync(
-                    IsLowStoragePauseError(finalizationError) ? SystemLogLevel.Warning : SystemLogLevel.Warning,
+                    SystemLogLevel.Warning,
                     "FFmpeg",
-                    IsLowStoragePauseError(finalizationError)
-                        ? "Segment MP4 finalization paused because storage tier is Red."
-                        : "Segment MP4 finalization failed after rollover.",
-                    finalizationError,
+                    IsLowStoragePauseError(finalizationError) || IsShutdownFinalizationPauseError(finalizationError)
+                        ? "Segment MP4 finalization was paused and will resume automatically."
+                        : !string.IsNullOrWhiteSpace(mediaValidationError)
+                            ? "Unexpected recorder exit produced a short fragment; it was kept locally and excluded from automatic upload."
+                            : "Segment MP4 finalization failed after rollover.",
+                    warningDetail,
                     session.LiveRoomId,
                     session.Id,
                     recordTask.Id);
@@ -1698,6 +1988,7 @@ public sealed partial class FfmpegService
 
             var recordTask = await dbContext.RecordTasks
                 .Include(item => item.RecordSession)
+                .ThenInclude(item => item!.RecordTasks)
                 .Include(item => item.LiveRoom)
                 .Include(item => item.Result)
                 .FirstOrDefaultAsync(item => item.Id == recordTaskId);
@@ -1716,22 +2007,25 @@ public sealed partial class FfmpegService
                 return;
             }
 
-            var recorderOutputPath = ResolveManualFinalizeSourcePath(recordTask, session);
-            if (!File.Exists(recorderOutputPath))
+            var recorderOutputPaths = ResolveManualFinalizeSourcePaths(recordTask, session);
+            if (recorderOutputPaths.Count == 0)
             {
                 ClearPostProcessState(recordTaskId);
                 await logService.WriteAsync(
                     SystemLogLevel.Warning,
                     "FFmpeg",
                     "Manual MP4 finalization was skipped because the intermediate file was missing.",
-                    recorderOutputPath,
+                    GetRecorderSegmentsManifestPath(finalOutputPath),
                     recordTask.LiveRoomId,
                     recordTask.RecordSessionId,
                     recordTask.Id);
                 return;
             }
 
-            await WaitForFileToStabilizeAsync(recorderOutputPath, CancellationToken.None);
+            foreach (var recorderOutputPath in recorderOutputPaths)
+            {
+                await WaitForFileToStabilizeAsync(recorderOutputPath, CancellationToken.None);
+            }
 
             var settings = await settingsService.GetAsync();
             var endedAt = recordTask.EndedAt ?? DateTimeOffset.UtcNow;
@@ -1743,21 +2037,30 @@ public sealed partial class FfmpegService
                 session,
                 recordTask,
                 durationSeconds,
-                [recorderOutputPath]);
+                recorderOutputPaths);
 
             var effectiveOutputPath = finalizationResult.OutputPath;
             var finalizationError = finalizationResult.ErrorMessage;
             var fileSize = CalculateFileSize(effectiveOutputPath);
+            var mediaValidation = await ValidateMediaArtifactAsync(
+                effectiveOutputPath,
+                session.OutputFormat,
+                CancellationToken.None);
+            durationSeconds = mediaValidation.DurationSeconds;
             var danmakuPath = recordTask.Result?.DanmakuFilePath ?? GuessDanmakuPath(recordTask.OutputFilePath);
             var danmakuMessageCount = recordTask.Result?.DanmakuMessageCount ?? CountDanmakuMessages(danmakuPath);
 
-            if (IsLowStoragePauseError(finalizationError))
+            if (IsLowStoragePauseError(finalizationError) || IsShutdownFinalizationPauseError(finalizationError))
             {
                 recordTask.MarkProcessing(finalizationError, endedAt);
             }
             else if (string.IsNullOrWhiteSpace(finalizationError))
             {
-                if (recordTask.Status == RecordTaskStatus.Stopped)
+                if (!mediaValidation.IsValid)
+                {
+                    recordTask.MarkFailed(mediaValidation.ErrorMessage!, endedAt, durationSeconds);
+                }
+                else if (recordTask.Status == RecordTaskStatus.Stopped)
                 {
                     recordTask.MarkStopped(endedAt, durationSeconds);
                 }
@@ -1772,7 +2075,7 @@ public sealed partial class FfmpegService
             }
             else
             {
-                recordTask.MarkFailed(finalizationError, endedAt);
+                recordTask.MarkFailed(finalizationError, endedAt, durationSeconds);
             }
 
             await UpsertRecordResultAsync(
@@ -1783,23 +2086,24 @@ public sealed partial class FfmpegService
                 durationSeconds,
                 danmakuPath,
                 danmakuMessageCount,
-                endedAt);
+                endedAt,
+                mediaValidatedForDispatch: mediaValidation.IsValid);
+
+            if (recordTask.Status == RecordTaskStatus.Completed &&
+                session.Status == RecordSessionStatus.Stopped &&
+                session.RecordTasks.All(static task =>
+                    task.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped))
+            {
+                session.MarkCompleted(endedAt);
+            }
 
             await dbContext.SaveChangesAsync();
 
-            if (recordTask.Status == RecordTaskStatus.Completed)
+            if ((recordTask.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped) &&
+                HasUsableOutput(effectiveOutputPath, fileSize))
             {
-                var recordResult = await LoadRecordResultAsync(dbContext, recordTask.Id);
-                var eventScriptService = scope.ServiceProvider.GetRequiredService<IEventScriptService>();
-                await eventScriptService.RunSegmentCompletedAsync(
-                    recordTask.LiveRoom,
-                    session,
-                    recordTask,
-                    recordResult,
-                    effectiveOutputPath,
-                    endedAt);
-                var recordUploadService = scope.ServiceProvider.GetRequiredService<RecordUploadService>();
-                await recordUploadService.TryAutoUploadTaskAsync(recordTask.Id, CancellationToken.None);
+                var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+                await completionDispatchService.TryDispatchTaskAsync(recordTask.Id, CancellationToken.None);
             }
 
             await logService.WriteAsync(
@@ -1859,10 +2163,8 @@ public sealed partial class FfmpegService
             string? selectedVideoCodec,
             StreamInputHeaders? inputHeaders,
             RecordingExecutionSettings recordingSettings,
-            FfmpegInputOptionProfile inputOptionProfile,
-            bool hasRetriedWithCompatibilityProfile,
-            bool hasRetriedWithRefreshedStream,
-            int retryAttemptCount)
+            FfmpegRecoveryContext recoveryContext,
+            RecoveryVideoEncoderSelection recoveryVideoEncoder)
         {
             RecordSessionId = recordSessionId;
             LiveRoomId = liveRoomId;
@@ -1879,10 +2181,8 @@ public sealed partial class FfmpegService
             SelectedVideoCodec = selectedVideoCodec;
             InputHeaders = inputHeaders;
             RecordingSettings = recordingSettings;
-            InputOptionProfile = inputOptionProfile;
-            HasRetriedWithCompatibilityProfile = hasRetriedWithCompatibilityProfile;
-            HasRetriedWithRefreshedStream = hasRetriedWithRefreshedStream;
-            RetryAttemptCount = Math.Max(0, retryAttemptCount);
+            RecoveryContext = recoveryContext;
+            RecoveryVideoEncoder = recoveryVideoEncoder;
         }
 
         public Guid RecordSessionId { get; }
@@ -1900,19 +2200,26 @@ public sealed partial class FfmpegService
         public string? SelectedVideoCodec { get; }
         public StreamInputHeaders? InputHeaders { get; }
         public RecordingExecutionSettings RecordingSettings { get; }
-        public FfmpegInputOptionProfile InputOptionProfile { get; }
-        public bool HasRetriedWithCompatibilityProfile { get; }
-        public bool HasRetriedWithRefreshedStream { get; }
-        public bool HasRetriedWithAlternateProtocol { get; set; }
+        public FfmpegRecoveryContext RecoveryContext { get; }
+        public RecoveryVideoEncoderSelection RecoveryVideoEncoder { get; }
+        public FfmpegInputOptionProfile InputOptionProfile => RecoveryContext.InputOptionProfile;
+        public bool HasRetriedWithCompatibilityProfile => RecoveryContext.HasRetriedWithCompatibilityProfile;
+        public bool HasRetriedWithRefreshedStream => RecoveryContext.HasRetriedWithRefreshedStream;
+        public bool HasRetriedWithAlternateProtocol => RecoveryContext.HasRetriedWithAlternateProtocol;
+        public bool HasTimestampDiscontinuityFailure { get; private set; }
+        public bool HasTimestampMuxerFailure { get; private set; }
+        public bool HasHlsOverlongHeadersFailure { get; private set; }
         public Process? Process { get; private set; }
         public Process? CurlProcess { get; private set; }
         public int ProcessId => Process?.Id ?? 0;
         public bool CompletionRequested { get; private set; }
         public bool StopRequested { get; private set; }
+        public bool ShutdownRequested { get; private set; }
         public bool WasForceKilled { get; private set; }
         public bool HasInitializedDanmaku { get; set; }
         public bool HasOpenedFirstSegment { get; set; }
-        public int RetryAttemptCount { get; }
+        public int RetryAttemptCount => RecoveryContext.AttemptCount;
+        public DateTimeOffset? ProcessStartedAt { get; private set; }
         public StartupFailureKind StartupFailureKind { get; private set; }
         public string? LastStartupFailureLine { get; private set; }
         public SemaphoreSlim Gate { get; } = new(1, 1);
@@ -1977,11 +2284,19 @@ public sealed partial class FfmpegService
         private int RuntimeSourceFailureCount { get; set; }
         private bool RuntimeSourceFailureVerificationInProgress { get; set; }
 
-        public void AttachProcess(Process process) => Process = process;
+        public void AttachProcess(Process process)
+        {
+            Process = process;
+            ProcessStartedAt = DateTimeOffset.UtcNow;
+        }
         public void AttachCurlProcess(Process curlProcess) => CurlProcess = curlProcess;
+        public void MarkTimestampDiscontinuityFailure() => HasTimestampDiscontinuityFailure = true;
+        public void MarkTimestampMuxerFailure() => HasTimestampMuxerFailure = true;
+        public void MarkHlsOverlongHeadersFailure() => HasHlsOverlongHeadersFailure = true;
 
         public void MarkStopRequested(bool markAsCompletedOnExit)
         {
+            ShutdownRequested = false;
             if (markAsCompletedOnExit)
             {
                 CompletionRequested = true;
@@ -1994,10 +2309,18 @@ public sealed partial class FfmpegService
             }
         }
 
+        public void MarkShutdownRequested()
+        {
+            ShutdownRequested = true;
+            CompletionRequested = true;
+            StopRequested = false;
+        }
+
         public void MarkStartupFailure(StartupFailureKind kind, string line)
         {
-            if (StartupFailureKind == StartupFailureKind.InputOptionCompatibility &&
-                kind != StartupFailureKind.InputOptionCompatibility)
+            if ((StartupFailureKind == StartupFailureKind.InputOptionCompatibility ||
+                 StartupFailureKind == StartupFailureKind.HardwareEncoderUnavailable) &&
+                kind is not StartupFailureKind.InputOptionCompatibility and not StartupFailureKind.HardwareEncoderUnavailable)
             {
                 return;
             }
@@ -2105,4 +2428,12 @@ public sealed partial class FfmpegService
             Gate.Dispose();
         }
     }
+}
+
+internal enum ExitedRecordingDisposition
+{
+    Processing,
+    Stopped,
+    Completed,
+    Failed
 }

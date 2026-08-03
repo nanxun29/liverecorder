@@ -23,6 +23,7 @@ public interface IEventScriptService
         string segmentFilePath,
         DateTimeOffset occurredAt,
         bool forceRun = false,
+        Guid? eventId = null,
         CancellationToken cancellationToken = default);
 
     Task<EventScriptTestResultDto> TestAsync(

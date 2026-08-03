@@ -38,6 +38,23 @@ public interface IOpenListClient
         OpenListConnectionRequest connection,
         string taskId,
         CancellationToken cancellationToken = default);
+
+    Task<bool> TryCancelCopyTaskAsync(
+        OpenListConnectionRequest connection,
+        string taskId,
+        CancellationToken cancellationToken = default);
+
+    Task RenameAsync(
+        OpenListConnectionRequest connection,
+        string path,
+        string newName,
+        CancellationToken cancellationToken = default);
+
+    Task MoveAsync(
+        OpenListConnectionRequest connection,
+        string sourcePath,
+        string targetDirectory,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record OpenListObjectInfo(
@@ -398,6 +415,67 @@ public sealed class OpenListClient : IOpenListClient
         var status = data.TryGetProperty("status", out var statusElement) ? statusElement.GetString() ?? string.Empty : string.Empty;
         var error = data.TryGetProperty("error", out var errorElement) ? errorElement.GetString() : null;
         return new OpenListTaskInfo(id, state, progress, status, error);
+    }
+
+    public async Task<bool> TryCancelCopyTaskAsync(
+        OpenListConnectionRequest connection,
+        string taskId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(taskId))
+        {
+            return true;
+        }
+
+        var encodedTaskId = Uri.EscapeDataString(taskId.Trim());
+        var envelope = await SendAuthorizedAsync(
+            connection,
+            () => new HttpRequestMessage(HttpMethod.Post, $"/api/task/copy/cancel?tid={encodedTaskId}"),
+            cancellationToken);
+        return envelope.Code == 200 || envelope.Code == 404 || ContainsAny(envelope.Message, "not found", "finished");
+    }
+
+    public async Task RenameAsync(
+        OpenListConnectionRequest connection,
+        string path,
+        string newName,
+        CancellationToken cancellationToken = default)
+    {
+        path = NormalizePath(path);
+        if (string.IsNullOrWhiteSpace(newName) || newName.Contains('/') || newName.Contains('\\'))
+        {
+            throw new InvalidOperationException("OpenList 新文件名无效。");
+        }
+
+        var envelope = await SendAuthorizedAsync(
+            connection,
+            () => CreateJsonRequest(HttpMethod.Post, "/api/fs/rename", new { path, name = newName.Trim() }),
+            cancellationToken);
+        EnsureSuccess(envelope, $"OpenList rename '{path}'");
+    }
+
+    public async Task MoveAsync(
+        OpenListConnectionRequest connection,
+        string sourcePath,
+        string targetDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        sourcePath = NormalizePath(sourcePath);
+        targetDirectory = NormalizePath(targetDirectory);
+        var envelope = await SendAuthorizedAsync(
+            connection,
+            () => CreateJsonRequest(
+                HttpMethod.Post,
+                "/api/fs/move",
+                new
+                {
+                    src_dir = GetDirectoryName(sourcePath),
+                    dst_dir = targetDirectory,
+                    names = new[] { GetFileName(sourcePath) },
+                    overwrite = false
+                }),
+            cancellationToken);
+        EnsureSuccess(envelope, $"OpenList move '{sourcePath}' to '{targetDirectory}'");
     }
 
     public static string NormalizeBaseUrl(string baseUrl)

@@ -1,5 +1,5 @@
 ﻿﻿<script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
 import { Bell, Connection, VideoCamera } from "@element-plus/icons-vue";
@@ -22,6 +22,7 @@ import type {
   RecordArtifactUploadBatchResult,
   RecordArtifactUploadItemResult,
   RecordSession,
+  RecordSessionListResponse,
   RecordTask
 } from "@/types";
 import {
@@ -68,14 +69,26 @@ const selectedTaskMap = ref<Record<string, RecordTask>>({});
 const realtimeConnected = ref(false);
 const realtimeError = ref("");
 const { isMobile } = useViewport();
+const sessionSearch = ref("");
+const sessionState = ref("all");
+const currentPage = ref(1);
+const pageSize = computed(() => isMobile.value ? 12 : 20);
+const totalCount = ref(0);
+const totalSessionCount = ref(0);
+const activeSessionCount = ref(0);
+const totalTaskCount = ref(0);
+const totalDanmakuCount = ref(0);
+const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
 
 let sessionsEventSource: EventSource | null = null;
 let cleanupPollTimer: number | null = null;
+let searchTimer: number | null = null;
+let activeRequest: AbortController | null = null;
+let requestSerial = 0;
+let appMain: HTMLElement | null = null;
 
 const selectedTasks = computed(() => Object.values(selectedTaskMap.value));
-const activeSessionCount = computed(() => sessions.value.filter((item) => isActiveStatus(item.status)).length);
-const totalTaskCount = computed(() => sessions.value.reduce((sum, item) => sum + item.tasks.length, 0));
-const totalDanmakuCount = computed(() => sessions.value.reduce((sum, item) => sum + item.totalDanmakuMessageCount, 0));
+const filteredSessions = computed(() => sessions.value);
 const selectedSessionCount = computed(() => selectedSessionIds.value.length);
 const mixedSelectionLabel = computed(() => {
   const parts = [];
@@ -285,23 +298,28 @@ function applySessionsSnapshot(
     resetSelection?: boolean;
   }
 ) {
-  const nextSessionIds = new Set(data.map((item) => item.id));
+  const previousById = new Map(sessions.value.map((item) => [item.id, item]));
+  const mergedData = data.map((item) => {
+    const previous = previousById.get(item.id);
+    return previous && JSON.stringify(previous) === JSON.stringify(item) ? previous : item;
+  });
+  const nextSessionIds = new Set(mergedData.map((item) => item.id));
   const nextTaskMap = new Map<string, RecordTask>();
 
-  data.forEach((session) => {
+  mergedData.forEach((session) => {
     session.tasks.forEach((task) => {
       nextTaskMap.set(task.id, task);
     });
   });
 
-  sessions.value = data;
+  sessions.value = mergedData;
 
   if (options?.resetPanels || activeSessionPanels.value.length === 0) {
-    activeSessionPanels.value = data.slice(0, 4).map((item) => item.id);
+    activeSessionPanels.value = mergedData.slice(0, 4).map((item) => item.id);
   } else {
     activeSessionPanels.value = activeSessionPanels.value.filter((sessionId) => nextSessionIds.has(sessionId));
-    if (activeSessionPanels.value.length === 0 && data.length > 0) {
-      activeSessionPanels.value = data.slice(0, 4).map((item) => item.id);
+    if (activeSessionPanels.value.length === 0 && mergedData.length > 0) {
+      activeSessionPanels.value = mergedData.slice(0, 4).map((item) => item.id);
     }
   }
 
@@ -323,27 +341,106 @@ function applySessionsSnapshot(
   );
 }
 
-async function loadSessions(options?: { resetPanels?: boolean; resetSelection?: boolean }) {
-  loading.value = true;
-  loadError.value = "";
+async function loadSessions(options: {
+  resetPanels?: boolean;
+  resetSelection?: boolean;
+  background?: boolean;
+  preserveScroll?: boolean;
+  cancelPrevious?: boolean;
+} = {}) {
+  if (activeRequest && !options.cancelPrevious) {
+    return;
+  }
+
+  activeRequest?.abort();
+  const controller = new AbortController();
+  activeRequest = controller;
+  const serial = ++requestSerial;
+  const background = options.background === true;
+  const scrollTop = appMain?.scrollTop ?? 0;
+  if (!background) {
+    loading.value = true;
+    loadError.value = "";
+  }
 
   try {
-    const { data } = await apiClient.get<RecordSession[]>("/record-sessions");
-    applySessionsSnapshot(data, {
+    const params: Record<string, string | number> = {
+      skip: (currentPage.value - 1) * pageSize.value,
+      take: pageSize.value,
+      state: sessionState.value
+    };
+    const search = sessionSearch.value.trim();
+    if (search) {
+      params.search = search;
+    }
+
+    const { data } = await apiClient.get<RecordSessionListResponse>("/record-sessions/page", {
+      params,
+      signal: controller.signal
+    });
+    if (serial !== requestSerial) {
+      return;
+    }
+
+    const maxPage = Math.max(1, Math.ceil(data.totalCount / pageSize.value));
+    if (currentPage.value > maxPage) {
+      currentPage.value = maxPage;
+      queueMicrotask(() => void loadSessions({ ...options, cancelPrevious: true }));
+      return;
+    }
+
+    applySessionsSnapshot(data.items, {
       resetPanels: options?.resetPanels ?? true,
       resetSelection: options?.resetSelection ?? true
     });
+    totalCount.value = data.totalCount;
+    totalSessionCount.value = data.totalSessionCount;
+    activeSessionCount.value = data.activeSessionCount;
+    totalTaskCount.value = data.totalTaskCount;
+    totalDanmakuCount.value = data.totalDanmakuCount;
     markBackendAvailable();
+    await nextTick();
+    if (options.preserveScroll && appMain) {
+      appMain.scrollTop = scrollTop;
+    }
   } catch (error) {
+    if (controller.signal.aborted) {
+      return;
+    }
     loadError.value = getApiErrorMessage(error, "录制会话加载失败，请稍后重试。");
   } finally {
-    loading.value = false;
+    if (serial === requestSerial) {
+      activeRequest = null;
+      loading.value = false;
+    }
   }
+}
+
+function handlePageChange(page: number) {
+  currentPage.value = page;
+  void loadSessions({ cancelPrevious: true, resetPanels: true, resetSelection: true }).then(() => {
+    document.querySelector(".sessions-card")?.scrollIntoView({ block: "start" });
+  });
+}
+
+function scheduleSearchReload() {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer);
+  }
+
+  searchTimer = window.setTimeout(() => {
+    currentPage.value = 1;
+    void loadSessions({ cancelPrevious: true, resetPanels: true, resetSelection: true });
+  }, 300);
 }
 
 function connectRealtimeUpdates() {
   if (typeof window === "undefined" || typeof EventSource === "undefined") {
     realtimeError.value = "当前浏览器不支持实时更新，仍可手动刷新列表。";
+    return;
+  }
+
+  if (document.visibilityState !== "visible") {
     return;
   }
 
@@ -368,18 +465,13 @@ function connectRealtimeUpdates() {
     markBackendAvailable();
   };
 
-  sessionsEventSource.addEventListener("sessions", (event) => {
-    try {
-      const nextSessions = JSON.parse((event as MessageEvent<string>).data) as RecordSession[];
-      applySessionsSnapshot(nextSessions, { resetPanels: false, resetSelection: false });
-      realtimeConnected.value = true;
-      realtimeError.value = "";
-      loadError.value = "";
-      markBackendAvailable();
-    } catch {
-      realtimeConnected.value = false;
-      realtimeError.value = "实时更新数据解析失败，已保留手动刷新入口。";
-    }
+  sessionsEventSource.addEventListener("refresh", () => {
+    void loadSessions({
+      background: true,
+      preserveScroll: true,
+      resetPanels: false,
+      resetSelection: false
+    });
   });
 
   sessionsEventSource.onerror = () => {
@@ -396,6 +488,20 @@ function closeRealtimeUpdates() {
 
   sessionsEventSource.close();
   sessionsEventSource = null;
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === "visible") {
+    void loadSessions({
+      background: true,
+      preserveScroll: true,
+      resetPanels: false,
+      resetSelection: false
+    }).finally(connectRealtimeUpdates);
+    return;
+  }
+
+  closeRealtimeUpdates();
 }
 
 function persistCleanupOperationId(id: string | null) {
@@ -840,8 +946,20 @@ function formatFileSize(bytes?: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
+watch(sessionSearch, scheduleSearchReload);
+watch(sessionState, () => {
+  currentPage.value = 1;
+  void loadSessions({ cancelPrevious: true, resetPanels: true, resetSelection: true });
+});
+watch(pageSize, () => {
+  currentPage.value = 1;
+  void loadSessions({ cancelPrevious: true, resetPanels: true, resetSelection: true });
+});
+
 onMounted(async () => {
-  await loadSessions();
+  appMain = document.querySelector<HTMLElement>(".app-main");
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  await loadSessions({ cancelPrevious: true });
   await restoreCleanupTracking();
   connectRealtimeUpdates();
 });
@@ -849,6 +967,11 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   closeRealtimeUpdates();
   stopCleanupPolling();
+  activeRequest?.abort();
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer);
+  }
 });
 </script>
 
@@ -918,7 +1041,7 @@ onBeforeUnmount(() => {
 
     <div class="record-ops-grid">
       <div class="stats-grid">
-        <MetricCard label="录制会话" :value="sessions.length" description="按整场直播聚合的录制会话数" :icon="VideoCamera" />
+        <MetricCard label="录制会话" :value="totalSessionCount" description="按整场直播聚合的录制会话数" :icon="VideoCamera" />
         <MetricCard label="活跃会话" :value="activeSessionCount" description="启动中、录制中、停止中、处理中" :icon="Connection" />
         <MetricCard label="分片任务" :value="totalTaskCount" description="包含单文件模式下的唯一任务" :icon="Bell" />
         <MetricCard label="弹幕事件" :value="totalDanmakuCount" description="累计写入 XML 的事件总数" :icon="Bell" />
@@ -945,28 +1068,39 @@ onBeforeUnmount(() => {
           >
             删除已选会话{{ selectedSessionCount > 0 ? `（${selectedSessionCount}）` : "" }}
           </el-button>
-          <el-button plain :loading="deleting" @click="openConditionalDeleteDialog">
-            按条件清理
-          </el-button>
-          <el-button plain :loading="deleting" @click="openDeleteEmptySessionsDialog">
-            清理无分片会话
-          </el-button>
-          <el-button plain :loading="deleting" @click="openDeleteMissingFileTasksDialog">
-            清理无文件分片
-          </el-button>
+          <el-dropdown trigger="click">
+            <el-button plain :loading="deleting">清理工具</el-button>
+            <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item @click="openConditionalDeleteDialog">按条件清理</el-dropdown-item>
+              <el-dropdown-item @click="openDeleteEmptySessionsDialog">清理无分片会话</el-dropdown-item>
+              <el-dropdown-item @click="openDeleteMissingFileTasksDialog">清理无文件分片</el-dropdown-item>
+            </el-dropdown-menu></template>
+          </el-dropdown>
         </div>
       </div>
 
+      <div class="list-filterbar">
+        <el-input v-model="sessionSearch" clearable placeholder="搜索直播间、Room ID、会话、任务或文件路径" />
+        <el-select v-model="sessionState" aria-label="录制会话状态筛选">
+          <el-option label="全部状态" value="all" />
+          <el-option label="进行中" value="active" />
+          <el-option label="已完成" value="completed" />
+          <el-option label="失败" value="failed" />
+          <el-option label="已停止" value="stopped" />
+        </el-select>
+        <span class="list-filterbar__count">当前页 {{ filteredSessions.length }} / 共 {{ totalCount }}</span>
+      </div>
+
       <EmptyState
-        v-if="!loading && sessions.length === 0"
-        title="暂无录制任务"
-        description="当前筛选条件下没有可展示内容"
+        v-if="!loading && filteredSessions.length === 0"
+        :title="totalSessionCount === 0 ? '暂无录制任务' : '没有匹配的录制会话'"
+        :description="totalSessionCount === 0 ? '录制开始后，会话会显示在这里。' : '请调整搜索词或状态筛选。'"
         action-text="刷新列表"
         @action="loadSessions()"
       />
 
       <div v-else-if="isMobile" class="data-card-list session-card-list">
-        <article v-for="session in sessions" :key="session.id" class="data-card session-card">
+        <article v-for="session in filteredSessions" :key="session.id" class="data-card session-card">
           <div class="data-card__header">
             <div>
               <div class="data-card__title">{{ session.liveRoomTitle }}</div>
@@ -1002,23 +1136,15 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="data-card__actions">
-            <el-button size="small" @click.stop="openSessionDetail(session)">查看会话</el-button>
-            <el-button size="small" :loading="uploadingSessionId === session.id" @click.stop="uploadSession(session)">
-              上传会话
-            </el-button>
-            <el-button
-              v-if="isActiveStatus(session.status)"
-              size="small"
-              type="danger"
-              plain
-              :loading="stoppingSessionId === session.id"
-              @click.stop="stopSession(session)"
-            >
-              停止会话
-            </el-button>
-            <el-button size="small" type="danger" plain :loading="deleting" @click.stop="openDeleteSessionDialog([session.id])">
-              删除会话
-            </el-button>
+            <el-button size="small" type="primary" @click.stop="openSessionDetail(session)">查看</el-button>
+            <el-dropdown trigger="click" @click.stop>
+              <el-button size="small">更多</el-button>
+              <template #dropdown><el-dropdown-menu>
+                <el-dropdown-item :disabled="uploadingSessionId === session.id" @click="uploadSession(session)">上传会话</el-dropdown-item>
+                <el-dropdown-item v-if="isActiveStatus(session.status)" :disabled="stoppingSessionId === session.id" @click="stopSession(session)">停止会话</el-dropdown-item>
+                <el-dropdown-item divided class="danger-menu-item" :disabled="deleting" @click="openDeleteSessionDialog([session.id])">删除会话</el-dropdown-item>
+              </el-dropdown-menu></template>
+            </el-dropdown>
           </div>
 
           <div class="session-card__tasks">
@@ -1067,33 +1193,15 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="data-card__actions">
-                <el-button size="small" @click="openDetail(task)">详情</el-button>
-                <el-button
-                  v-if="canTriggerSegmentCompleted(task)"
-                  size="small"
-                  :loading="triggeringSegmentCompletedTaskId === task.id"
-                  @click="triggerSegmentCompleted(task)"
-                >
-                  触发完成事件
-                </el-button>
-                <el-button
-                  v-if="isDeletableTask(task)"
-                  size="small"
-                  :loading="uploadingTaskId === task.id"
-                  @click="uploadTask(task)"
-                >
-                  上传
-                </el-button>
-                <el-button
-                  v-if="isDeletableTask(task)"
-                  size="small"
-                  type="danger"
-                  plain
-                  :loading="deleting"
-                  @click="openDeleteTaskDialog([task.id])"
-                >
-                  删除
-                </el-button>
+                <el-button size="small" type="primary" @click="openDetail(task)">查看</el-button>
+                <el-dropdown trigger="click">
+                  <el-button size="small">更多</el-button>
+                  <template #dropdown><el-dropdown-menu>
+                    <el-dropdown-item v-if="canTriggerSegmentCompleted(task)" :disabled="triggeringSegmentCompletedTaskId === task.id" @click="triggerSegmentCompleted(task)">触发完成事件</el-dropdown-item>
+                    <el-dropdown-item v-if="isDeletableTask(task)" :disabled="uploadingTaskId === task.id" @click="uploadTask(task)">上传</el-dropdown-item>
+                    <el-dropdown-item v-if="isDeletableTask(task)" divided class="danger-menu-item" :disabled="deleting" @click="openDeleteTaskDialog([task.id])">删除</el-dropdown-item>
+                  </el-dropdown-menu></template>
+                </el-dropdown>
               </div>
             </article>
           </div>
@@ -1102,7 +1210,7 @@ onBeforeUnmount(() => {
 
       <el-collapse v-else v-model="activeSessionPanels" class="session-collapse">
         <el-collapse-item
-          v-for="session in sessions"
+          v-for="session in filteredSessions"
           :key="session.id"
           :name="session.id"
           class="session-panel"
@@ -1157,29 +1265,15 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="session-actions">
-              <el-button @click.stop="openSessionDetail(session)">
-                查看会话
-              </el-button>
-              <el-button :loading="uploadingSessionId === session.id" @click.stop="uploadSession(session)">
-                上传会话
-              </el-button>
-              <el-button
-                v-if="isActiveStatus(session.status)"
-                type="danger"
-                plain
-                :loading="stoppingSessionId === session.id"
-                @click.stop="stopSession(session)"
-              >
-                停止会话
-              </el-button>
-              <el-button
-                type="danger"
-                plain
-                :loading="deleting"
-                @click.stop="openDeleteSessionDialog([session.id])"
-              >
-                删除会话
-              </el-button>
+              <el-button type="primary" @click.stop="openSessionDetail(session)">查看会话</el-button>
+              <el-dropdown trigger="click" @click.stop>
+                <el-button>更多操作</el-button>
+                <template #dropdown><el-dropdown-menu>
+                  <el-dropdown-item :disabled="uploadingSessionId === session.id" @click="uploadSession(session)">上传会话</el-dropdown-item>
+                  <el-dropdown-item v-if="isActiveStatus(session.status)" :disabled="stoppingSessionId === session.id" @click="stopSession(session)">停止会话</el-dropdown-item>
+                  <el-dropdown-item divided class="danger-menu-item" :disabled="deleting" @click="openDeleteSessionDialog([session.id])">删除会话</el-dropdown-item>
+                </el-dropdown-menu></template>
+              </el-dropdown>
             </div>
 
             <div class="tasks-table-shell">
@@ -1253,46 +1347,19 @@ onBeforeUnmount(() => {
                   </template>
                 </el-table-column>
 
-                <el-table-column label="操作" width="320">
+                <el-table-column label="操作" width="170" fixed="right">
                   <template #default="{ row }">
                     <div class="task-actions-cell">
-                      <el-button size="small" @click="openDetail(row)">详情</el-button>
-                      <el-button
-                        v-if="canTriggerSegmentCompleted(row)"
-                        size="small"
-                        :loading="triggeringSegmentCompletedTaskId === row.id"
-                        @click="triggerSegmentCompleted(row)"
-                      >
-                        触发事件
-                      </el-button>
-                      <el-button
-                        v-if="isDeletableTask(row)"
-                        size="small"
-                        :loading="uploadingTaskId === row.id"
-                        @click="uploadTask(row)"
-                      >
-                        上传
-                      </el-button>
-                      <el-button
-                        v-if="isActiveStatus(row.status) && session.activeSegmentIndex === row.segmentIndex"
-                        size="small"
-                        type="danger"
-                        plain
-                        :loading="stoppingSessionId === session.id"
-                        @click="stopSession(session)"
-                      >
-                        停止
-                      </el-button>
-                      <el-button
-                        v-if="isDeletableTask(row)"
-                        size="small"
-                        type="danger"
-                        plain
-                        :loading="deleting"
-                        @click="openDeleteTaskDialog([row.id])"
-                      >
-                        删除
-                      </el-button>
+                      <el-button size="small" type="primary" @click="openDetail(row)">查看</el-button>
+                      <el-dropdown trigger="click">
+                        <el-button size="small">更多</el-button>
+                        <template #dropdown><el-dropdown-menu>
+                          <el-dropdown-item v-if="canTriggerSegmentCompleted(row)" :disabled="triggeringSegmentCompletedTaskId === row.id" @click="triggerSegmentCompleted(row)">触发完成事件</el-dropdown-item>
+                          <el-dropdown-item v-if="isDeletableTask(row)" :disabled="uploadingTaskId === row.id" @click="uploadTask(row)">上传</el-dropdown-item>
+                          <el-dropdown-item v-if="isActiveStatus(row.status) && session.activeSegmentIndex === row.segmentIndex" :disabled="stoppingSessionId === session.id" @click="stopSession(session)">停止会话</el-dropdown-item>
+                          <el-dropdown-item v-if="isDeletableTask(row)" divided class="danger-menu-item" :disabled="deleting" @click="openDeleteTaskDialog([row.id])">删除</el-dropdown-item>
+                        </el-dropdown-menu></template>
+                      </el-dropdown>
                     </div>
                   </template>
                 </el-table-column>
@@ -1301,6 +1368,17 @@ onBeforeUnmount(() => {
           </div>
         </el-collapse-item>
       </el-collapse>
+
+      <div v-if="totalCount > pageSize" class="session-pagination">
+        <el-pagination
+          background
+          layout="prev, pager, next"
+          :current-page="currentPage"
+          :page-size="pageSize"
+          :page-count="totalPages"
+          @current-change="handlePageChange"
+        />
+      </div>
     </el-card>
 
     <el-dialog
@@ -1531,6 +1609,12 @@ onBeforeUnmount(() => {
   padding-top: 18px;
 }
 
+.session-pagination {
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
+}
+
 .toolbar-row {
   display: flex;
   align-items: flex-start;
@@ -1693,7 +1777,6 @@ onBeforeUnmount(() => {
 
 .nested-table {
   border-radius: 12px;
-  min-width: 1220px;
 }
 
 .nested-table :deep(.el-table__cell) {

@@ -119,6 +119,7 @@ public sealed class CleanupOperationCoordinator
                 new RetentionCleanupOperationFilters
                 {
                     RetentionDays = settings.RetentionDays,
+                    RequireUploadSuccess = settings.RetentionRequireUploadSuccess,
                     VideoFileCondition = settings.RetentionVideoFileCondition,
                     TaskStatuses = settings.RetentionTaskStatuses
                 },

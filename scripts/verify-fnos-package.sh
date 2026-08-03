@@ -73,21 +73,25 @@ if awk '
 fi
 
 grep -q '^server/wwwroot/index.html$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/usr/lib/postgresql/15/bin/postgres$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/usr/lib/postgresql/15/bin/initdb$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/usr/lib/postgresql/15/bin/pg_ctl$' "$WORK_DIR/app-files.txt"
-grep -q '^runtime/usr/share/postgresql/15/postgresql.conf.sample$' "$WORK_DIR/app-files.txt"
 grep -q '^ui/config$' "$WORK_DIR/app-files.txt"
 grep -q '^ui/images/icon_64.png$' "$WORK_DIR/app-files.txt"
 
 if [ "$appname" = "liverecorder" ]; then
     grep -q '^server/LiveRecorder.WebApi$' "$WORK_DIR/app-files.txt"
     grep -q '^server/Platforms/Douyin/Signing/sign-xbogus.js$' "$WORK_DIR/app-files.txt"
-    grep -q '^runtime/bin/node$' "$WORK_DIR/app-files.txt"
     grep -q '^runtime/bin/curl$' "$WORK_DIR/app-files.txt"
     grep -q '^runtime/etc/ssl/certs/ca-certificates.crt$' "$WORK_DIR/app-files.txt"
+    test "$(manifest_value install_dep_apps)" = "nxsir.postgresql:nodejs_v22"
+    if grep -Eq '^runtime/(bin/node|usr/(lib|share)/postgresql/|lib/(libLLVM|libz3))' "$WORK_DIR/app-files.txt"; then
+        printf 'Live Recorder must use shared PostgreSQL and the fnOS nodejs_v22 dependency\n' >&2
+        exit 1
+    fi
 else
     grep -q '^server/PostgresService.WebApi$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/usr/lib/postgresql/15/bin/postgres$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/usr/lib/postgresql/15/bin/initdb$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/usr/lib/postgresql/15/bin/pg_ctl$' "$WORK_DIR/app-files.txt"
+    grep -q '^runtime/usr/share/postgresql/15/postgresql.conf.sample$' "$WORK_DIR/app-files.txt"
     grep -q '^runtime/usr/lib/postgresql/15/lib/vector.so$' "$WORK_DIR/app-files.txt"
     grep -q '^runtime/usr/share/postgresql/15/extension/vector.control$' "$WORK_DIR/app-files.txt"
 fi

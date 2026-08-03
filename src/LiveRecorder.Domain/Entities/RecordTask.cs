@@ -138,12 +138,18 @@ public class RecordTask
         UpdatedAt = endedAt;
     }
 
-    public void MarkFailed(string errorMessage, DateTimeOffset endedAt)
+    public void MarkFailed(string errorMessage, DateTimeOffset endedAt) =>
+        MarkFailed(
+            errorMessage,
+            endedAt,
+            StartedAt.HasValue ? Math.Max(0, (endedAt - StartedAt.Value).TotalSeconds) : null);
+
+    public void MarkFailed(string errorMessage, DateTimeOffset endedAt, double? durationSeconds)
     {
         Status = RecordTaskStatus.Failed;
         ErrorMessage = errorMessage;
         EndedAt = endedAt;
-        DurationSeconds = StartedAt.HasValue ? Math.Max(0, (endedAt - StartedAt.Value).TotalSeconds) : null;
+        DurationSeconds = durationSeconds;
         RecorderProcessId = null;
         UpdatedAt = endedAt;
     }

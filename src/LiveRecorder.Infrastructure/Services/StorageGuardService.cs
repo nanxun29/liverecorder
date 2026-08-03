@@ -15,77 +15,92 @@ public sealed class StorageGuardService : IStorageGuardService
     }
 
     public StorageGuardResult CheckCanStartOrResume(SystemSettingsDto settings, long additionalRequiredBytes = 0) =>
-        Check(settings, Math.Max(settings.PauseRecordingWhenFreeSpaceBelowMegabytes, settings.ResumeRecordingWhenFreeSpaceAboveMegabytes), additionalRequiredBytes);
+        Check(
+            settings,
+            Math.Max(settings.PauseRecordingWhenFreeSpaceBelowMegabytes, settings.ResumeRecordingWhenFreeSpaceAboveMegabytes),
+            additionalRequiredBytes);
 
     public StorageGuardResult CheckShouldPause(SystemSettingsDto settings) =>
         Check(settings, settings.PauseRecordingWhenFreeSpaceBelowMegabytes, additionalRequiredBytes: 0);
 
+    public StorageGuardResult CheckCanFinalize(SystemSettingsDto settings, long estimatedTemporaryBytes) =>
+        Check(settings, settings.PauseRecordingWhenFreeSpaceBelowMegabytes, Math.Max(0, estimatedTemporaryBytes));
+
     private StorageGuardResult Check(SystemSettingsDto settings, int freeSpaceThresholdMegabytes, long additionalRequiredBytes)
     {
-        if (!settings.EnableStorageGuard)
-        {
-            return new StorageGuardResult(false, true, ResolveOutputRoot(settings.OutputRoot), long.MaxValue, 0, "Storage guard is disabled.")
-            {
-                Tier = StorageTier.Green,
-                UsagePercent = 0
-            };
-        }
-
-        var checkedPath = ResolveOutputRoot(settings.OutputRoot);
-        var thresholdBytes = Math.Max(0, freeSpaceThresholdMegabytes) * Megabyte;
-        var requiredBytes = thresholdBytes + Math.Max(0, additionalRequiredBytes);
+        var isEnabled = settings.EnableStorageGuard;
+        var pauseThresholdBytes = isEnabled
+            ? Math.Max(0, settings.PauseRecordingWhenFreeSpaceBelowMegabytes) * Megabyte
+            : 0;
+        var resumeThresholdBytes = isEnabled
+            ? Math.Max(settings.PauseRecordingWhenFreeSpaceBelowMegabytes, settings.ResumeRecordingWhenFreeSpaceAboveMegabytes) * Megabyte
+            : 0;
+        var thresholdBytes = isEnabled ? Math.Max(0, freeSpaceThresholdMegabytes) * Megabyte : 0;
+        var requiredBytes = thresholdBytes + (isEnabled ? Math.Max(0, additionalRequiredBytes) : 0);
+        var greenThreshold = Math.Clamp(settings.StorageGreenThresholdPercent, 10, 90);
+        var redThreshold = Math.Clamp(settings.StorageRedThresholdPercent, 5, greenThreshold - 5);
+        var checkedPath = settings.OutputRoot?.Trim() ?? string.Empty;
 
         try
         {
+            checkedPath = ResolveOutputRoot(settings.OutputRoot ?? string.Empty);
             var drive = new DriveInfo(Path.GetPathRoot(checkedPath) ?? checkedPath);
             var availableBytes = drive.AvailableFreeSpace;
             var totalBytes = drive.TotalSize;
             var usedBytes = Math.Max(0, totalBytes - availableBytes);
             var usagePercent = totalBytes > 0 ? (double)usedBytes / totalBytes * 100.0 : 0;
-            var freePercent = 100.0 - usagePercent;
-
-            // Determine tier using configurable thresholds
-            var greenThreshold = Math.Clamp(settings.StorageGreenThresholdPercent, 5, 90);
-            var redThreshold = Math.Clamp(settings.StorageRedThresholdPercent, 1, greenThreshold - 1);
+            var freePercent = totalBytes > 0 ? (double)availableBytes / totalBytes * 100.0 : 0;
 
             StorageTier tier;
-            if (freePercent >= greenThreshold)
-            {
-                tier = StorageTier.Green;
-            }
-            else if (freePercent >= redThreshold)
-            {
-                tier = StorageTier.Yellow;
-            }
-            else
+            if (freePercent < redThreshold || availableBytes < pauseThresholdBytes)
             {
                 tier = StorageTier.Red;
             }
-
-            var hasEnoughSpace = availableBytes >= requiredBytes;
-            var message = tier switch
+            else if (freePercent >= greenThreshold && availableBytes >= resumeThresholdBytes)
             {
-                StorageTier.Green => $"Storage is healthy. free={FormatBytes(availableBytes)} ({freePercent:F1}%), required={FormatBytes(requiredBytes)}, path={checkedPath}",
-                StorageTier.Yellow => $"Storage is low. free={FormatBytes(availableBytes)} ({freePercent:F1}%), required={FormatBytes(requiredBytes)}, path={checkedPath}. New recordings paused, existing recordings continue.",
-                StorageTier.Red => $"Storage is critically low. free={FormatBytes(availableBytes)} ({freePercent:F1}%), required={FormatBytes(requiredBytes)}, path={checkedPath}. All recordings paused, uploads continue.",
+                tier = StorageTier.Green;
+            }
+            else
+            {
+                tier = StorageTier.Yellow;
+            }
+
+            var hasEnoughSpace = !isEnabled || availableBytes >= requiredBytes;
+            var message = !isEnabled
+                ? $"存储保护已关闭。可用={FormatBytes(availableBytes)}（{freePercent:F1}%），路径={checkedPath}"
+                : tier switch
+            {
+                StorageTier.Green => $"存储空间正常。可用={FormatBytes(availableBytes)}（{freePercent:F1}%），本次需要={FormatBytes(requiredBytes)}，路径={checkedPath}",
+                StorageTier.Yellow => $"存储空间偏低。可用={FormatBytes(availableBytes)}（{freePercent:F1}%），本次需要={FormatBytes(requiredBytes)}，路径={checkedPath}。暂停新录制，已有录制继续。",
+                StorageTier.Red => $"存储空间严重不足。可用={FormatBytes(availableBytes)}（{freePercent:F1}%），本次需要={FormatBytes(requiredBytes)}，路径={checkedPath}。暂停录制；空间足够保留安全余量时仍允许 MP4 收尾，上传继续。",
                 _ => hasEnoughSpace
-                    ? $"Storage is available. free={FormatBytes(availableBytes)}, required={FormatBytes(requiredBytes)}, path={checkedPath}"
-                    : $"Storage is below threshold. free={FormatBytes(availableBytes)}, required={FormatBytes(requiredBytes)}, path={checkedPath}"
+                    ? $"存储空间可用。可用={FormatBytes(availableBytes)}，本次需要={FormatBytes(requiredBytes)}，路径={checkedPath}"
+                    : $"存储空间低于阈值。可用={FormatBytes(availableBytes)}，本次需要={FormatBytes(requiredBytes)}，路径={checkedPath}"
             };
 
-            return new StorageGuardResult(true, hasEnoughSpace, checkedPath, availableBytes, requiredBytes, message)
+            return new StorageGuardResult(isEnabled, hasEnoughSpace, checkedPath, availableBytes, requiredBytes, message)
             {
+                IsAvailable = totalBytes > 0,
                 Tier = tier,
-                UsagePercent = Math.Round(usagePercent, 1)
+                TotalBytes = totalBytes,
+                UsedBytes = usedBytes,
+                UsagePercent = Math.Round(Math.Clamp(usagePercent, 0, 100), 1),
+                FreePercent = Math.Round(Math.Clamp(freePercent, 0, 100), 1),
+                GreenThresholdPercent = greenThreshold,
+                RedThresholdPercent = redThreshold
             };
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Storage guard failed to inspect output root {OutputRoot}", checkedPath);
-            return new StorageGuardResult(true, false, checkedPath, 0, requiredBytes, $"Unable to inspect storage path {checkedPath}: {ex.Message}")
+            return new StorageGuardResult(isEnabled, !isEnabled, checkedPath, 0, requiredBytes, $"无法检查存储路径 {checkedPath}：{ex.Message}")
             {
+                IsAvailable = false,
                 Tier = StorageTier.Red,
-                UsagePercent = 0
+                UsagePercent = 0,
+                FreePercent = 0,
+                GreenThresholdPercent = greenThreshold,
+                RedThresholdPercent = redThreshold
             };
         }
     }

@@ -1,5 +1,5 @@
 appname=nxsir.postgresql
-version=15.1.0
+version=15.1.1
 display_name=PostgreSQL 共享服务
 desc=面向 fnOS 应用的原生 PostgreSQL 15 共享数据库服务，包含 pgvector、安全凭据签发、管理面板和手动备份恢复
 platform=x86

@@ -264,6 +264,61 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.ToTable("LiveRooms", (string)null);
                 });
 
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordCompletionDispatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(4096)
+                        .HasColumnType("character varying(4096)");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RecordTaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("ScriptDispatched")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("UploadDispatched")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompletedAt", "NextAttemptAt", "CreatedAt");
+
+                    b.HasIndex("RecordTaskId")
+                        .IsUnique();
+
+                    b.ToTable("RecordCompletionDispatches", (string)null);
+                });
+
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordCompletionDispatch", b =>
+                {
+                    b.HasOne("LiveRecorder.Domain.Entities.RecordTask", "RecordTask")
+                        .WithOne()
+                        .HasForeignKey("LiveRecorder.Domain.Entities.RecordCompletionDispatch", "RecordTaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("RecordTask");
+                });
+
             modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordResult", b =>
                 {
                     b.Property<Guid>("Id")
@@ -392,7 +447,9 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("LiveRoomId");
+                    b.HasIndex("LiveRoomId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" IN (0, 1, 2, 3)");
 
                     b.ToTable("RecordSessions", (string)null);
                 });
@@ -457,7 +514,8 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("LiveRoomId");
 
-                    b.HasIndex("RecordSessionId", "SegmentIndex");
+                    b.HasIndex("RecordSessionId", "SegmentIndex")
+                        .IsUnique();
 
                     b.ToTable("RecordTasks", (string)null);
                 });
@@ -498,6 +556,9 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<DateTimeOffset?>("LastProgressAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -536,6 +597,10 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("TargetVideoPath")
                         .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("TransferTargetPath")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 

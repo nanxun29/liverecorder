@@ -61,7 +61,27 @@ public interface IRecordSessionRepository
 {
     Task<RecordSession?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<RecordSession>> GetByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<RecordSession>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<RecordSession>> ListOverviewAsync(Guid? liveRoomId, int take, CancellationToken cancellationToken = default);
+
+    Task<(IReadOnlyList<RecordSession> Items, int TotalCount)> ListPageAsync(
+        Guid? liveRoomId,
+        IReadOnlyCollection<RecordSessionStatus>? statuses,
+        string? search,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default);
+
+    Task<RecordSessionOverviewTotals> GetOverviewTotalsAsync(
+        Guid? liveRoomId = null,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyCollection<Guid>> ListActiveIdsAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyCollection<Guid>> ListActiveLiveRoomIdsAsync(CancellationToken cancellationToken = default);
 
@@ -80,6 +100,12 @@ public interface IRecordSessionRepository
     void Remove(RecordSession recordSession);
 }
 
+public sealed record RecordSessionOverviewTotals(
+    int TotalSessionCount,
+    int ActiveSessionCount,
+    int TotalTaskCount,
+    int TotalDanmakuCount);
+
 public interface IRecordResultRepository
 {
     Task<RecordResult?> GetByTaskIdAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
@@ -89,6 +115,8 @@ public interface IRecordResultRepository
     Task<int> CountPendingUploadAsync(CancellationToken cancellationToken = default);
 
     Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default);
+
+    Task<int> CountFailedArtifactAsync(CancellationToken cancellationToken = default);
 
     Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,
@@ -138,6 +166,17 @@ public interface ISystemLogRepository
 
     Task<IReadOnlyList<Guid>> ListSessionIdsWithoutTasksAsync(CancellationToken cancellationToken = default);
 }
+
+public interface IOperationsMetricsRepository
+{
+    Task<OperationsMetricsSnapshot> GetAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record OperationsMetricsSnapshot(
+    DateTimeOffset? OldestTranscodeUpdatedAt,
+    DateTimeOffset? OldestUploadProgressAt,
+    int StalledUploadCount,
+    int CleanupFailureCount);
 
 public interface IUserAccountRepository
 {

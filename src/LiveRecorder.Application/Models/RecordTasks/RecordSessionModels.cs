@@ -51,6 +51,25 @@ public sealed class RecordSessionDto
     public required IReadOnlyList<RecordTaskDto> Tasks { get; init; }
 }
 
+public sealed class RecordSessionListResponse
+{
+    public required IReadOnlyList<RecordSessionDto> Items { get; init; }
+
+    public int TotalCount { get; init; }
+
+    public int Skip { get; init; }
+
+    public int Take { get; init; }
+
+    public int TotalSessionCount { get; init; }
+
+    public int ActiveSessionCount { get; init; }
+
+    public int TotalTaskCount { get; init; }
+
+    public int TotalDanmakuCount { get; init; }
+}
+
 public sealed class RecordSessionDetailDto
 {
     public required RecordSessionDto Session { get; init; }

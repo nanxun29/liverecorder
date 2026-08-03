@@ -85,6 +85,8 @@ internal class ConditionalCleanupOperationFilters
 internal sealed class RetentionCleanupOperationFilters : ConditionalCleanupOperationFilters
 {
     public int RetentionDays { get; init; } = 30;
+
+    public bool RequireUploadSuccess { get; init; }
 }
 
 internal sealed class EmptyCleanupOperationFilters

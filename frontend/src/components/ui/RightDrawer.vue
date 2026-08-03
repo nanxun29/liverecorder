@@ -52,12 +52,16 @@ const visible = computed({
 
 <style scoped>
 :deep(.right-drawer .el-drawer__body) {
+  height: 100%;
   padding: 0;
+  overflow: hidden;
 }
 
 .right-drawer__shell {
   display: flex;
-  min-height: 100%;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   flex-direction: column;
   background: var(--surface);
 }
@@ -69,6 +73,7 @@ const visible = computed({
   gap: 16px;
   padding: 24px 24px 18px;
   border-bottom: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
 }
 
 .right-drawer__eyebrow {
@@ -100,9 +105,12 @@ const visible = computed({
 }
 
 .right-drawer__body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 20px 24px 24px;
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .right-drawer__footer {
@@ -111,5 +119,7 @@ const visible = computed({
   gap: 12px;
   padding: 16px 24px 24px;
   border-top: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
+  background: var(--surface);
 }
 </style>

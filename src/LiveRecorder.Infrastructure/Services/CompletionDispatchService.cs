@@ -1,0 +1,144 @@
+using LiveRecorder.Application.Abstractions.Scripting;
+using LiveRecorder.Domain.Enums;
+using LiveRecorder.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace LiveRecorder.Infrastructure.Services;
+
+public sealed class CompletionDispatchService
+{
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(1);
+    private readonly LiveRecorderDbContext _dbContext;
+    private readonly IEventScriptService _eventScriptService;
+    private readonly RecordUploadService _recordUploadService;
+
+    public CompletionDispatchService(
+        LiveRecorderDbContext dbContext,
+        IEventScriptService eventScriptService,
+        RecordUploadService recordUploadService)
+    {
+        _dbContext = dbContext;
+        _eventScriptService = eventScriptService;
+        _recordUploadService = recordUploadService;
+    }
+
+    public async Task<bool> TryDispatchNextAsync(CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var dispatch = await _dbContext.RecordCompletionDispatches
+            .Include(item => item.RecordTask)!.ThenInclude(task => task!.LiveRoom)
+            .Include(item => item.RecordTask)!.ThenInclude(task => task!.RecordSession)
+            .Include(item => item.RecordTask)!.ThenInclude(task => task!.Result)
+            .Where(item => item.CompletedAt == null && (!item.NextAttemptAt.HasValue || item.NextAttemptAt <= now))
+            .OrderBy(static item => item.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (dispatch is null)
+        {
+            return false;
+        }
+
+        await DispatchAsync(dispatch, cancellationToken);
+        return true;
+    }
+
+    public async Task TryDispatchTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
+    {
+        var dispatch = await _dbContext.RecordCompletionDispatches
+            .Include(item => item.RecordTask)!.ThenInclude(task => task!.LiveRoom)
+            .Include(item => item.RecordTask)!.ThenInclude(task => task!.RecordSession)
+            .Include(item => item.RecordTask)!.ThenInclude(task => task!.Result)
+            .FirstOrDefaultAsync(item => item.RecordTaskId == recordTaskId, cancellationToken);
+        if (dispatch is not null && dispatch.CompletedAt is null)
+        {
+            await DispatchAsync(dispatch, cancellationToken);
+        }
+    }
+
+    private async Task DispatchAsync(Domain.Entities.RecordCompletionDispatch dispatch, CancellationToken cancellationToken)
+    {
+        var task = dispatch.RecordTask;
+        if (task?.RecordSession is null || task.Result is null)
+        {
+            dispatch.ScheduleRetry("录制任务上下文尚未准备完成。", DateTimeOffset.UtcNow.Add(RetryDelay), DateTimeOffset.UtcNow);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        try
+        {
+            if (!dispatch.ScriptDispatched)
+            {
+                var scriptResult = await _eventScriptService.RunSegmentCompletedAsync(
+                    task.LiveRoom,
+                    task.RecordSession,
+                    task,
+                    task.Result,
+                    task.Result.FilePath,
+                    task.EndedAt ?? DateTimeOffset.UtcNow,
+                    eventId: dispatch.Id,
+                    cancellationToken: cancellationToken);
+                if (scriptResult is null || scriptResult.Success)
+                {
+                    dispatch.MarkScriptDispatched(DateTimeOffset.UtcNow);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+                else
+                {
+                    throw new InvalidOperationException(scriptResult.Message);
+                }
+            }
+
+            if (!dispatch.UploadDispatched)
+            {
+                _ = await _recordUploadService.TryAutoUploadTaskAsync(task.Id, cancellationToken);
+                dispatch.MarkUploadDispatched(DateTimeOffset.UtcNow);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            dispatch.ScheduleRetry(ex.Message, DateTimeOffset.UtcNow.Add(RetryDelay), DateTimeOffset.UtcNow);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+    }
+}
+
+public sealed class CompletionDispatchBackgroundService : BackgroundService
+{
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<CompletionDispatchBackgroundService> _logger;
+
+    public CompletionDispatchBackgroundService(
+        IServiceScopeFactory scopeFactory,
+        ILogger<CompletionDispatchBackgroundService> logger)
+    {
+        _scopeFactory = scopeFactory;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var service = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+                var processed = await service.TryDispatchNextAsync(stoppingToken);
+                await Task.Delay(processed ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromSeconds(2), stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Completion dispatch worker iteration failed.");
+                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+            }
+        }
+    }
+}

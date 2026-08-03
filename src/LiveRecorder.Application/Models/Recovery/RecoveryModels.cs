@@ -15,11 +15,17 @@ public sealed class StorageGuardStatusDto
 {
     public bool IsEnabled { get; init; }
 
+    public bool IsAvailable { get; init; }
+
     public bool HasEnoughSpace { get; init; }
 
     public required string CheckedPath { get; init; }
 
     public long AvailableBytes { get; init; }
+
+    public long TotalBytes { get; init; }
+
+    public long UsedBytes { get; init; }
 
     public long RequiredBytes { get; init; }
 
@@ -30,6 +36,12 @@ public sealed class StorageGuardStatusDto
 
     /// <summary>Disk usage percentage (0-100).</summary>
     public double UsagePercent { get; init; }
+
+    public double FreePercent { get; init; }
+
+    public double GreenThresholdPercent { get; init; }
+
+    public double RedThresholdPercent { get; init; }
 }
 
 public sealed class RecoverableLiveRoomDto
