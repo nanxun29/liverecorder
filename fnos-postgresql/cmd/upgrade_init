@@ -1,6 +1,0 @@
-#!/bin/bash
-set -eu
-
-# 当前服务固定在 PostgreSQL 15 主版本；数据目录与管理凭据位于
-# TRIM_PKGVAR，fnOS 替换不可变应用文件时无需复制。
-exit 0

@@ -255,16 +255,15 @@ docker compose up -d
 ### fnOS 原生 FPK
 
 ```bash
-./scripts/build-postgresql-fnos-package.sh
 ./scripts/build-fnos-package.sh
-./scripts/smoke-postgresql-fnos-package.sh artifacts/fnos/nxsir-postgresql-15.1.1-x86_64.fpk
 ./scripts/smoke-fnos-package.sh \
   artifacts/fnos/liverecorder-1.2.13-x86_64.fpk \
-  artifacts/fnos/nxsir-postgresql-15.1.1-x86_64.fpk
+  /path/to/nxsir-postgresql-15.1.1-x86_64.fpk
 ```
 
+- PostgreSQL 共享服务在独立仓库构建和发布：<https://gitea.nxsir.cn/nanxun/postgresqlfpk>
 - 使用 fnOS 开发者平台提供的官方 `fnpack` 构建；可通过 `FNPACK=/path/to/fnpack` 指定工具路径
-- 两个 FPK 都是 x86_64 原生应用，不依赖 Docker
+- Live Recorder 与 PostgreSQL 共享服务分别构建为 x86_64 原生 FPK，均不依赖 Docker
 - Live Recorder 直接依赖 `nxsir.postgresql` 和商店版 `nodejs_v22`；fnOS 会通过 `install_dep_apps` 检查并启用依赖
 - PostgreSQL 共享服务只监听 `127.0.0.1:15432`，独立管理界面默认端口为 `15433`
 - 每个应用经回环接入 API 获得独立数据库、独立 SCRAM 角色和随机密码；支持 pgvector
@@ -279,7 +278,7 @@ docker compose up -d
 - 录制文件默认保存在 fnOS 共享目录 `liverecorder/records`；可在“设置 → 录制 → 输出根目录”修改
 
 更完整的安装、端口与凭据说明见 [docs/postgresql-migration.md](docs/postgresql-migration.md)。
-其他 fnOS 应用接入共享数据库时，请直接参考 [docs/fnos-postgresql-client-integration.md](docs/fnos-postgresql-client-integration.md)。
+其他 fnOS 应用接入共享数据库时，请参考独立仓库的 [fnOS PostgreSQL 共享服务接入指南](https://gitea.nxsir.cn/nanxun/postgresqlfpk/src/branch/main/docs/fnos-postgresql-client-integration.md)。
 
 ## 验证
 

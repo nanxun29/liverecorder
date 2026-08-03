@@ -22,7 +22,6 @@
     <ProjectReference Include="..\..\src\LiveRecorder.Application\LiveRecorder.Application.csproj" />
     <ProjectReference Include="..\..\src\LiveRecorder.Domain\LiveRecorder.Domain.csproj" />
     <ProjectReference Include="..\..\src\LiveRecorder.Infrastructure\LiveRecorder.Infrastructure.csproj" />
-    <ProjectReference Include="..\..\src\PostgresService.WebApi\PostgresService.WebApi.csproj" />
   </ItemGroup>
 
 </Project>
