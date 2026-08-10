@@ -141,6 +141,8 @@ export interface RecordTask {
   startedAt?: string;
   endedAt?: string;
   durationSeconds?: number;
+  isHiddenArtifactSource: boolean;
+  mergedIntoRecordTaskId?: string;
   uploadStatus?: number;
   postProcessStage?: string;
   postProcessProgressPercent?: number;
@@ -170,6 +172,7 @@ export interface RecordSession {
   id: string;
   liveRoomId: string;
   liveRoomTitle: string;
+  anchorName?: string;
   platform: number;
   roomId: string;
   status: number;
@@ -180,6 +183,8 @@ export interface RecordSession {
   segmentCount: number;
   recorderProcessId?: number;
   errorMessage?: string;
+  isRecovering: boolean;
+  recoveryReason?: string;
   createdAt: string;
   startedAt?: string;
   endedAt?: string;
@@ -318,6 +323,16 @@ export interface UploadTaskListResponse {
   queuedCount: number;
   uploadingCount: number;
   waitingRetryCount: number;
+  matchingRetryableCount: number;
+  queueHealth: UploadQueueHealth;
+}
+
+export interface UploadQueueHealth {
+  state: "Healthy" | "RateLimited" | "AuthenticationBlocked" | "Disabled" | string;
+  isPaused: boolean;
+  reason?: string;
+  retryAt?: string;
+  lastErrorAt?: string;
 }
 
 export interface ManualSegmentCompletedTriggerResult {
@@ -668,6 +683,19 @@ export interface RecoveryOverview {
   storage: StorageGuardStatus;
   liveRooms: RecoverableLiveRoom[];
   finalizations: RecoverableFinalization[];
+  mergedArtifacts: MergedArtifactRecord[];
+}
+
+export interface MergedArtifactRecord {
+  sourceRecordTaskId: string;
+  recordSessionId: string;
+  mergedIntoRecordTaskId?: string;
+  sourceVideoPath?: string;
+  mergedVideoPath?: string;
+  recoveryDirectory?: string;
+  manifestPath?: string;
+  sourceDurationSeconds?: number;
+  createdAt: string;
 }
 
 export interface StorageGuardStatus {
@@ -720,6 +748,34 @@ export interface RecoveryActionResult {
   successCount: number;
   failedCount: number;
   messages: string[];
+}
+
+export interface RecordingFailureListResponse {
+  items: RecordingFailureItem[];
+  totalCount: number;
+}
+
+export interface RecordingFailureItem {
+  recordTaskId: string;
+  recordSessionId: string;
+  liveRoomId: string;
+  liveRoomTitle: string;
+  roomId: string;
+  platformName: string;
+  segmentIndex: number;
+  failureKind: string;
+  failureLabel: string;
+  recommendedAction: string;
+  errorMessage?: string;
+  filePath?: string;
+  fileSizeBytes?: number;
+  durationSeconds?: number;
+  fileExists: boolean;
+  canAccept: boolean;
+  canRepair: boolean;
+  canRetryRoom: boolean;
+  isRepairing: boolean;
+  createdAt: string;
 }
 
 export interface TranscodeTaskItem {

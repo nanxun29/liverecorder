@@ -6,6 +6,7 @@ import axios from "axios";
 import apiClient, { getApiErrorMessage } from "@/api/client";
 import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
+import PlatformMark from "@/components/ui/PlatformMark.vue";
 import { useViewport } from "@/composables/useViewport";
 import type {
   DailyReviewPushResult,
@@ -194,7 +195,9 @@ onMounted(loadReport);
                 <div class="cell-subtitle">{{ row.anchorName || row.roomId }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="平台" width="120" prop="platformName" />
+            <el-table-column label="平台" width="140">
+              <template #default="{ row }"><PlatformMark :name="row.platformName" /></template>
+            </el-table-column>
             <el-table-column label="会话" width="90" prop="sessionCount" />
             <el-table-column label="分片" width="90" prop="segmentCount" />
             <el-table-column label="录制时长" width="120">
@@ -231,7 +234,7 @@ onMounted(loadReport);
             <div class="highlight-item__label">{{ item.label }}</div>
             <div class="highlight-item__title">{{ item.liveRoomTitle }}</div>
             <div class="highlight-item__meta">
-              <span>{{ item.platformName }}</span>
+              <PlatformMark :name="item.platformName" />
               <span>{{ item.roomId }}</span>
               <span>{{ formatDuration(item.durationSeconds) }}</span>
             </div>
@@ -273,7 +276,9 @@ onMounted(loadReport);
                 <div class="cell-subtitle">分片 #{{ row.segmentIndex }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="平台" width="120" prop="platformName" />
+            <el-table-column label="平台" width="140">
+              <template #default="{ row }"><PlatformMark :name="row.platformName" /></template>
+            </el-table-column>
             <el-table-column label="弹幕数" width="100" prop="danmakuCount" />
             <el-table-column label="操作" width="200">
               <template #default="{ row }">

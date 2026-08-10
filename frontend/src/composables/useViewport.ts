@@ -1,6 +1,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
-const MOBILE_BREAKPOINT = 768;
+// CSS mobile rules use `max-width: 768px`, so 768px must follow the same
+// rendering branch instead of receiving the desktop/table markup.
+const MOBILE_BREAKPOINT = 769;
 const TABLET_BREAKPOINT = 1024;
 const DESKTOP_BREAKPOINT = 1280;
 

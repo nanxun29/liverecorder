@@ -14,15 +14,18 @@ public sealed class CompletionDispatchService
     private readonly LiveRecorderDbContext _dbContext;
     private readonly IEventScriptService _eventScriptService;
     private readonly RecordUploadService _recordUploadService;
+    private readonly ShortFragmentConsolidationService _shortFragmentConsolidationService;
 
     public CompletionDispatchService(
         LiveRecorderDbContext dbContext,
         IEventScriptService eventScriptService,
-        RecordUploadService recordUploadService)
+        RecordUploadService recordUploadService,
+        ShortFragmentConsolidationService shortFragmentConsolidationService)
     {
         _dbContext = dbContext;
         _eventScriptService = eventScriptService;
         _recordUploadService = recordUploadService;
+        _shortFragmentConsolidationService = shortFragmentConsolidationService;
     }
 
     public async Task<bool> TryDispatchNextAsync(CancellationToken cancellationToken = default)
@@ -69,6 +72,25 @@ public sealed class CompletionDispatchService
 
         try
         {
+            var consolidation = await _shortFragmentConsolidationService.PrepareDispatchAsync(task.Id, cancellationToken);
+            if (consolidation.SkipDispatch)
+            {
+                dispatch.MarkSkipped(consolidation.Reason ?? "该分片无需独立分发。", DateTimeOffset.UtcNow);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return;
+            }
+
+            if (!consolidation.CanDispatch)
+            {
+                var retryAt = DateTimeOffset.UtcNow.Add(consolidation.RetryDelay <= TimeSpan.Zero ? TimeSpan.FromSeconds(2) : consolidation.RetryDelay);
+                dispatch.ScheduleRetry(consolidation.Reason ?? "等待短分片判定。", retryAt, DateTimeOffset.UtcNow);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return;
+            }
+
+            await _dbContext.Entry(task).ReloadAsync(cancellationToken);
+            await _dbContext.Entry(task).Reference(item => item.Result).LoadAsync(cancellationToken);
+
             if (!dispatch.ScriptDispatched)
             {
                 var scriptResult = await _eventScriptService.RunSegmentCompletedAsync(

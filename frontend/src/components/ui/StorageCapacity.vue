@@ -43,6 +43,9 @@ const barColor = computed(() => {
   if (tier.value === "yellow") return "var(--warning)";
   return "var(--danger)";
 });
+const ringStyle = computed(() => ({
+  background: `conic-gradient(${barColor.value} ${percentage.value}%, var(--surface-strong) 0)`
+}));
 
 function formatBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes < 0) return "--";
@@ -59,58 +62,58 @@ function formatBytes(bytes: number) {
 
 <template>
   <section class="storage-capacity" data-testid="storage-capacity">
-    <div class="storage-capacity__header">
-      <div>
-        <div class="storage-capacity__eyebrow">录制存储</div>
-        <div class="storage-capacity__headline">
-          <strong>{{ status.isAvailable ? `${percentage.toFixed(1)}%` : "--" }}</strong>
-          <span>已使用</span>
-        </div>
+    <div
+      class="storage-capacity__ring"
+      :style="ringStyle"
+      role="img"
+      :aria-label="`存储已使用 ${percentage.toFixed(1)}%`"
+    >
+      <div class="storage-capacity__ring-inner">
+        <strong>{{ status.isAvailable ? `${percentage.toFixed(1)}%` : "--" }}</strong>
+        <span>已使用</span>
       </div>
-      <el-tag :type="tagType" effect="light">{{ statusLabel }}</el-tag>
     </div>
 
-    <el-progress
-      :percentage="percentage"
-      :stroke-width="12"
-      :show-text="false"
-      :color="barColor"
-      :aria-label="`存储已使用 ${percentage.toFixed(1)}%`"
-    />
+    <div class="storage-capacity__detail">
+      <div class="storage-capacity__summary">
+        <strong>{{ status.isAvailable ? `${formatBytes(status.usedBytes)} / ${formatBytes(status.totalBytes)}` : "容量不可用" }}</strong>
+        <el-tooltip v-if="status.message" :content="status.message" placement="top">
+          <el-tag :type="tagType" effect="light" tabindex="0">{{ statusLabel }}</el-tag>
+        </el-tooltip>
+        <el-tag v-else :type="tagType" effect="light">{{ statusLabel }}</el-tag>
+      </div>
+      <p class="storage-capacity__path" :title="status.checkedPath">{{ status.checkedPath || "未配置输出路径" }}</p>
 
-    <dl class="storage-capacity__metrics">
-      <div><dt>已使用</dt><dd>{{ status.isAvailable ? formatBytes(status.usedBytes) : "--" }}</dd></div>
-      <div><dt>可用</dt><dd>{{ status.isAvailable ? formatBytes(status.availableBytes) : "--" }}</dd></div>
-      <div><dt>总容量</dt><dd>{{ status.isAvailable ? formatBytes(status.totalBytes) : "--" }}</dd></div>
-      <div><dt>剩余比例</dt><dd>{{ status.isAvailable ? `${status.freePercent.toFixed(1)}%` : "--" }}</dd></div>
-    </dl>
-
-    <div class="storage-capacity__foot">
-      <span class="storage-capacity__path" :title="status.checkedPath">{{ status.checkedPath || "未配置输出路径" }}</span>
-      <el-tooltip v-if="status.message" :content="status.message" placement="top">
-        <span class="storage-capacity__help" tabindex="0">状态说明</span>
-      </el-tooltip>
+      <dl class="storage-capacity__metrics">
+        <div><dt>已使用</dt><dd>{{ status.isAvailable ? formatBytes(status.usedBytes) : "--" }}</dd></div>
+        <div><dt>可用</dt><dd>{{ status.isAvailable ? formatBytes(status.availableBytes) : "--" }}</dd></div>
+        <div><dt>剩余比例</dt><dd>{{ status.isAvailable ? `${status.freePercent.toFixed(1)}%` : "--" }}</dd></div>
+      </dl>
     </div>
   </section>
 </template>
 
 <style scoped>
-.storage-capacity { display: grid; gap: 18px; }
-.storage-capacity__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.storage-capacity__eyebrow { color: var(--text-muted); font-size: 12px; font-weight: 700; }
-.storage-capacity__headline { display: flex; align-items: baseline; gap: 8px; margin-top: 5px; }
-.storage-capacity__headline strong { color: var(--text-primary); font-size: 30px; line-height: 1; font-variant-numeric: tabular-nums; }
-.storage-capacity__headline span { color: var(--text-muted); font-size: 13px; }
-.storage-capacity__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0; }
-.storage-capacity__metrics > div { min-width: 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-muted); }
-.storage-capacity__metrics dt { color: var(--text-muted); font-size: 11px; }
-.storage-capacity__metrics dd { margin: 4px 0 0; color: var(--text-primary); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.storage-capacity__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; color: var(--text-muted); font-size: 12px; }
-.storage-capacity__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
-.storage-capacity__help { flex: 0 0 auto; color: var(--accent); cursor: help; }
+.storage-capacity { display: grid; grid-template-columns: 106px minmax(0, 1fr); align-items: center; gap: 20px; }
+.storage-capacity__ring { width: 100px; height: 100px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 50%; }
+.storage-capacity__ring-inner { width: 76px; height: 76px; display: grid; place-content: center; border-radius: 50%; background: var(--surface); text-align: center; }
+.storage-capacity__ring strong { display: block; color: var(--text-primary); font-size: 19px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.storage-capacity__ring span { margin-top: 3px; color: var(--text-muted); font-size: 9px; }
+.storage-capacity__detail { min-width: 0; }
+.storage-capacity__summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.storage-capacity__summary > strong { min-width: 0; color: var(--text-primary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.storage-capacity__path { margin: 7px 0 0; overflow: hidden; color: var(--text-secondary); font-family: var(--font-mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.storage-capacity__metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 13px 0 0; }
+.storage-capacity__metrics > div { min-width: 0; padding: 9px; border-radius: var(--radius-sm); background: var(--surface-muted); }
+.storage-capacity__metrics dt { color: var(--text-muted); font-size: 9px; }
+.storage-capacity__metrics dd { margin: 3px 0 0; overflow: hidden; color: var(--text-primary); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) {
-  .storage-capacity__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .storage-capacity__foot { align-items: flex-start; flex-direction: column; }
-  .storage-capacity__path { width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .storage-capacity { grid-template-columns: 88px minmax(0, 1fr); gap: 14px; }
+  .storage-capacity__ring { width: 82px; height: 82px; }
+  .storage-capacity__ring-inner { width: 62px; height: 62px; }
+  .storage-capacity__ring strong { font-size: 16px; }
+  .storage-capacity__summary { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .storage-capacity__metrics { gap: 5px; }
+  .storage-capacity__metrics > div { padding: 7px; }
 }
 </style>

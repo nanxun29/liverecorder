@@ -1,5 +1,5 @@
 appname=liverecorder
-version=1.2.13
+version=1.2.19
 display_name=Live Recorder
 desc=原生直播录制系统，使用独立 PostgreSQL 共享服务，支持分片录制、弹幕采集与 OpenList 自动上传
 platform=x86

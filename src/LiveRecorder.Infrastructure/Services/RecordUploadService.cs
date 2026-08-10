@@ -63,6 +63,38 @@ public sealed class RecordUploadService
         return await UploadTaskInternalAsync(recordTaskId, settings, automatic: false, cancellationToken);
     }
 
+    public async Task<RecordArtifactUploadItemResultDto> RetryTaskAsync(
+        Guid recordTaskId,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        if (settings.UploadTarget != UploadTargetType.OpenList)
+        {
+            return CreateFailureResult(recordTaskId, "当前上传目标不支持队列重试。");
+        }
+
+        return await _openListUploadQueue.RetryAsync(recordTaskId, cancellationToken);
+    }
+
+    public async Task<RecordArtifactUploadBatchResultDto> RetryMatchingAsync(
+        RetryRecordArtifactUploadsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        if (settings.UploadTarget != UploadTargetType.OpenList)
+        {
+            return new RecordArtifactUploadBatchResultDto
+            {
+                RequestedCount = 0,
+                SuccessCount = 0,
+                FailedCount = 1,
+                Items = [CreateFailureResult(Guid.Empty, "当前上传目标不支持队列重试。")]
+            };
+        }
+
+        return await _openListUploadQueue.RetryMatchingAsync(request.UploadStatus, request.Query, cancellationToken);
+    }
+
     public async Task<RecordArtifactUploadBatchResultDto> UploadSessionAsync(
         Guid recordSessionId,
         CancellationToken cancellationToken = default)
@@ -98,6 +130,7 @@ public sealed class RecordUploadService
         }
 
         var taskIds = session.RecordTasks
+            .Where(static item => !item.IsHiddenArtifactSource)
             .OrderBy(static item => item.SegmentIndex)
             .ThenBy(static item => item.CreatedAt)
             .Select(static item => item.Id)
@@ -133,6 +166,11 @@ public sealed class RecordUploadService
         if (recordTask?.LiveRoom is null || recordTask.RecordSession is null || recordTask.Result is null)
         {
             return CreateFailureResult(recordTaskId, "Recording result is not ready for upload.");
+        }
+
+        if (recordTask.IsHiddenArtifactSource)
+        {
+            return CreateFailureResult(recordTaskId, "该分片已并入相邻录像或转存恢复目录，不能单独上传。");
         }
 
         if (!settings.EnableFileUpload || settings.UploadTarget == UploadTargetType.None)

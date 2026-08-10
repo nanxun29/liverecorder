@@ -51,8 +51,14 @@ const visible = computed({
 </template>
 
 <style scoped>
-:deep(.right-drawer .el-drawer__body) {
+:global(.right-drawer) {
+  max-width: 100vw;
+  max-width: 100dvw;
+}
+
+:global(.right-drawer .el-drawer__body) {
   height: 100%;
+  min-height: 0;
   padding: 0;
   overflow: hidden;
 }
@@ -74,6 +80,10 @@ const visible = computed({
   padding: 24px 24px 18px;
   border-bottom: 1px solid var(--border-subtle);
   flex: 0 0 auto;
+}
+
+.right-drawer__copy {
+  min-width: 0;
 }
 
 .right-drawer__eyebrow {
@@ -111,6 +121,8 @@ const visible = computed({
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
 }
 
 .right-drawer__footer {
@@ -121,5 +133,43 @@ const visible = computed({
   border-top: 1px solid var(--border-subtle);
   flex: 0 0 auto;
   background: var(--surface);
+}
+
+@media (max-width: 640px) {
+  .right-drawer__header {
+    gap: 10px;
+    padding: 18px 16px 14px;
+  }
+
+  .right-drawer__eyebrow {
+    margin-bottom: 5px;
+  }
+
+  .right-drawer__title {
+    font-size: 20px;
+  }
+
+  .right-drawer__subtitle {
+    margin-top: 5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .right-drawer__body {
+    padding: 16px;
+    scrollbar-gutter: auto;
+  }
+
+  .right-drawer__footer {
+    gap: 8px;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  :global(.right-drawer__footer .el-button) {
+    min-width: 0;
+    flex: 1 1 0;
+    margin: 0;
+    padding-inline: 8px;
+  }
 }
 </style>

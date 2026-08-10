@@ -103,6 +103,8 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
             .Include(item => item.UploadJob)
             .AsNoTracking();
 
+        query = query.Where(static item => !item.IsHiddenArtifactSource);
+
         if (liveRoomId.HasValue)
         {
             query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
@@ -143,11 +145,11 @@ public sealed class RecordTaskRepository : IRecordTaskRepository
     public Task<double> SumDurationSecondsAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default) =>
         _dbContext.RecordTasks
             .Include(item => item.RecordSession)
-            .Where(item => item.RecordSession != null && item.RecordSession.StartedAt >= startedFrom && item.RecordSession.StartedAt <= startedTo)
+            .Where(item => !item.IsHiddenArtifactSource && item.RecordSession != null && item.RecordSession.StartedAt >= startedFrom && item.RecordSession.StartedAt <= startedTo)
             .SumAsync(item => item.DurationSeconds ?? 0, cancellationToken);
 
     public Task<int> CountByStatusAsync(RecordTaskStatus status, CancellationToken cancellationToken = default) =>
-        _dbContext.RecordTasks.CountAsync(item => item.Status == status, cancellationToken);
+        _dbContext.RecordTasks.CountAsync(item => !item.IsHiddenArtifactSource && item.Status == status, cancellationToken);
 
     public Task AddAsync(RecordTask recordTask, CancellationToken cancellationToken = default) =>
         _dbContext.RecordTasks.AddAsync(recordTask, cancellationToken).AsTask();
@@ -350,10 +352,11 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
             cancellationToken);
         var totalTaskCount = await sessions
             .SelectMany(static item => item.RecordTasks)
+            .Where(static item => !item.IsHiddenArtifactSource)
             .CountAsync(cancellationToken);
         var totalDanmakuCount = await sessions
             .SelectMany(static item => item.RecordTasks)
-            .Where(static item => item.Result != null)
+            .Where(static item => !item.IsHiddenArtifactSource && item.Result != null)
             .SumAsync(static item => (int?)item.Result!.DanmakuMessageCount, cancellationToken) ?? 0;
 
         return new RecordSessionOverviewTotals(
@@ -530,6 +533,7 @@ public sealed class RecordResultRepository : IRecordResultRepository
 
     public async Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,
+        string? searchQuery,
         int skip,
         int take,
         CancellationToken cancellationToken = default)
@@ -546,6 +550,8 @@ public sealed class RecordResultRepository : IRecordResultRepository
             query = query.Where(item => item.UploadStatus == uploadStatusFilter.Value);
         }
 
+        query = ApplyUploadSearch(query, searchQuery);
+
         var results = await query
             .OrderByDescending(item => item.CreatedAt)
             .Skip(skip)
@@ -560,6 +566,7 @@ public sealed class RecordResultRepository : IRecordResultRepository
 
     public Task<int> CountUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,
+        string? searchQuery,
         CancellationToken cancellationToken = default)
     {
         var query = _dbContext.RecordResults.AsQueryable();
@@ -569,7 +576,31 @@ public sealed class RecordResultRepository : IRecordResultRepository
             query = query.Where(item => item.UploadStatus == uploadStatusFilter.Value);
         }
 
+        query = ApplyUploadSearch(query, searchQuery);
+
         return query.CountAsync(cancellationToken);
+    }
+
+    private static IQueryable<RecordResult> ApplyUploadSearch(
+        IQueryable<RecordResult> query,
+        string? searchQuery)
+    {
+        var normalized = searchQuery?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return query;
+        }
+
+        var parsedTaskId = Guid.TryParse(normalized, out var taskId) ? taskId : (Guid?)null;
+        return query.Where(item =>
+            parsedTaskId.HasValue && item.RecordTaskId == parsedTaskId.Value ||
+            item.FilePath.ToLower().Contains(normalized) ||
+            item.RemoteVideoPath != null && item.RemoteVideoPath.ToLower().Contains(normalized) ||
+            item.UploadErrorMessage != null && item.UploadErrorMessage.ToLower().Contains(normalized) ||
+            item.RecordTask != null && item.RecordTask.LiveRoom != null &&
+            ((item.RecordTask.LiveRoom.Title != null && item.RecordTask.LiveRoom.Title.ToLower().Contains(normalized)) ||
+             item.RecordTask.LiveRoom.AnchorName != null && item.RecordTask.LiveRoom.AnchorName.ToLower().Contains(normalized) ||
+             item.RecordTask.LiveRoom.RoomId.ToLower().Contains(normalized)));
     }
 
     public Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default) =>

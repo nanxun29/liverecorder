@@ -35,7 +35,7 @@ PostgreSQL 共享服务由独立仓库构建和发布：<https://gitea.nxsir.cn/
 
 ```bash
 ./scripts/smoke-fnos-package.sh \
-  artifacts/fnos/liverecorder-1.2.13-x86_64.fpk \
+  artifacts/fnos/liverecorder-1.2.19-x86_64.fpk \
   /path/to/nxsir-postgresql-15.1.1-x86_64.fpk
 ```
 

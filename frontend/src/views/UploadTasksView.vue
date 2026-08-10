@@ -1,14 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { Bell, CircleCheck, CircleClose, UploadFilled } from "@element-plus/icons-vue";
 import apiClient, { getApiErrorMessage } from "@/api/client";
 import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
+import PlatformMark from "@/components/ui/PlatformMark.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { useViewport } from "@/composables/useViewport";
-import type { RecordArtifactUploadItemResult, UploadTaskItem, UploadTaskListResponse } from "@/types";
+import type {
+  RecordArtifactUploadBatchResult,
+  RecordArtifactUploadItemResult,
+  UploadQueueHealth,
+  UploadTaskItem,
+  UploadTaskListResponse
+} from "@/types";
 import {
   platformLabelMap,
   uploadStatusLabelMap
@@ -28,6 +35,8 @@ const failedCount = ref(0);
 const queuedCount = ref(0);
 const uploadingCount = ref(0);
 const waitingRetryCount = ref(0);
+const matchingRetryableCount = ref(0);
+const queueHealth = ref<UploadQueueHealth>({ state: "Healthy", isPaused: false });
 const uploadStatusFilter = ref<number | null>(null);
 const taskSearch = ref("");
 const currentPage = ref(1);
@@ -39,6 +48,7 @@ let refreshTimer: number | null = null;
 let activeRequest: AbortController | null = null;
 let requestSerial = 0;
 let appMain: HTMLElement | null = null;
+let searchTimer: number | null = null;
 
 const filterOptions = [
   { label: "全部", value: null as number | null },
@@ -51,21 +61,7 @@ const filterOptions = [
 ];
 
 const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
-const filteredItems = computed(() => {
-  const keyword = taskSearch.value.trim().toLowerCase();
-  if (!keyword) {
-    return items.value;
-  }
-
-  return items.value.filter((item) => [
-    item.liveRoomTitle,
-    item.roomId,
-    item.filePath,
-    item.remoteVideoPath,
-    item.uploadErrorMessage,
-    item.recordTaskId
-  ].some((value) => String(value || "").toLowerCase().includes(keyword)));
-});
+const filteredItems = computed(() => items.value);
 
 function mergeItems(nextItems: UploadTaskItem[]) {
   const previousById = new Map(items.value.map((item) => [item.recordTaskId, item]));
@@ -120,6 +116,9 @@ async function loadUploadStatus(options: { background?: boolean; cancelPrevious?
     if (uploadStatusFilter.value !== null) {
       params.uploadStatus = uploadStatusFilter.value;
     }
+    if (taskSearch.value.trim()) {
+      params.query = taskSearch.value.trim();
+    }
 
     const { data } = await apiClient.get<UploadTaskListResponse>("/record-tasks/upload-status", {
       params,
@@ -145,6 +144,8 @@ async function loadUploadStatus(options: { background?: boolean; cancelPrevious?
     queuedCount.value = data.queuedCount;
     uploadingCount.value = data.uploadingCount;
     waitingRetryCount.value = data.waitingRetryCount;
+    matchingRetryableCount.value = data.matchingRetryableCount ?? 0;
+    queueHealth.value = data.queueHealth ?? { state: "Healthy", isPaused: false };
     await nextTick();
     if (options.preserveScroll !== false && appMain) {
       appMain.scrollTop = scrollTop;
@@ -179,7 +180,11 @@ async function uploadTask(task: UploadTaskItem) {
   uploadingTaskId.value = task.recordTaskId;
 
   try {
-    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${task.recordTaskId}/upload`);
+    const retrying = [2, 5].includes(task.uploadStatus);
+    const endpoint = retrying
+      ? `/record-tasks/${task.recordTaskId}/upload/retry`
+      : `/record-tasks/${task.recordTaskId}/upload`;
+    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(endpoint);
     ElMessage[data.success ? "success" : "warning"](data.message);
     await loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
   } catch (error) {
@@ -190,32 +195,31 @@ async function uploadTask(task: UploadTaskItem) {
 }
 
 async function retryAllFailed() {
-  const failedItems = items.value.filter(item => item.uploadStatus === 2);
-  if (failedItems.length === 0) {
-    ElMessage.info("当前没有上传失败的任务。");
+  const retryableCount = matchingRetryableCount.value;
+  if (retryableCount === 0) {
+    ElMessage.info("当前筛选条件下没有可重试任务。");
     return;
   }
 
+  try {
+    await ElMessageBox.confirm(
+      `将立即重试全部 ${retryableCount} 个匹配任务，不受当前分页限制。`,
+      "重试全部匹配任务",
+      { confirmButtonText: "确认重试", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch {
+    return;
+  }
   retryingFailed.value = true;
-  let successCount = 0;
-  let failCount = 0;
 
   try {
-    for (const item of failedItems) {
-      try {
-        const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${item.recordTaskId}/upload`);
-        if (data.success) {
-          successCount++;
-        } else {
-          failCount++;
-        }
-      } catch {
-        failCount++;
-      }
-    }
-
-    ElMessage[successCount > 0 ? "success" : "warning"](
-      `重试请求已处理：已受理 ${successCount}，失败 ${failCount}。`
+    const status = [2, 5].includes(uploadStatusFilter.value ?? -1) ? uploadStatusFilter.value : null;
+    const { data } = await apiClient.post<RecordArtifactUploadBatchResult>("/record-tasks/upload/retry", {
+      uploadStatus: status,
+      query: taskSearch.value.trim() || null
+    });
+    ElMessage[data.successCount > 0 ? "success" : "warning"](
+      `重试请求已处理：已受理 ${data.successCount}，失败 ${data.failedCount}。`
     );
     await loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
   } finally {
@@ -262,7 +266,7 @@ function openDetail(task: UploadTaskItem) {
 }
 
 function canUpload(task: UploadTaskItem) {
-  return ![1, 3, 4, 5].includes(task.uploadStatus);
+  return ![1, 3, 4].includes(task.uploadStatus);
 }
 
 function isUploadInProgress(task: UploadTaskItem) {
@@ -307,9 +311,30 @@ function handleVisibilityChange() {
   }
 }
 
+async function resumeQueue() {
+  try {
+    const { data } = await apiClient.post<UploadQueueHealth>("/upload-queue/openlist/resume");
+    queueHealth.value = data;
+    ElMessage.success("OpenList 认证成功，上传队列已恢复。");
+    await loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "OpenList 仍不可用，请检查账号、密码和限流状态。"));
+  }
+}
+
 watch(isWideDesktop, () => {
   currentPage.value = 1;
   void loadUploadStatus({ cancelPrevious: true, preserveScroll: true }).finally(scheduleRefresh);
+});
+
+watch(taskSearch, () => {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer);
+  }
+  searchTimer = window.setTimeout(() => {
+    currentPage.value = 1;
+    void loadUploadStatus({ cancelPrevious: true, preserveScroll: true }).finally(scheduleRefresh);
+  }, 350);
 });
 
 onMounted(async () => {
@@ -321,6 +346,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   stopRefreshTimer();
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer);
+  }
   activeRequest?.abort();
   document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
@@ -345,6 +373,15 @@ onBeforeUnmount(() => {
 
     <el-alert v-if="loadError" class="page-error-alert" type="error" :closable="false" show-icon :title="loadError" />
 
+    <div v-if="queueHealth.isPaused" class="queue-health-banner" role="status">
+      <div>
+        <strong>{{ queueHealth.state === "RateLimited" ? "OpenList 正在限流" : queueHealth.state === "Disabled" ? "上传队列已暂停" : "OpenList 认证需要处理" }}</strong>
+        <p>{{ queueHealth.reason || "队列已停止发起新请求，任务重试次数不会继续消耗。" }}</p>
+        <span v-if="queueHealth.retryAt">预计可重试：{{ formatDate(queueHealth.retryAt) }}</span>
+      </div>
+      <el-button v-if="queueHealth.state !== 'Disabled'" type="primary" @click="resumeQueue">验证并恢复队列</el-button>
+    </div>
+
     <div class="stats-grid">
       <MetricCard label="全部任务" :value="totalCount" :description="`已完成 ${succeededCount} 个`" :icon="Bell" />
       <MetricCard label="待上传" :value="notUploadedCount" description="尚未进入上传队列" :icon="UploadFilled" />
@@ -361,7 +398,7 @@ onBeforeUnmount(() => {
       <div class="toolbar-row">
         <div>
           <h3 class="section-title">上传队列</h3>
-          <p class="section-subtitle">按状态和文件信息定位任务，批量操作仅作用于当前页。</p>
+          <p class="section-subtitle">按状态和文件信息定位任务，批量重试会处理全部匹配结果。</p>
         </div>
         <div class="toolbar-row__actions">
           <el-button
@@ -378,7 +415,7 @@ onBeforeUnmount(() => {
             :loading="retryingFailed"
             @click="retryAllFailed"
           >
-            重试本页失败
+            重试全部匹配
           </el-button>
         </div>
       </div>
@@ -388,7 +425,7 @@ onBeforeUnmount(() => {
         <el-select v-model="uploadStatusFilter" placeholder="全部状态" aria-label="上传状态筛选" @change="handleFilterChange">
           <el-option v-for="opt in filterOptions" :key="String(opt.value)" :label="opt.label" :value="opt.value" />
         </el-select>
-        <span class="list-filterbar__count">本页 {{ filteredItems.length }} / {{ items.length }}</span>
+        <span class="list-filterbar__count">本页 {{ filteredItems.length }} / 共 {{ totalCount }}</span>
       </div>
 
       <el-skeleton v-if="initialLoading && items.length === 0" :rows="6" animated />
@@ -407,7 +444,7 @@ onBeforeUnmount(() => {
             <div class="upload-item-card__header">
               <div class="upload-item-card__identity">
                 <strong>{{ row.liveRoomTitle }}</strong>
-                <span>{{ platformLabelMap[row.platform] ?? "-" }} · {{ row.roomId }} · 分片 #{{ row.segmentIndex }}</span>
+                <span class="platform-line"><PlatformMark :name="platformLabelMap[row.platform] ?? '-'" /> · {{ row.roomId }} · 分片 #{{ row.segmentIndex }}</span>
               </div>
               <StatusBadge
                 :label="uploadStatusLabelMap[row.uploadStatus]"
@@ -445,7 +482,7 @@ onBeforeUnmount(() => {
                 type="primary"
                 :loading="uploadingTaskId === row.recordTaskId"
                 @click="uploadTask(row)"
-              >{{ row.uploadStatus === 2 ? "重试上传" : "立即上传" }}</el-button>
+              >{{ [2, 5].includes(row.uploadStatus) ? "立即重试" : "立即上传" }}</el-button>
             </div>
           </article>
         </div>
@@ -461,7 +498,7 @@ onBeforeUnmount(() => {
               <template #default="{ row }">
                 <div>
                   <div class="cell-primary">{{ row.liveRoomTitle }}</div>
-                  <div class="cell-subtitle">{{ platformLabelMap[row.platform] ?? "-" }} · <span class="monospace">{{ row.roomId }}</span> · #{{ row.segmentIndex }}</div>
+                  <div class="cell-subtitle platform-line"><PlatformMark :name="platformLabelMap[row.platform] ?? '-'" /> · <span class="monospace">{{ row.roomId }}</span> · #{{ row.segmentIndex }}</div>
                 </div>
               </template>
             </el-table-column>
@@ -513,7 +550,7 @@ onBeforeUnmount(() => {
                     size="small"
                     :loading="uploadingTaskId === row.recordTaskId"
                     @click="uploadTask(row)"
-                  >{{ row.uploadStatus === 2 ? "重试" : "上传" }}</el-button>
+                  >{{ [2, 5].includes(row.uploadStatus) ? "重试" : "上传" }}</el-button>
                 </div>
               </template>
             </el-table-column>
@@ -543,6 +580,47 @@ onBeforeUnmount(() => {
 
 .page-error-alert {
   border-radius: 14px;
+}
+
+.queue-health-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 34%, var(--border-subtle));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--el-color-warning) 9%, var(--surface-card));
+}
+
+.queue-health-banner > div {
+  min-width: 0;
+}
+
+.queue-health-banner strong {
+  display: block;
+  color: var(--text-primary);
+}
+
+.queue-health-banner p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.queue-health-banner span {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .queue-health-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
 }
 
 .stats-grid {

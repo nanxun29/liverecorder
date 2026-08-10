@@ -136,6 +136,34 @@ public sealed class RecordUploadJob
         UpdatedAt = updatedAt;
     }
 
+    public void RequestImmediateRetry(DateTimeOffset requestedAt)
+    {
+        if (Status is not (RecordArtifactUploadStatus.Failed or RecordArtifactUploadStatus.WaitingRetry))
+        {
+            throw new InvalidOperationException("Only failed or waiting upload jobs can be retried immediately.");
+        }
+
+        Status = RecordArtifactUploadStatus.Queued;
+        AttemptCount = 0;
+        NextAttemptAt = null;
+        ErrorMessage = null;
+        CompletedAt = null;
+        RequestedAt = requestedAt;
+        UpdatedAt = requestedAt;
+    }
+
+    public void SuspendForProviderFailure(string? errorMessage, DateTimeOffset updatedAt, bool rollbackAttempt)
+    {
+        Status = RecordArtifactUploadStatus.WaitingRetry;
+        if (rollbackAttempt)
+        {
+            AttemptCount = Math.Max(0, AttemptCount - 1);
+        }
+        NextAttemptAt = null;
+        ErrorMessage = NormalizeNullable(errorMessage);
+        UpdatedAt = updatedAt;
+    }
+
     public void BeginAttempt(DateTimeOffset updatedAt)
     {
         MarkProcessing(updatedAt);

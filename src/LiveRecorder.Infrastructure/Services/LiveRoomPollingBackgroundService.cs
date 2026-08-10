@@ -29,6 +29,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     private static readonly TimeSpan PollDispatchSpacing = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan MinimumIdleDelay = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan PerRoomPollingTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan OfflineConfirmationDelay = TimeSpan.FromSeconds(10);
     private const int MaxConcurrentLiveRoomPolls = 2;
 
     private readonly IServiceScopeFactory _serviceScopeFactory;
@@ -74,6 +75,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 var settingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
                 var settings = await settingsService.GetAsync(stoppingToken);
                 var ffmpegService = scope.ServiceProvider.GetRequiredService<IFfmpegService>();
+                await ffmpegService.ResumeRecoveringSessionsAsync(stoppingToken);
                 var recoveredOrphanedSessions = await ffmpegService.RecoverOrphanedTerminalSessionTasksAsync(stoppingToken);
                 if (recoveredOrphanedSessions > 0)
                 {
@@ -88,6 +90,9 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 // ResumePausedFinalizationsAsync internally no-ops only when space is truly
                 // insufficient to remux, and it is retried every poll cycle.
                 await ffmpegService.ResumePausedFinalizationsAsync(stoppingToken);
+                await ffmpegService.ResumeArtifactRepairsAsync(stoppingToken);
+                var shortFragmentRecovery = scope.ServiceProvider.GetRequiredService<ShortFragmentConsolidationService>();
+                await shortFragmentRecovery.ResumeInterruptedMergesAsync(stoppingToken);
 
                 if (!settings.EnableBackgroundPolling)
                 {
@@ -237,6 +242,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     private static int GetEffectivePollingIntervalSeconds(int globalIntervalSeconds, int? overrideIntervalSeconds) =>
         Math.Clamp(overrideIntervalSeconds ?? globalIntervalSeconds, 10, 3600);
 
+    internal static bool RequiresOfflineConfirmation(bool isLive) => !isLive;
+
     private async Task PollLiveRoomsAsync(
         IReadOnlyList<PollCandidate> liveRooms,
         SystemSettingsDto settings,
@@ -359,6 +366,20 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
         {
             var adapter = adapterFactory.GetByPlatform(liveRoom.Platform);
             var liveStatus = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
+            if (RequiresOfflineConfirmation(liveStatus.IsLive))
+            {
+                await Task.Delay(OfflineConfirmationDelay, cancellationToken);
+                var confirmation = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
+                if (confirmation.IsLive)
+                {
+                    _logger.LogInformation(
+                        "Ignored a transient offline sample for live room {RoomId}; the confirmation check is live.",
+                        liveRoom.RoomId);
+                }
+
+                liveStatus = confirmation;
+            }
+
             var now = DateTimeOffset.UtcNow;
 
             await liveRoomStatusService.ApplySnapshotAsync(liveRoom, liveStatus, now, cancellationToken: cancellationToken);

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
-import { Bell, Connection, VideoCamera } from "@element-plus/icons-vue";
+import { ArrowLeft, ArrowRight, Bell, Connection, VideoCamera } from "@element-plus/icons-vue";
 import apiClient, {
   buildApiUrl,
   getApiErrorMessage,
@@ -1104,12 +1104,14 @@ onBeforeUnmount(() => {
           <div class="data-card__header">
             <div>
               <div class="data-card__title">{{ session.liveRoomTitle }}</div>
-              <div class="data-card__subtitle monospace">{{ session.roomId }}</div>
+              <div class="session-card__anchor">主播 · {{ session.anchorName || "未知主播" }}</div>
+              <div class="data-card__subtitle monospace">Room ID · {{ session.roomId }}</div>
             </div>
-            <StatusBadge :label="sessionStatusLabelMap[session.status]" :status="session.status" context="session" />
+            <StatusBadge :label="session.isRecovering ? '恢复中' : sessionStatusLabelMap[session.status]" :status="session.status" context="session" />
           </div>
 
           <div class="badge-row">
+            <span v-if="session.isRecovering" class="info-pill">自动重试中</span>
             <span class="info-pill">{{ saveModeLabelMap[session.saveMode] }}</span>
             <span class="info-pill">{{ outputFormatLabelMap[session.outputFormat] }}</span>
             <span class="info-pill">分片 {{ session.segmentCount }}</span>
@@ -1225,6 +1227,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="session-title__main">
                 <div class="session-title__name">{{ session.liveRoomTitle }}</div>
+                <div class="session-title__anchor">主播 · {{ session.anchorName || "未知主播" }}</div>
                 <div class="session-title__meta">
                   <span class="monospace">{{ session.roomId }}</span>
                   <span>会话 {{ session.id.slice(0, 8) }}</span>
@@ -1232,7 +1235,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="session-title__stats">
-                <StatusBadge :label="sessionStatusLabelMap[session.status]" :status="session.status" context="session" />
+                <StatusBadge :label="session.isRecovering ? '恢复中' : sessionStatusLabelMap[session.status]" :status="session.status" context="session" />
                 <span>{{ saveModeLabelMap[session.saveMode] }}</span>
                 <span>{{ outputFormatLabelMap[session.outputFormat] }}</span>
                 <span>分片 {{ session.segmentCount }}</span>
@@ -1245,6 +1248,15 @@ onBeforeUnmount(() => {
           </template>
 
           <div class="session-body">
+            <el-alert
+              v-if="session.isRecovering"
+              class="session-recovery-alert"
+              type="warning"
+              :closable="false"
+              show-icon
+              title="录制连接正在自动恢复"
+              :description="session.recoveryReason || '系统会在直播仍在线时持续重试，并保留当前会话。'"
+            />
             <div class="session-summary">
               <div class="session-summary__item">
                 <span class="session-summary__label">开始时间</span>
@@ -1370,7 +1382,24 @@ onBeforeUnmount(() => {
       </el-collapse>
 
       <div v-if="totalCount > pageSize" class="session-pagination">
+        <div v-if="isMobile" class="session-pagination__mobile" aria-label="会话分页">
+          <el-button
+            class="btn-prev"
+            :icon="ArrowLeft"
+            :disabled="currentPage <= 1"
+            @click="handlePageChange(currentPage - 1)"
+          >上一页</el-button>
+          <span class="session-pagination__position" aria-live="polite">
+            <strong>{{ currentPage }}</strong><span>/ {{ totalPages }}</span>
+          </span>
+          <el-button
+            class="btn-next"
+            :disabled="currentPage >= totalPages"
+            @click="handlePageChange(currentPage + 1)"
+          >下一页 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
+        </div>
         <el-pagination
+          v-else
           background
           layout="prev, pager, next"
           :current-page="currentPage"
@@ -1612,7 +1641,41 @@ onBeforeUnmount(() => {
 .session-pagination {
   display: flex;
   justify-content: center;
+  width: 100%;
+  min-width: 0;
   margin-top: 20px;
+}
+
+.session-pagination__mobile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.session-pagination__mobile :deep(.el-button) {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.session-pagination__position {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+  min-width: 54px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.session-pagination__position strong {
+  color: var(--text-primary);
+  font-size: 14px;
 }
 
 .toolbar-row {
@@ -1740,6 +1803,14 @@ onBeforeUnmount(() => {
 
 .session-card {
   gap: 16px;
+}
+
+.session-card__anchor,
+.session-title__anchor {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .session-card__tasks {

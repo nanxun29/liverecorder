@@ -49,6 +49,16 @@ public sealed class RecordCompletionDispatch
         UpdatedAt = updatedAt;
     }
 
+    public void MarkSkipped(string reason, DateTimeOffset updatedAt)
+    {
+        ScriptDispatched = true;
+        UploadDispatched = true;
+        LastError = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        NextAttemptAt = null;
+        CompletedAt = updatedAt;
+        UpdatedAt = updatedAt;
+    }
+
     private void CompleteIfReady(DateTimeOffset updatedAt)
     {
         if (!ScriptDispatched || !UploadDispatched)

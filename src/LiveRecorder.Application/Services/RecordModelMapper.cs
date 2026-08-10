@@ -27,6 +27,8 @@ internal static class RecordModelMapper
         StartedAt = recordTask.StartedAt,
         EndedAt = recordTask.EndedAt,
         DurationSeconds = recordTask.DurationSeconds,
+        IsHiddenArtifactSource = recordTask.IsHiddenArtifactSource,
+        MergedIntoRecordTaskId = recordTask.MergedIntoRecordTaskId,
         UploadStatus = recordTask.Result?.UploadStatus,
         PostProcessStage = runtimeState?.Stage,
         PostProcessProgressPercent = runtimeState?.ProgressPercent,
@@ -58,6 +60,7 @@ internal static class RecordModelMapper
         IReadOnlyDictionary<Guid, RecordTaskRuntimeState>? runtimeStates = null)
     {
         var orderedTasks = recordSession.RecordTasks
+            .Where(static item => !item.IsHiddenArtifactSource)
             .OrderBy(static item => item.SegmentIndex)
             .ThenBy(static item => item.CreatedAt)
             .ToList();
@@ -73,6 +76,7 @@ internal static class RecordModelMapper
             Id = recordSession.Id,
             LiveRoomId = recordSession.LiveRoomId,
             LiveRoomTitle = recordSession.LiveRoom?.Title ?? recordSession.LiveRoom?.AnchorName ?? recordSession.LiveRoom?.RoomId ?? "Unknown Room",
+            AnchorName = recordSession.LiveRoom?.AnchorName,
             Platform = recordSession.LiveRoom?.Platform ?? LivePlatformType.Unknown,
             RoomId = recordSession.LiveRoom?.RoomId ?? string.Empty,
             Status = recordSession.Status,
@@ -83,6 +87,12 @@ internal static class RecordModelMapper
             SegmentCount = Math.Max(recordSession.SegmentCount, orderedTasks.Count),
             RecorderProcessId = recordSession.RecorderProcessId,
             ErrorMessage = recordSession.ErrorMessage,
+            IsRecovering = recordSession.Status == RecordSessionStatus.Starting &&
+                recordSession.ErrorMessage?.StartsWith("[runtime-recovery]", StringComparison.Ordinal) == true,
+            RecoveryReason = recordSession.Status == RecordSessionStatus.Starting &&
+                recordSession.ErrorMessage?.StartsWith("[runtime-recovery]", StringComparison.Ordinal) == true
+                    ? recordSession.ErrorMessage["[runtime-recovery]".Length..].TrimStart(' ', ':', ';')
+                    : null,
             CreatedAt = recordSession.CreatedAt,
             StartedAt = recordSession.StartedAt,
             EndedAt = recordSession.EndedAt,
@@ -126,6 +136,8 @@ internal static class RecordModelMapper
             StartedAt = recordTask.StartedAt,
             EndedAt = recordTask.EndedAt,
             DurationSeconds = recordTask.DurationSeconds,
+            IsHiddenArtifactSource = recordTask.IsHiddenArtifactSource,
+            MergedIntoRecordTaskId = recordTask.MergedIntoRecordTaskId,
             UploadStatus = recordTask.Result?.UploadStatus,
             PostProcessStage = runtimeState?.Stage,
             PostProcessProgressPercent = runtimeState?.ProgressPercent,

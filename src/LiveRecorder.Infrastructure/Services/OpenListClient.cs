@@ -10,6 +10,11 @@ namespace LiveRecorder.Infrastructure.Services;
 
 public interface IOpenListClient
 {
+    Task EnsureAuthenticatedAsync(
+        OpenListConnectionRequest connection,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default);
+
     Task<OpenListConnectionTestDto> TestConnectionAsync(
         OpenListConnectionRequest connection,
         CancellationToken cancellationToken = default);
@@ -72,16 +77,73 @@ public sealed record OpenListTaskInfo(
     string Status,
     string? Error);
 
+public sealed class OpenListApiException : InvalidOperationException
+{
+    public OpenListApiException(
+        string operation,
+        int apiCode,
+        HttpStatusCode httpStatusCode,
+        string apiMessage,
+        TimeSpan? retryAfter = null)
+        : base($"{operation} failed with code {apiCode}: {apiMessage}")
+    {
+        Operation = operation;
+        ApiCode = apiCode;
+        HttpStatusCode = httpStatusCode;
+        ApiMessage = apiMessage;
+        RetryAfter = retryAfter;
+    }
+
+    public string Operation { get; }
+
+    public int ApiCode { get; }
+
+    public HttpStatusCode HttpStatusCode { get; }
+
+    public string ApiMessage { get; }
+
+    public TimeSpan? RetryAfter { get; }
+
+    public bool IsRateLimited =>
+        HttpStatusCode == HttpStatusCode.TooManyRequests ||
+        ApiCode == 429 ||
+        ApiMessage.Contains("too many", StringComparison.OrdinalIgnoreCase) ||
+        ApiMessage.Contains("尝试过多", StringComparison.OrdinalIgnoreCase) ||
+        ApiMessage.Contains("请求过于频繁", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsAuthenticationFailure =>
+        HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ||
+        ApiCode is 401 or 403 ||
+        Operation.Contains("login", StringComparison.OrdinalIgnoreCase) &&
+        (
+         ApiMessage.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+         ApiMessage.Contains("credential", StringComparison.OrdinalIgnoreCase) ||
+         ApiMessage.Contains("用户名", StringComparison.OrdinalIgnoreCase) ||
+         ApiMessage.Contains("密码", StringComparison.OrdinalIgnoreCase));
+}
+
 public sealed class OpenListClient : IOpenListClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly OpenListUploadHealthState _healthState;
     private readonly ConcurrentDictionary<string, TokenCacheEntry> _tokens = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _loginGate = new(1, 1);
 
-    public OpenListClient(IHttpClientFactory httpClientFactory)
+    public OpenListClient(
+        IHttpClientFactory httpClientFactory,
+        OpenListUploadHealthState? healthState = null)
     {
         _httpClientFactory = httpClientFactory;
+        _healthState = healthState ?? new OpenListUploadHealthState();
+    }
+
+    public async Task EnsureAuthenticatedAsync(
+        OpenListConnectionRequest connection,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await GetTokenAsync(connection, forceRefresh, cancellationToken);
     }
 
     public async Task<OpenListConnectionTestDto> TestConnectionAsync(
@@ -533,6 +595,7 @@ public sealed class OpenListClient : IOpenListClient
         Func<HttpRequestMessage> requestFactory,
         CancellationToken cancellationToken)
     {
+        ApiEnvelope? lastUnauthorized = null;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var forceRefresh = attempt > 0;
@@ -549,10 +612,24 @@ public sealed class OpenListClient : IOpenListClient
                 return envelope;
             }
 
+            lastUnauthorized = envelope;
             InvalidateToken(connection);
         }
 
-        throw new InvalidOperationException("OpenList 登录状态无效，请检查账号或密码。");
+        var failure = lastUnauthorized ?? new ApiEnvelope(
+            401,
+            "OpenList 登录状态无效，请检查账号或密码。",
+            null,
+            HttpStatusCode.Unauthorized,
+            null);
+        var exception = new OpenListApiException(
+            "OpenList authenticated request",
+            failure.Code,
+            failure.HttpStatusCode,
+            failure.Message,
+            failure.RetryAfter);
+        _healthState.MarkProviderFailure(exception, DateTimeOffset.UtcNow);
+        throw exception;
     }
 
     private async Task<string> GetTokenAsync(
@@ -592,6 +669,7 @@ public sealed class OpenListClient : IOpenListClient
 
             var token = tokenElement.GetString()!;
             _tokens[cacheKey] = new TokenCacheEntry(token, DateTimeOffset.UtcNow.AddMinutes(20));
+            _healthState.MarkHealthy();
             return token;
         }
         finally
@@ -617,10 +695,11 @@ public sealed class OpenListClient : IOpenListClient
 
     private static async Task<ApiEnvelope> ReadEnvelopeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
+        var retryAfter = response.Headers.RetryAfter?.Delta;
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(body))
         {
-            return new ApiEnvelope((int)response.StatusCode, response.ReasonPhrase ?? "Empty response", null);
+            return new ApiEnvelope((int)response.StatusCode, response.ReasonPhrase ?? "Empty response", null, response.StatusCode, retryAfter);
         }
 
         try
@@ -636,7 +715,16 @@ public sealed class OpenListClient : IOpenListClient
             JsonElement? data = root.TryGetProperty("data", out var dataElement)
                 ? dataElement.Clone()
                 : null;
-            return new ApiEnvelope(code, message, data);
+            return new ApiEnvelope(code, message, data, response.StatusCode, retryAfter);
+        }
+        catch (JsonException) when (!response.IsSuccessStatusCode)
+        {
+            return new ApiEnvelope(
+                (int)response.StatusCode,
+                body,
+                null,
+                response.StatusCode,
+                retryAfter);
         }
         catch (JsonException ex)
         {
@@ -644,12 +732,25 @@ public sealed class OpenListClient : IOpenListClient
         }
     }
 
-    private static void EnsureSuccess(ApiEnvelope envelope, string operation)
+    private void EnsureSuccess(ApiEnvelope envelope, string operation)
     {
-        if (envelope.Code != 200)
+        if (envelope.Code != 200 || (int)envelope.HttpStatusCode >= 400)
         {
-            throw new InvalidOperationException($"{operation} failed with code {envelope.Code}: {envelope.Message}");
+            var exception = new OpenListApiException(
+                operation,
+                envelope.Code,
+                envelope.HttpStatusCode,
+                envelope.Message,
+                envelope.RetryAfter);
+            if (exception.IsRateLimited || exception.IsAuthenticationFailure)
+            {
+                _healthState.MarkProviderFailure(exception, DateTimeOffset.UtcNow);
+            }
+
+            throw exception;
         }
+
+        _healthState.MarkHealthy();
     }
 
     private static bool ContainsAny(string? value, params string[] candidates) =>
@@ -681,5 +782,10 @@ public sealed class OpenListClient : IOpenListClient
 
     private sealed record TokenCacheEntry(string Token, DateTimeOffset ExpiresAt);
 
-    private sealed record ApiEnvelope(int Code, string Message, JsonElement? Data);
+    private sealed record ApiEnvelope(
+        int Code,
+        string Message,
+        JsonElement? Data,
+        HttpStatusCode HttpStatusCode,
+        TimeSpan? RetryAfter);
 }

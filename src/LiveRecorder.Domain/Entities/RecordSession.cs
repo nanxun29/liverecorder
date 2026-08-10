@@ -81,6 +81,14 @@ public class RecordSession
         UpdatedAt = updatedAt;
     }
 
+    public void MarkRecovering(string reason, DateTimeOffset updatedAt)
+    {
+        Status = RecordSessionStatus.Starting;
+        RecorderProcessId = null;
+        ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "[runtime-recovery]" : reason.Trim();
+        UpdatedAt = updatedAt;
+    }
+
     public void MarkStopping(DateTimeOffset updatedAt)
     {
         Status = RecordSessionStatus.Stopping;

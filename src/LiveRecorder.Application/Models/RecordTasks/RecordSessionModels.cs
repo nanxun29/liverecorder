@@ -12,6 +12,8 @@ public sealed class RecordSessionDto
 
     public required string LiveRoomTitle { get; init; }
 
+    public string? AnchorName { get; init; }
+
     public required LivePlatformType Platform { get; init; }
 
     public required string RoomId { get; init; }
@@ -31,6 +33,10 @@ public sealed class RecordSessionDto
     public int? RecorderProcessId { get; init; }
 
     public string? ErrorMessage { get; init; }
+
+    public bool IsRecovering { get; init; }
+
+    public string? RecoveryReason { get; init; }
 
     public DateTimeOffset CreatedAt { get; init; }
 

@@ -192,6 +192,11 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
+                    b.Property<bool>("IsHiddenArtifactSource")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("LastAutoStartDecisionSummary")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -411,6 +416,9 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("LiveRoomId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("MergedIntoRecordTaskId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("OutputFormat")
                         .HasColumnType("integer");
 
@@ -513,6 +521,8 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("LiveRoomId");
+
+                    b.HasIndex("MergedIntoRecordTaskId");
 
                     b.HasIndex("RecordSessionId", "SegmentIndex")
                         .IsUnique();

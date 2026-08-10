@@ -9,6 +9,21 @@ public sealed class RecoveryOverviewDto
     public required IReadOnlyList<RecoverableLiveRoomDto> LiveRooms { get; init; }
 
     public required IReadOnlyList<RecoverableFinalizationDto> Finalizations { get; init; }
+
+    public required IReadOnlyList<MergedArtifactRecordDto> MergedArtifacts { get; init; }
+}
+
+public sealed class MergedArtifactRecordDto
+{
+    public Guid SourceRecordTaskId { get; init; }
+    public Guid RecordSessionId { get; init; }
+    public Guid? MergedIntoRecordTaskId { get; init; }
+    public string? SourceVideoPath { get; init; }
+    public string? MergedVideoPath { get; init; }
+    public string? RecoveryDirectory { get; init; }
+    public string? ManifestPath { get; init; }
+    public double? SourceDurationSeconds { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
 }
 
 public sealed class StorageGuardStatusDto
@@ -103,4 +118,59 @@ public sealed class RecoveryActionResultDto
     public int FailedCount { get; init; }
 
     public required IReadOnlyList<string> Messages { get; init; }
+}
+
+public sealed class RecordingFailureListResponse
+{
+    public required IReadOnlyList<RecordingFailureItemDto> Items { get; init; }
+
+    public int TotalCount { get; init; }
+}
+
+public sealed class RecordingFailureItemDto
+{
+    public Guid RecordTaskId { get; init; }
+
+    public Guid RecordSessionId { get; init; }
+
+    public Guid LiveRoomId { get; init; }
+
+    public required string LiveRoomTitle { get; init; }
+
+    public required string RoomId { get; init; }
+
+    public required string PlatformName { get; init; }
+
+    public int SegmentIndex { get; init; }
+
+    public required string FailureKind { get; init; }
+
+    public required string FailureLabel { get; init; }
+
+    public required string RecommendedAction { get; init; }
+
+    public string? ErrorMessage { get; init; }
+
+    public string? FilePath { get; init; }
+
+    public long? FileSizeBytes { get; init; }
+
+    public double? DurationSeconds { get; init; }
+
+    public bool FileExists { get; init; }
+
+    public bool CanAccept { get; init; }
+
+    public bool CanRepair { get; init; }
+
+    public bool CanRetryRoom { get; init; }
+
+    public bool IsRepairing { get; init; }
+
+    public DateTimeOffset CreatedAt { get; init; }
+}
+
+public sealed class AcceptRecordingArtifactRequest
+{
+    public bool ConfirmShortArtifact { get; set; }
 }

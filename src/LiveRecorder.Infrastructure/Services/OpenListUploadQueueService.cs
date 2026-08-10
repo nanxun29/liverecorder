@@ -34,6 +34,7 @@ public sealed class OpenListUploadQueueService
     private readonly LiveRecorderDbContext _dbContext;
     private readonly ISystemSettingsService _settingsService;
     private readonly IOpenListClient _openListClient;
+    private readonly OpenListUploadHealthState _healthState;
     private readonly ISystemLogService _systemLogService;
     private readonly IVideoMetadataService _videoMetadataService;
 
@@ -41,14 +42,41 @@ public sealed class OpenListUploadQueueService
         LiveRecorderDbContext dbContext,
         ISystemSettingsService settingsService,
         IOpenListClient openListClient,
+        OpenListUploadHealthState healthState,
         ISystemLogService systemLogService,
         IVideoMetadataService videoMetadataService)
     {
         _dbContext = dbContext;
         _settingsService = settingsService;
         _openListClient = openListClient;
+        _healthState = healthState;
         _systemLogService = systemLogService;
         _videoMetadataService = videoMetadataService;
+    }
+
+    public OpenListQueueHealthSnapshot GetHealthSnapshot() => _healthState.GetSnapshot();
+
+    public async Task<OpenListQueueHealthSnapshot> ResumeProviderAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var settings = await _settingsService.GetAsync(cancellationToken);
+        if (!settings.EnableFileUpload || settings.UploadTarget != UploadTargetType.OpenList)
+        {
+            _healthState.MarkDisabled("OpenList 上传未启用。");
+            return _healthState.GetSnapshot();
+        }
+
+        ValidateSettings(settings.OpenListUpload);
+        _healthState.MarkEnabled();
+        var connection = new OpenListConnectionRequest
+        {
+            BaseUrl = settings.OpenListUpload.BaseUrl,
+            Username = settings.OpenListUpload.Username,
+            Password = settings.OpenListUpload.Password
+        };
+        await _openListClient.EnsureAuthenticatedAsync(connection, forceRefresh: true, cancellationToken);
+        _healthState.MarkHealthy();
+        return _healthState.GetSnapshot();
     }
 
     public async Task<RecordArtifactUploadItemResultDto?> TryEnqueueAutomaticAsync(
@@ -83,6 +111,7 @@ public sealed class OpenListUploadQueueService
             .AsNoTracking()
             .Where(item =>
                 (item.Status == RecordTaskStatus.Completed || item.Status == RecordTaskStatus.Stopped) &&
+                !item.IsHiddenArtifactSource &&
                 item.Result != null &&
                 item.Result.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
                 item.UploadJob == null &&
@@ -148,7 +177,7 @@ public sealed class OpenListUploadQueueService
     {
         var taskIds = await _dbContext.RecordTasks
             .AsNoTracking()
-            .Where(item => item.RecordSessionId == recordSessionId)
+            .Where(item => item.RecordSessionId == recordSessionId && !item.IsHiddenArtifactSource)
             .OrderBy(static item => item.SegmentIndex)
             .ThenBy(static item => item.CreatedAt)
             .Select(static item => item.Id)
@@ -180,9 +209,113 @@ public sealed class OpenListUploadQueueService
         };
     }
 
+    public async Task<RecordArtifactUploadItemResultDto> RetryAsync(
+        Guid recordTaskId,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = await _settingsService.GetAsync(cancellationToken);
+        if (!settings.EnableFileUpload || settings.UploadTarget != UploadTargetType.OpenList)
+        {
+            return Failure(recordTaskId, "OpenList 上传未启用。", "openlist");
+        }
+
+        var recordTask = await _dbContext.RecordTasks
+            .Include(static item => item.Result)
+            .Include(static item => item.UploadJob)
+            .FirstOrDefaultAsync(item => item.Id == recordTaskId, cancellationToken);
+        if (recordTask?.Result is null || recordTask.UploadJob is null || recordTask.IsHiddenArtifactSource)
+        {
+            return Failure(recordTaskId, "该任务没有可重试的上传作业。", "openlist");
+        }
+
+        if (recordTask.UploadJob.Status == RecordArtifactUploadStatus.Failed)
+        {
+            return await EnqueueInternalAsync(recordTaskId, settings, cancellationToken);
+        }
+
+        if (recordTask.UploadJob.Status != RecordArtifactUploadStatus.WaitingRetry)
+        {
+            return Failure(recordTaskId, "只有上传失败或等待重试的任务可以立即重试。", "openlist");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        recordTask.UploadJob.RequestImmediateRetry(now);
+        recordTask.Result.MarkUploadQueued("openlist", now);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        return QueuedResult(recordTaskId, recordTask.Result, recordTask.UploadJob, "已重置重试次数并立即加入队列。");
+    }
+
+    public async Task<RecordArtifactUploadBatchResultDto> RetryMatchingAsync(
+        RecordArtifactUploadStatus? uploadStatus,
+        string? query,
+        CancellationToken cancellationToken = default)
+    {
+        if (uploadStatus.HasValue && uploadStatus is not (RecordArtifactUploadStatus.Failed or RecordArtifactUploadStatus.WaitingRetry))
+        {
+            return new RecordArtifactUploadBatchResultDto
+            {
+                RequestedCount = 0,
+                SuccessCount = 0,
+                FailedCount = 1,
+                Items = [Failure(Guid.Empty, "批量重试仅支持上传失败和等待重试状态。", "openlist")]
+            };
+        }
+
+        var statuses = uploadStatus.HasValue
+            ? new[] { uploadStatus.Value }
+            : new[] { RecordArtifactUploadStatus.Failed, RecordArtifactUploadStatus.WaitingRetry };
+        var normalizedQuery = query?.Trim().ToLowerInvariant();
+        var taskQuery = _dbContext.RecordResults
+            .AsNoTracking()
+            .Where(item => statuses.Contains(item.UploadStatus) && item.RecordTask != null);
+        if (!string.IsNullOrWhiteSpace(normalizedQuery))
+        {
+            var parsedTaskId = Guid.TryParse(normalizedQuery, out var taskId) ? taskId : (Guid?)null;
+            taskQuery = taskQuery.Where(item =>
+                parsedTaskId.HasValue && item.RecordTaskId == parsedTaskId.Value ||
+                item.FilePath.ToLower().Contains(normalizedQuery) ||
+                item.RemoteVideoPath != null && item.RemoteVideoPath.ToLower().Contains(normalizedQuery) ||
+                item.UploadErrorMessage != null && item.UploadErrorMessage.ToLower().Contains(normalizedQuery) ||
+                item.RecordTask!.LiveRoom != null &&
+                ((item.RecordTask.LiveRoom.Title != null && item.RecordTask.LiveRoom.Title.ToLower().Contains(normalizedQuery)) ||
+                 item.RecordTask.LiveRoom.RoomId.ToLower().Contains(normalizedQuery)));
+        }
+
+        var taskIds = await taskQuery
+            .OrderBy(static item => item.CreatedAt)
+            .Select(static item => item.RecordTaskId)
+            .ToArrayAsync(cancellationToken);
+        var items = new List<RecordArtifactUploadItemResultDto>(taskIds.Length);
+        foreach (var taskId in taskIds)
+        {
+            items.Add(await RetryAsync(taskId, cancellationToken));
+        }
+
+        return new RecordArtifactUploadBatchResultDto
+        {
+            RequestedCount = taskIds.Length,
+            SuccessCount = items.Count(static item => item.Success),
+            FailedCount = items.Count(static item => !item.Success),
+            Items = items
+        };
+    }
+
     public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow;
+        var settings = await _settingsService.GetAsync(cancellationToken);
+        if (!settings.EnableFileUpload || settings.UploadTarget != UploadTargetType.OpenList)
+        {
+            _healthState.MarkDisabled("OpenList 上传已在设置中关闭。");
+            return false;
+        }
+
+        _healthState.MarkEnabled();
+        if (!_healthState.CanProcess(now))
+        {
+            return false;
+        }
+
         var jobs = _dbContext.RecordUploadJobs
             .Include(static item => item.RecordTask)
             .ThenInclude(static item => item!.Result)
@@ -215,6 +348,38 @@ public sealed class OpenListUploadQueueService
         }
 
         var result = job.RecordTask.Result;
+        var connection = new OpenListConnectionRequest
+        {
+            BaseUrl = job.ProviderEndpoint,
+            Username = settings.OpenListUpload.Username,
+            Password = settings.OpenListUpload.Password
+        };
+        try
+        {
+            await _openListClient.EnsureAuthenticatedAsync(connection, cancellationToken: cancellationToken);
+        }
+        catch (OpenListApiException ex) when (ex.IsRateLimited || ex.IsAuthenticationFailure)
+        {
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Warning,
+                "Upload",
+                "OpenList 上传队列已暂停，任务重试次数未消耗。",
+                ex.Message,
+                cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (job.Status != RecordArtifactUploadStatus.Uploading)
+            {
+                job.BeginAttempt(now);
+                result.MarkUploadStarted("openlist", now);
+            }
+
+            await ScheduleRetryOrFailAsync(job, result, ex.Message, clearExternalTask: false, cancellationToken);
+            return true;
+        }
+
         var validationError = await GetUploadValidationErrorAsync(
             job.RecordTask,
             NormalizeAbsolutePath(result.FilePath),
@@ -225,7 +390,8 @@ public sealed class OpenListUploadQueueService
             return true;
         }
 
-        if (job.Status != RecordArtifactUploadStatus.Uploading)
+        var attemptStartedThisRun = job.Status != RecordArtifactUploadStatus.Uploading;
+        if (attemptStartedThisRun)
         {
             job.BeginAttempt(now);
             result.MarkUploadStarted("openlist", now);
@@ -234,13 +400,6 @@ public sealed class OpenListUploadQueueService
 
         try
         {
-            var settings = await _settingsService.GetAsync(cancellationToken);
-            var connection = new OpenListConnectionRequest
-            {
-                BaseUrl = job.ProviderEndpoint,
-                Username = settings.OpenListUpload.Username,
-                Password = settings.OpenListUpload.Password
-            };
             await ProcessJobStepAsync(job, result, connection, cancellationToken);
         }
         catch (OpenListUploadConflictException ex)
@@ -250,6 +409,19 @@ public sealed class OpenListUploadQueueService
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OpenListApiException ex) when (ex.IsRateLimited || ex.IsAuthenticationFailure)
+        {
+            var pausedAt = DateTimeOffset.UtcNow;
+            job.SuspendForProviderFailure(ex.Message, pausedAt, attemptStartedThisRun);
+            result.MarkUploadWaitingRetry("openlist", ex.Message, pausedAt);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Warning,
+                "Upload",
+                "OpenList 上传队列已暂停，当前任务重试次数已回退。",
+                ex.Message,
+                cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
@@ -272,6 +444,11 @@ public sealed class OpenListUploadQueueService
         if (recordTask?.Result is null)
         {
             return Failure(recordTaskId, "录制结果尚未生成，不能上传。", "openlist");
+        }
+
+        if (recordTask.IsHiddenArtifactSource)
+        {
+            return Failure(recordTaskId, "该源分片已被短片合并流程收纳，不能单独上传。", "openlist");
         }
 
         var result = recordTask.Result;

@@ -34,4 +34,25 @@ public sealed class RecoveryController : ControllerBase
     [HttpPost("finalizations/resume-all")]
     public async Task<ActionResult<RecoveryActionResultDto>> ResumeAllFinalizations(CancellationToken cancellationToken) =>
         Ok(await _recoveryService.ResumeAllFinalizationsAsync(cancellationToken));
+
+    [HttpGet("recording-failures")]
+    public async Task<ActionResult<RecordingFailureListResponse>> ListRecordingFailures(
+        [FromQuery] string? failureKind,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 20,
+        CancellationToken cancellationToken = default) =>
+        Ok(await _recoveryService.ListRecordingFailuresAsync(failureKind, skip, take, cancellationToken));
+
+    [HttpPost("recording-failures/{taskId:guid}/accept")]
+    public async Task<ActionResult<RecoveryActionResultDto>> AcceptRecordingFailure(
+        Guid taskId,
+        [FromBody] AcceptRecordingArtifactRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _recoveryService.AcceptRecordingArtifactAsync(taskId, request.ConfirmShortArtifact, cancellationToken));
+
+    [HttpPost("recording-failures/{taskId:guid}/repair")]
+    public async Task<ActionResult<RecoveryActionResultDto>> RepairRecordingFailure(
+        Guid taskId,
+        CancellationToken cancellationToken) =>
+        Ok(await _recoveryService.RepairRecordingArtifactAsync(taskId, cancellationToken));
 }

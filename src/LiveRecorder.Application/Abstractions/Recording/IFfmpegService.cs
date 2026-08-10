@@ -47,6 +47,12 @@ public interface IFfmpegService
 
     Task<int> ResumePausedFinalizationsAsync(CancellationToken cancellationToken = default);
 
+    Task<bool> StartArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
+
+    Task<int> ResumeArtifactRepairsAsync(CancellationToken cancellationToken = default);
+
+    Task<int> ResumeRecoveringSessionsAsync(CancellationToken cancellationToken = default);
+
     bool IsRunning(Guid recordSessionId);
 
     IReadOnlyDictionary<Guid, RecordTaskRuntimeState> GetTaskRuntimeStates(IReadOnlyCollection<Guid> recordTaskIds);

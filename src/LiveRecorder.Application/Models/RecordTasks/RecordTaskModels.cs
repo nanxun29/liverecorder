@@ -85,6 +85,10 @@ public sealed class RecordTaskDto
 
     public double? DurationSeconds { get; init; }
 
+    public bool IsHiddenArtifactSource { get; init; }
+
+    public Guid? MergedIntoRecordTaskId { get; init; }
+
     public RecordArtifactUploadStatus? UploadStatus { get; init; }
 
     public string? PostProcessStage { get; init; }
@@ -171,6 +175,13 @@ public sealed class RecordArtifactUploadBatchResultDto
     public required IReadOnlyList<RecordArtifactUploadItemResultDto> Items { get; init; }
 }
 
+public sealed class RetryRecordArtifactUploadsRequest
+{
+    public RecordArtifactUploadStatus? UploadStatus { get; set; }
+
+    public string? Query { get; set; }
+}
+
 public sealed class ManualSegmentCompletedTriggerResultDto
 {
     public Guid RecordTaskId { get; init; }
@@ -250,4 +261,21 @@ public sealed class UploadTaskListResponse
     public int UploadingCount { get; init; }
 
     public int WaitingRetryCount { get; init; }
+
+    public int MatchingRetryableCount { get; init; }
+
+    public required UploadQueueHealthDto QueueHealth { get; init; }
+}
+
+public sealed class UploadQueueHealthDto
+{
+    public required string State { get; init; }
+
+    public bool IsPaused { get; init; }
+
+    public string? Reason { get; init; }
+
+    public DateTimeOffset? RetryAt { get; init; }
+
+    public DateTimeOffset? LastErrorAt { get; init; }
 }

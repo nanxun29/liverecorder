@@ -1,0 +1,1199 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live Recorder · UI V3 高保真原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --font: Inter, "Segoe UI Variable", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      --ink: #17233a;
+      --ink-2: #42526d;
+      --ink-3: #62718a;
+      --ink-4: #68768d;
+      --canvas: #f4f7fc;
+      --surface: #ffffff;
+      --surface-2: #f8fafe;
+      --surface-3: #edf2f9;
+      --line: #e3eaf4;
+      --line-2: #cfd9e8;
+      --sidebar: #fbfcff;
+      --sidebar-2: #f1f6ff;
+      --sidebar-text: #40506a;
+      --sidebar-muted: #68768d;
+      --blue: #185dcc;
+      --blue-strong: #144ba8;
+      --blue-soft: #eaf2ff;
+      --cyan: #0d89ad;
+      --cyan-soft: #e7f7fb;
+      --green: #137e5c;
+      --green-soft: #e6f7f0;
+      --amber: #a45f00;
+      --amber-soft: #fff4dd;
+      --red: #b83342;
+      --red-soft: #ffebef;
+      --purple: #6558d9;
+      --purple-soft: #f0edff;
+      --action: #246bfe;
+      --action-hover: #1856d7;
+      --on-action: #ffffff;
+      --hero-start: #185ecf;
+      --hero-mid: #3f67d8;
+      --hero-end: #6658ce;
+      --hero-ink: #f7f9ff;
+      --hero-muted: #d7e3ff;
+      --hero-line: rgba(255, 255, 255, .22);
+      --ambient-blue: rgba(86, 137, 255, .13);
+      --ambient-violet: rgba(146, 119, 255, .09);
+      --ambient-warm: rgba(255, 187, 112, .08);
+      --success-glow: rgba(19, 126, 92, .14);
+      --overlay: rgba(18, 31, 52, .42);
+      --toast-bg: #155b46;
+      --toast-ink: #f0fff9;
+      --shadow-1: 0 2px 8px rgba(37, 61, 98, .045);
+      --shadow-2: 0 14px 38px rgba(37, 61, 98, .10);
+      --shadow-3: 0 28px 76px rgba(22, 38, 68, .22);
+      --r-sm: 8px;
+      --r-md: 12px;
+      --r-lg: 18px;
+      --side-w: 224px;
+      --top-h: 64px;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --ink: #f2f6fd;
+      --ink-2: #d2dbea;
+      --ink-3: #a9b7cb;
+      --ink-4: #9aa9be;
+      --canvas: #0f1726;
+      --surface: #172235;
+      --surface-2: #1b2940;
+      --surface-3: #22324a;
+      --line: #2c3c55;
+      --line-2: #40516a;
+      --sidebar: #131e30;
+      --sidebar-2: #1b2b43;
+      --sidebar-text: #d6e0ee;
+      --sidebar-muted: #a1aec2;
+      --blue: #79a9ff;
+      --blue-strong: #a5c6ff;
+      --blue-soft: rgba(86, 143, 238, .20);
+      --cyan: #62c9e4;
+      --cyan-soft: rgba(43, 165, 196, .17);
+      --green: #65d0a4;
+      --green-soft: rgba(40, 159, 114, .20);
+      --amber: #f0b75c;
+      --amber-soft: rgba(207, 139, 35, .20);
+      --red: #ff8b94;
+      --red-soft: rgba(211, 68, 82, .22);
+      --purple: #aa9cff;
+      --purple-soft: rgba(123, 102, 221, .20);
+      --action: #2763d2;
+      --action-hover: #3575e6;
+      --on-action: #ffffff;
+      --hero-start: #17498f;
+      --hero-mid: #304f9d;
+      --hero-end: #56469f;
+      --hero-ink: #f7f9ff;
+      --hero-muted: #d3def6;
+      --hero-line: rgba(255, 255, 255, .20);
+      --ambient-blue: rgba(58, 112, 220, .17);
+      --ambient-violet: rgba(119, 88, 207, .13);
+      --ambient-warm: rgba(205, 132, 55, .07);
+      --success-glow: rgba(101, 208, 164, .15);
+      --overlay: rgba(3, 8, 16, .62);
+      --toast-bg: #174c3d;
+      --toast-ink: #effff8;
+      --shadow-1: 0 3px 10px rgba(0, 0, 0, .20);
+      --shadow-2: 0 16px 42px rgba(0, 0, 0, .30);
+      --shadow-3: 0 30px 80px rgba(0, 0, 0, .56);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #0b1220;
+      color: var(--ink);
+      font-family: var(--font);
+      font-size: 14px;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { color: inherit; font: inherit; }
+    button { cursor: pointer; }
+    svg { display: block; }
+    h1, h2, h3, p { margin: 0; }
+    :focus-visible { outline: 3px solid color-mix(in srgb, var(--blue) 32%, transparent); outline-offset: 2px; }
+    ::selection { background: var(--blue-soft); }
+    * { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+
+    .icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .icon.sm { width: 15px; height: 15px; }
+    .icon.lg { width: 22px; height: 22px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+
+    /* Prototype review controls */
+    .review-tools {
+      position: fixed; z-index: 200; top: 14px; right: 14px;
+      display: flex; align-items: center; gap: 6px; padding: 6px;
+      border: 1px solid rgba(255,255,255,.14); border-radius: 12px;
+      color: #e8edf6; background: rgba(15, 22, 34, .92);
+      box-shadow: 0 14px 40px rgba(0,0,0,.35); backdrop-filter: blur(16px);
+      transition: transform .2s ease;
+    }
+    .review-tools.is-hidden { top: 50%; right: 0; transform: translateY(-50%); border-radius: 12px 0 0 12px; }
+    .review-tools.is-hidden > *:not(#hideReviewTools) { display: none; }
+    .review-tools.is-hidden #hideReviewTools .icon { transform: rotate(180deg); }
+    .review-tools__label { padding: 0 5px; color: #91a0b6; font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+    .review-tools button, .review-tools select {
+      height: 30px; border: 1px solid #344055; border-radius: 7px;
+      color: #dbe5f4; background: #202a3a; font-size: 12px;
+    }
+    .review-tools button { display: grid; place-items: center; min-width: 30px; padding: 0 8px; }
+    .review-tools button.active { border-color: #6ca6ff; color: #fff; background: #2c5fae; }
+    .review-tools select { max-width: 124px; padding: 0 26px 0 8px; }
+
+    .prototype-stage { width: 100%; height: 100%; display: grid; place-items: center; padding: 0; transition: padding .25s; }
+    .prototype-frame {
+      position: relative; width: 100%; height: 100%; overflow: hidden;
+      background: var(--canvas); container-type: inline-size;
+      transition: width .3s ease, height .3s ease, border-radius .3s ease, box-shadow .3s ease;
+    }
+    body[data-preview="desktop"] .prototype-stage { padding: 16px; }
+    body[data-preview="desktop"] .prototype-frame {
+      width: min(1440px, 100%); height: min(900px, 100%);
+      border: 1px solid #273246; border-radius: 16px; box-shadow: 0 28px 90px rgba(0,0,0,.45);
+    }
+    body[data-preview="mobile"] .prototype-stage { padding: 18px; }
+    body[data-preview="mobile"] .prototype-frame {
+      width: 390px; max-width: 100%; height: min(844px, 100%);
+      border: 1px solid #354258; border-radius: 28px; box-shadow: 0 28px 90px rgba(0,0,0,.55);
+    }
+
+    /* Product shell */
+    .product {
+      display: flex; width: 100%; height: 100%; min-height: 0;
+      background:
+        radial-gradient(ellipse at 88% -12%, var(--ambient-blue), transparent 34%),
+        radial-gradient(ellipse at 98% 9%, var(--ambient-violet), transparent 28%),
+        radial-gradient(ellipse at 76% -18%, var(--ambient-warm), transparent 25%),
+        var(--canvas);
+    }
+    .sidebar {
+      width: var(--side-w); flex: 0 0 var(--side-w); display: flex; flex-direction: column;
+      min-height: 0; color: var(--sidebar-text); background: var(--sidebar);
+      border-right: 1px solid var(--line);
+      transition: width .2s ease, flex-basis .2s ease;
+    }
+    .sidebar.collapsed { width: 72px; flex-basis: 72px; }
+    .brand {
+      height: var(--top-h); display: flex; align-items: center; gap: 11px;
+      padding: 0 17px; border-bottom: 1px solid var(--line);
+    }
+    .brand__mark {
+      position: relative; width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center;
+      border-radius: 10px; color: var(--on-action); background: var(--action); box-shadow: 0 8px 22px color-mix(in srgb, var(--action) 26%, transparent);
+    }
+    .brand__mark::after { content: ""; position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border: 2px solid var(--sidebar); border-radius: 50%; background: var(--red); }
+    .brand__copy { min-width: 0; white-space: nowrap; }
+    .brand__name { display: block; color: var(--ink); font-size: 14px; font-weight: 780; letter-spacing: -.01em; }
+    .brand__sub { display: block; margin-top: 1px; color: var(--sidebar-muted); font-size: 10px; }
+    .sidebar.collapsed .brand__copy, .sidebar.collapsed .nav-label, .sidebar.collapsed .nav-count, .sidebar.collapsed .side-status__copy { display: none; }
+    .sidebar.collapsed .brand, .sidebar.collapsed .nav-item, .sidebar.collapsed .side-status { justify-content: center; padding-left: 0; padding-right: 0; }
+
+    .primary-nav { flex: 1; min-height: 0; padding: 14px 10px; overflow: auto; }
+    .nav-section-label { padding: 8px 10px 7px; color: var(--sidebar-muted); font-size: 10px; font-weight: 750; letter-spacing: .12em; }
+    .sidebar.collapsed .nav-section-label { height: 13px; overflow: hidden; padding: 0; font-size: 0; }
+    .nav-item {
+      position: relative; width: 100%; min-height: 43px; display: flex; align-items: center; gap: 11px;
+      margin-bottom: 4px; padding: 0 11px; border: 0; border-radius: 9px;
+      color: var(--sidebar-text); background: transparent; text-align: left; transition: .15s ease;
+    }
+    .nav-item:hover { color: var(--ink); background: var(--surface-2); }
+    .nav-item.active { color: var(--blue); background: var(--sidebar-2); box-shadow: inset 1px 0 var(--blue); }
+    .nav-label { flex: 1; min-width: 0; white-space: nowrap; font-size: 13px; font-weight: 650; }
+    .nav-count { min-width: 20px; padding: 2px 6px; border-radius: 99px; color: var(--red); background: var(--red-soft); font-size: 10px; font-weight: 750; text-align: center; }
+    .sidebar__footer { padding: 11px; border-top: 1px solid var(--line); }
+    .side-status { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--green) 22%, var(--line)); border-radius: 10px; background: var(--green-soft); }
+    .side-status__dot { position: relative; width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--success-glow); }
+    .side-status__copy { min-width: 0; }
+    .side-status__copy strong { display: block; color: var(--green); font-size: 11px; }
+    .side-status__copy span { display: block; margin-top: 2px; color: var(--sidebar-muted); font-size: 9px; white-space: nowrap; }
+
+    .main-column { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+    .topbar {
+      height: var(--top-h); flex: 0 0 var(--top-h); display: flex; align-items: center; gap: 12px;
+      padding: 0 22px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 94%, transparent);
+    }
+    .icon-button {
+      width: 36px; height: 36px; display: grid; place-items: center; padding: 0;
+      border: 1px solid transparent; border-radius: 9px; color: var(--ink-2); background: transparent;
+    }
+    .icon-button:hover { border-color: var(--line); background: var(--surface-2); }
+    .mobile-brand { display: none; align-items: center; gap: 8px; font-weight: 800; }
+    .mobile-brand span { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 7px; color: var(--on-action); background: var(--action); font-size: 10px; }
+    .top-context { min-width: 0; display: flex; align-items: center; gap: 8px; }
+    .top-context__group { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+    .top-context__sep { color: var(--line-2); }
+    .top-context__page { overflow: hidden; color: var(--ink); font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .topbar__spacer { flex: 1; }
+    .global-status { display: flex; align-items: center; gap: 7px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink-2); background: var(--surface); font-size: 11px; font-weight: 650; }
+    .global-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+    .user-button { display: flex; align-items: center; gap: 8px; height: 38px; padding: 3px 9px 3px 4px; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); }
+    .user-avatar { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 50%; color: var(--on-action); background: var(--purple); font-size: 11px; font-weight: 800; }
+    .user-button strong { color: var(--ink); font-size: 11px; }
+
+    .content { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+    .workspace { display: none; width: min(100%, 1440px); min-height: 100%; margin: 0 auto; padding: 25px 28px 34px; }
+    .workspace.active { display: block; animation: reveal .22s ease both; }
+    @keyframes reveal { from { opacity: 0; transform: translateY(4px); } }
+    .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
+    .page-head__eyebrow { margin-bottom: 5px; color: var(--blue); font-size: 11px; font-weight: 800; letter-spacing: .08em; }
+    .page-head h1 { font-size: clamp(22px, 2vw, 28px); line-height: 1.2; letter-spacing: -.035em; }
+    .page-head p { max-width: 650px; margin-top: 7px; color: var(--ink-3); font-size: 12.5px; line-height: 1.55; }
+    .head-actions, .row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .btn {
+      min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      padding: 0 13px; border: 1px solid var(--line-2); border-radius: 8px;
+      color: var(--ink-2); background: var(--surface); font-size: 12px; font-weight: 700; box-shadow: var(--shadow-1);
+    }
+    .btn:hover { border-color: color-mix(in srgb, var(--blue) 50%, var(--line)); color: var(--blue); }
+    .btn.primary { border-color: var(--action); color: var(--on-action); background: var(--action); box-shadow: 0 7px 18px color-mix(in srgb, var(--action) 22%, transparent); }
+    .btn.primary:hover { color: var(--on-action); background: var(--action-hover); }
+    .btn.danger { color: var(--red); background: var(--red-soft); border-color: transparent; box-shadow: none; }
+    .btn.ghost { border-color: transparent; background: transparent; box-shadow: none; }
+    .btn.sm { min-height: 30px; padding: 0 10px; font-size: 11px; }
+    .btn:disabled { opacity: .4; cursor: not-allowed; }
+
+    .panel { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-1); }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 17px 18px; border-bottom: 1px solid var(--line); }
+    .panel-head h2, .panel-head h3 { font-size: 14px; letter-spacing: -.01em; }
+    .panel-head p { margin-top: 4px; color: var(--ink-3); font-size: 11px; }
+    .panel-body { padding: 18px; }
+    .grid { display: grid; gap: 14px; }
+    .grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid.cols-main { grid-template-columns: minmax(0, 1.5fr) minmax(290px, .72fr); }
+    .stack { display: grid; gap: 14px; }
+
+    .status-ribbon {
+      display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 13px;
+      margin-bottom: 14px; padding: 13px 15px; border: 1px solid color-mix(in srgb, var(--amber) 27%, var(--line)); border-radius: 11px; background: var(--amber-soft);
+    }
+    .status-ribbon__icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--amber); background: var(--surface); }
+    .status-ribbon > .status-ribbon__icon { display: grid; place-items: center; overflow: visible; margin-top: 0; }
+    .status-ribbon strong { display: block; font-size: 12.5px; }
+    .status-ribbon span { display: block; margin-top: 2px; color: var(--ink-2); font-size: 11px; }
+
+    .live-hero { position: relative; overflow: hidden; padding: 20px; border-color: transparent; color: var(--hero-ink); background: radial-gradient(circle at 88% 8%, rgba(104, 220, 235, .22), transparent 31%), linear-gradient(135deg, var(--hero-start), var(--hero-mid) 54%, var(--hero-end)); box-shadow: 0 16px 38px color-mix(in srgb, var(--hero-start) 24%, transparent); }
+    .live-hero::after { content: ""; position: absolute; right: -65px; top: -90px; width: 260px; height: 260px; border: 45px solid rgba(255,255,255,.07); border-radius: 50%; }
+    .live-hero__top { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .live-hero__label { display: flex; align-items: center; gap: 8px; color: var(--hero-muted); font-size: 11px; font-weight: 700; }
+    .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 5px color-mix(in srgb, var(--red) 18%, transparent); }
+    .live-hero__count { position: relative; z-index: 1; margin-top: 15px; font-size: 38px; line-height: 1; font-weight: 800; letter-spacing: -.05em; }
+    .live-hero__count small { margin-left: 7px; color: var(--hero-muted); font-size: 12px; font-weight: 500; letter-spacing: 0; }
+    .active-room { position: relative; z-index: 1; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 11px; margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--hero-line); }
+    .avatar { width: 38px; height: 38px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 11px; color: var(--blue-strong); background: var(--blue-soft); font-size: 13px; font-weight: 800; }
+    .active-room .avatar { color: #244fa9; background: #e8efff; }
+    .active-room strong { display: block; color: var(--hero-ink); font-size: 12px; }
+    .active-room > span:nth-child(2) > span { display: block; margin-top: 3px; color: var(--hero-muted); font-size: 10px; }
+    .time { color: var(--hero-ink); font-family: var(--mono); font-size: 16px; font-weight: 700; }
+
+    .summary-list { display: grid; }
+    .summary-row { display: grid; grid-template-columns: 38px minmax(0,1fr) auto; align-items: center; gap: 11px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+    .summary-row:first-child { padding-top: 0; }
+    .summary-row:last-child { padding-bottom: 0; border-bottom: 0; }
+    .summary-row__icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; color: var(--blue); background: var(--blue-soft); }
+    .summary-row > .summary-row__icon { display: grid; place-items: center; overflow: visible; margin-top: 0; }
+    .summary-row:nth-child(2) .summary-row__icon { color: var(--purple); background: var(--purple-soft); }
+    .summary-row:nth-child(3) .summary-row__icon { color: var(--cyan); background: var(--cyan-soft); }
+    .summary-row strong { display: block; font-size: 12px; }
+    .summary-row span { display: block; margin-top: 2px; color: var(--ink-3); font-size: 10.5px; }
+    .summary-row b { font-size: 18px; font-variant-numeric: tabular-nums; }
+
+    .storage-layout { display: grid; grid-template-columns: 106px 1fr; align-items: center; gap: 20px; }
+    .storage-ring { --used: 73; width: 100px; height: 100px; display: grid; place-items: center; border-radius: 50%; background: conic-gradient(var(--blue) calc(var(--used) * 1%), var(--surface-3) 0); }
+    .storage-ring::before { content: ""; position: absolute; }
+    .storage-ring__inner { width: 76px; height: 76px; display: grid; place-items: center; border-radius: 50%; background: var(--surface); text-align: center; }
+    .storage-ring b { display: block; font-size: 20px; }
+    .storage-ring span { color: var(--ink-3); font-size: 9px; }
+    .storage-facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 13px; }
+    .storage-facts div { padding: 9px; border-radius: 8px; background: var(--surface-2); }
+    .storage-facts span { display: block; color: var(--ink-3); font-size: 9px; }
+    .storage-facts strong { display: block; margin-top: 3px; font-size: 12px; }
+    .path { overflow: hidden; color: var(--ink-2); font-family: var(--mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+
+    .event-list { display: grid; }
+    .event { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .event:last-child { border-bottom: 0; }
+    .event__dot { width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: var(--green); }
+    .event__dot.warn { background: var(--amber); }
+    .event__dot.error { background: var(--red); }
+    .event strong { display: block; font-size: 11px; }
+    .event p { margin-top: 3px; color: var(--ink-3); font-size: 10px; line-height: 1.45; }
+    .event time { color: var(--ink-4); font-family: var(--mono); font-size: 9px; }
+
+    .subnav { display: flex; align-items: center; gap: 4px; width: fit-content; margin-bottom: 15px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .subnav button { min-height: 33px; padding: 0 13px; border: 0; border-radius: 7px; color: var(--ink-3); background: transparent; font-size: 11px; font-weight: 700; }
+    .subnav button.active { color: var(--blue); background: var(--blue-soft); }
+    .subview { display: none; }
+    .subview.active { display: block; animation: reveal .18s ease; }
+
+    .quick-stats { display: flex; align-items: center; gap: 18px; margin-bottom: 14px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .quick-stat { display: flex; align-items: baseline; gap: 6px; }
+    .quick-stat b { font-size: 18px; }
+    .quick-stat span { color: var(--ink-3); font-size: 10px; }
+    .quick-stats__spacer { flex: 1; }
+    .live-key { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 10px; }
+
+    .list-tools { display: grid; grid-template-columns: minmax(220px, 1fr) 150px auto; gap: 8px; padding: 13px 15px; border-bottom: 1px solid var(--line); }
+    .control { height: 36px; width: 100%; padding: 0 11px; border: 1px solid var(--line-2); border-radius: 8px; color: var(--ink); background: var(--surface); font-size: 11px; outline: none; }
+    .control:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+    textarea.control { height: auto; min-height: 90px; padding-top: 9px; resize: vertical; }
+    .result-count { align-self: center; color: var(--ink-3); font-size: 10px; white-space: nowrap; }
+
+    .table-wrap { width: 100%; overflow: auto; }
+    .data-table { width: 100%; min-width: 780px; border-collapse: collapse; table-layout: fixed; }
+    .data-table th { height: 40px; padding: 0 13px; color: var(--ink-3); background: var(--surface-2); font-size: 9.5px; font-weight: 750; text-align: left; letter-spacing: .04em; }
+    .data-table td { padding: 13px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 10.5px; vertical-align: middle; }
+    .data-table tr:hover td { background: color-mix(in srgb, var(--blue-soft) 32%, transparent); }
+    .identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .identity > .avatar { display: grid; place-items: center; overflow: visible; margin-top: 0; font-size: 13px; }
+    .identity__copy { min-width: 0; }
+    .identity strong { display: block; overflow: hidden; color: var(--ink); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+    .identity span { display: block; overflow: hidden; margin-top: 3px; color: var(--ink-3); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+    .platform-ref, .identity span.platform-ref {
+      display: inline-flex; align-items: center; gap: 4px; overflow: visible;
+      margin: 0; color: inherit; font-size: inherit; line-height: 1; vertical-align: -3px; white-space: nowrap;
+    }
+    .platform-logo {
+      width: 16px; height: 16px; flex: 0 0 auto; padding: 2px; border-radius: 4px;
+      fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .platform-logo.bilibili { color: #c93e6d; background: #ffedf3; }
+    .platform-logo.douyin { color: #141923; background: #edf0f5; }
+    .platform-logo.douyu { color: #b94c00; background: #fff0e4; }
+    html[data-theme="dark"] .platform-logo.bilibili { color: #ff92b4; background: rgba(217, 72, 117, .20); }
+    html[data-theme="dark"] .platform-logo.douyin { color: #f7f9fc; background: rgba(236, 241, 248, .14); }
+    html[data-theme="dark"] .platform-logo.douyu { color: #ff9b57; background: rgba(218, 92, 8, .20); }
+    .badge { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 0 8px; border-radius: 99px; color: var(--ink-2); background: var(--surface-3); font-size: 9.5px; font-weight: 750; white-space: nowrap; }
+    .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); }
+    .badge.live { color: var(--green); background: var(--green-soft); }
+    .badge.live::before { background: var(--green); }
+    .badge.recording { color: var(--red); background: var(--red-soft); }
+    .badge.recording::before { background: var(--red); }
+    .badge.processing { color: var(--blue); background: var(--blue-soft); }
+    .badge.processing::before { background: var(--blue); }
+    .badge.warning { color: var(--amber); background: var(--amber-soft); }
+    .badge.warning::before { background: var(--amber); }
+    .row-menu { display: inline-grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .switch { position: relative; width: 34px; height: 20px; display: inline-block; border: 0; border-radius: 99px; background: var(--line-2); }
+    .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--on-action); box-shadow: 0 2px 5px rgba(0,0,0,.22); transition: .15s; }
+    .switch.on { background: var(--action); }
+    .switch.on::after { transform: translateX(14px); }
+    .progress { height: 6px; overflow: hidden; border-radius: 99px; background: var(--surface-3); }
+    .progress span { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
+    .progress-meta { display: flex; justify-content: space-between; margin-top: 6px; color: var(--ink-3); font-size: 9px; }
+
+    .mobile-list { display: none; padding: 11px; }
+    .mobile-card { margin-bottom: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+    .mobile-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .mobile-card__head .identity { align-items: flex-start; }
+    .mobile-card__facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .mobile-card__facts span { display: block; color: var(--ink-3); font-size: 9px; }
+    .mobile-card__facts strong { display: block; overflow: hidden; margin-top: 3px; color: var(--ink-2); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .mobile-card__actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 12px; }
+
+    .session-list { display: grid; gap: 9px; }
+    .session-item { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .session-head { width: 100%; display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 15px; padding: 14px 15px; border: 0; background: transparent; text-align: left; }
+    .session-head:hover { background: var(--surface-2); }
+    .session-head__meta { color: var(--ink-3); font-size: 10px; }
+    .session-head__meta b { display: block; margin-bottom: 3px; color: var(--ink); font-size: 12px; }
+    .session-body { display: none; padding: 0 15px 14px; }
+    .session-item.expanded .session-body { display: block; }
+    .session-item.expanded .chevron { transform: rotate(180deg); }
+    .segment-row { display: grid; grid-template-columns: 44px minmax(0,1fr) 90px 110px auto; align-items: center; gap: 10px; padding: 10px 11px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 10px; }
+
+    .recovery-card { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 13px; padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .recovery-card__icon { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; color: var(--amber); background: var(--amber-soft); }
+    .recovery-card strong { display: block; font-size: 12px; }
+    .recovery-card p { margin-top: 4px; color: var(--ink-3); font-size: 10px; line-height: 1.5; }
+
+    .pipeline-map { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+    .pipeline-step { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 9px; padding: 0 12px; }
+    .pipeline-step:not(:last-child)::after { content: ""; position: absolute; right: -3px; top: 50%; width: 9px; height: 9px; border-top: 1px solid var(--line-2); border-right: 1px solid var(--line-2); transform: translateY(-50%) rotate(45deg); }
+    .pipeline-step__num { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 9px; color: var(--blue); background: var(--blue-soft); font-size: 10px; font-weight: 800; }
+    .pipeline-step > .pipeline-step__num { display: grid; place-items: center; margin-top: 0; text-align: center; }
+    .pipeline-step:nth-child(2) .pipeline-step__num { color: var(--cyan); background: var(--cyan-soft); }
+    .pipeline-step:nth-child(3) .pipeline-step__num { color: var(--purple); background: var(--purple-soft); }
+    .pipeline-step:nth-child(4) .pipeline-step__num { color: var(--green); background: var(--green-soft); }
+    .pipeline-step strong { display: block; font-size: 10.5px; }
+    .pipeline-step span { display: block; margin-top: 2px; color: var(--ink-3); font-size: 9px; }
+    .pipeline-step.alert .pipeline-step__num { color: var(--red); background: var(--red-soft); }
+
+    .file-browser { display: grid; grid-template-columns: 210px minmax(0,1fr); min-height: 430px; }
+    .folder-tree { padding: 13px; border-right: 1px solid var(--line); }
+    .tree-item { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 9px; border: 0; border-radius: 7px; color: var(--ink-2); background: transparent; font-size: 10px; text-align: left; }
+    .tree-item.active { color: var(--blue); background: var(--blue-soft); }
+    .file-main { min-width: 0; }
+    .breadcrumbs { display: flex; align-items: center; gap: 7px; padding: 13px 15px; border-bottom: 1px solid var(--line); color: var(--ink-3); font-size: 10px; }
+
+    .report-hero { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1px; overflow: hidden; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--line); }
+    .report-stat { padding: 17px; background: var(--surface); }
+    .report-stat span { color: var(--ink-3); font-size: 10px; }
+    .report-stat b { display: block; margin-top: 7px; font-size: 24px; letter-spacing: -.03em; }
+    .report-stat small { color: var(--green); font-size: 9px; }
+    .heatbar { display: flex; align-items: flex-end; gap: 5px; height: 94px; padding-top: 15px; }
+    .heatbar i { flex: 1; min-width: 3px; border-radius: 4px 4px 1px 1px; background: var(--blue-soft); }
+    .heatbar i.hot { background: var(--blue); }
+
+    .log-row { display: grid; grid-template-columns: 62px 135px 90px minmax(220px,1fr) 110px; gap: 10px; padding: 11px 13px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 10px; align-items: center; }
+    .severity { width: fit-content; padding: 3px 7px; border-radius: 5px; color: var(--green); background: var(--green-soft); font-size: 8.5px; font-weight: 800; }
+    .severity.warn { color: var(--amber); background: var(--amber-soft); }
+    .severity.error { color: var(--red); background: var(--red-soft); }
+
+    .settings-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 14px; }
+    .settings-menu { position: sticky; top: 0; height: fit-content; padding: 8px; }
+    .settings-menu button { width: 100%; min-height: 37px; display: flex; align-items: center; gap: 9px; padding: 0 10px; border: 0; border-radius: 7px; color: var(--ink-2); background: transparent; font-size: 10.5px; text-align: left; }
+    .settings-menu button.active { color: var(--blue); background: var(--blue-soft); font-weight: 750; }
+    .settings-view { display: none; }
+    .settings-view.active { display: block; }
+    .settings-section { margin-bottom: 12px; }
+    .settings-section__head { padding: 16px 17px 10px; }
+    .settings-section__head h3 { font-size: 13px; }
+    .settings-section__head p { margin-top: 4px; color: var(--ink-3); font-size: 10px; }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; padding: 10px 17px 17px; }
+    .field { min-width: 0; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { display: block; margin-bottom: 6px; color: var(--ink-2); font-size: 10px; font-weight: 700; }
+    .field-hint { margin-top: 5px; color: var(--ink-3); font-size: 9px; line-height: 1.45; }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 13px 0; border-bottom: 1px solid var(--line); }
+    .toggle-row:last-child { border-bottom: 0; }
+    .toggle-row strong { display: block; font-size: 10.5px; }
+    .toggle-row p { margin-top: 3px; color: var(--ink-3); font-size: 9px; }
+    .advanced { display: none; }
+    .advanced.open { display: block; }
+    .save-bar { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 11px 14px; border: 1px solid var(--line-2); border-radius: 11px; background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: 0 -10px 28px color-mix(in srgb, var(--ink) 8%, transparent); backdrop-filter: blur(15px); }
+    .save-bar span { color: var(--ink-3); font-size: 10px; }
+
+    .bottom-nav { display: none; height: 65px; flex: 0 0 65px; border-top: 1px solid var(--line); background: var(--surface); }
+    .bottom-nav button { flex: 1; display: grid; place-items: center; align-content: center; gap: 3px; border: 0; color: var(--ink-3); background: transparent; font-size: 8px; }
+    .bottom-nav button.active { color: var(--blue); }
+
+    /* State, drawer, modal, toast */
+    .state-overlay { position: absolute; z-index: 20; inset: 0; display: none; place-items: center; padding: 24px; background: color-mix(in srgb, var(--canvas) 96%, transparent); }
+    .state-overlay.visible { display: grid; }
+    .state-card { width: min(420px, 100%); padding: 32px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-2); text-align: center; }
+    .state-card__icon { width: 48px; height: 48px; display: grid; place-items: center; margin: 0 auto 15px; border-radius: 14px; color: var(--blue); background: var(--blue-soft); }
+    .state-card h3 { font-size: 15px; }
+    .state-card p { margin: 7px auto 16px; color: var(--ink-3); font-size: 10.5px; line-height: 1.55; }
+    .skeleton { display: none; width: 100%; }
+    .state-overlay[data-state="loading"] .state-card { display: none; }
+    .state-overlay[data-state="loading"] .skeleton { display: grid; gap: 11px; }
+    .skeleton i { height: 62px; border-radius: 10px; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.3s infinite; }
+    @keyframes shimmer { to { background-position: -200% 0; } }
+
+    .overlay { position: absolute; z-index: 60; inset: 0; display: none; background: var(--overlay); backdrop-filter: blur(2px); }
+    .overlay.open { display: block; animation: fade .16s ease; }
+    @keyframes fade { from { opacity: 0; } }
+    .drawer { position: absolute; z-index: 70; top: 0; right: 0; width: min(480px, 100%); height: 100%; display: flex; flex-direction: column; background: var(--surface); box-shadow: var(--shadow-3); transform: translateX(105%); transition: transform .22s ease; }
+    .drawer.open { transform: translateX(0); }
+    .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 19px; border-bottom: 1px solid var(--line); }
+    .drawer-head h2 { font-size: 16px; }
+    .drawer-head p { margin-top: 4px; color: var(--ink-3); font-size: 10px; }
+    .drawer-body { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
+    .drawer-body[data-drawer-body] { display: none; }
+    .drawer-body[data-drawer-body].active { display: block; }
+    .drawer-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 18px; border-top: 1px solid var(--line); }
+    .detail-hero { display: flex; align-items: center; gap: 12px; padding: 15px; border-radius: 11px; background: var(--surface-2); }
+    .detail-hero .avatar { width: 50px; height: 50px; }
+    .detail-hero h3 { font-size: 13px; }
+    .detail-hero p { margin-top: 4px; color: var(--ink-3); font-size: 10px; }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin-top: 15px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--line); }
+    .fact { min-height: 66px; padding: 11px; background: var(--surface); }
+    .fact span { display: block; color: var(--ink-3); font-size: 9px; }
+    .fact strong { display: block; overflow: hidden; margin-top: 5px; color: var(--ink-2); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .drawer-section { margin-top: 18px; }
+    .drawer-section h3 { margin-bottom: 9px; font-size: 11px; }
+
+    .modal { position: absolute; z-index: 80; top: 50%; left: 50%; width: min(480px, calc(100% - 28px)); display: none; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow-3); transform: translate(-50%,-50%); }
+    .modal.open { display: block; animation: pop .18s ease; }
+    @keyframes pop { from { opacity: 0; transform: translate(-50%,-48%) scale(.98); } }
+    .modal-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px; border-bottom: 1px solid var(--line); }
+    .modal-head h2 { font-size: 15px; }
+    .modal-body { display: grid; gap: 13px; padding: 18px; }
+    .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 18px; border-top: 1px solid var(--line); }
+    .toast { position: absolute; z-index: 100; left: 50%; bottom: 22px; display: flex; align-items: center; gap: 8px; padding: 10px 13px; border-radius: 9px; color: var(--toast-ink); background: var(--toast-bg); box-shadow: var(--shadow-2); font-size: 10.5px; transform: translate(-50%, 30px); opacity: 0; pointer-events: none; transition: .2s; }
+    .toast.show { transform: translate(-50%,0); opacity: 1; }
+
+    .login-view { display: none; width: 100%; height: 100%; background: var(--surface); }
+    .login-view.active { display: grid; grid-template-columns: 1.1fr .9fr; }
+    .login-brand { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; padding: 54px; color: var(--ink); background: radial-gradient(circle at 24% 24%, var(--ambient-blue), transparent 32%), radial-gradient(circle at 86% 18%, var(--ambient-warm), transparent 29%), radial-gradient(circle at 72% 82%, var(--ambient-violet), transparent 38%), linear-gradient(145deg, var(--surface), var(--surface-2)); }
+    .login-brand::after { content: ""; position: absolute; right: -180px; bottom: -210px; width: 520px; height: 520px; border: 90px solid color-mix(in srgb, var(--blue) 8%, transparent); border-radius: 50%; }
+    .login-logo { position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; font-weight: 800; }
+    .login-logo .brand__mark { width: 42px; height: 42px; }
+    .login-message { position: relative; z-index: 1; max-width: 560px; }
+    .login-message span { display: inline-flex; align-items: center; gap: 7px; color: var(--green); font-size: 11px; font-weight: 700; }
+    .login-message h1 { margin-top: 18px; font-size: clamp(34px, 4vw, 54px); line-height: 1.08; letter-spacing: -.05em; }
+    .login-message p { max-width: 480px; margin-top: 17px; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+    .login-meta { position: relative; z-index: 1; color: var(--ink-3); font-size: 10px; }
+    .login-panel { display: grid; place-items: center; padding: 32px; background: var(--canvas); }
+    .login-card { width: min(390px, 100%); padding: 29px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-2); }
+    .login-card h2 { font-size: 21px; }
+    .login-card > p { margin: 7px 0 24px; color: var(--ink-3); font-size: 11px; }
+    .login-card .field { margin-bottom: 14px; }
+    .login-card .btn { width: 100%; margin-top: 4px; }
+
+    @container (max-width: 980px) {
+      .grid.cols-main { grid-template-columns: 1fr; }
+      .sidebar { width: 194px; flex-basis: 194px; }
+      .workspace { padding-left: 20px; padding-right: 20px; }
+      .settings-layout { grid-template-columns: 150px minmax(0,1fr); }
+    }
+
+    @container (max-width: 680px) {
+      :root { --top-h: 56px; }
+      .product {
+        flex-direction: column;
+        background:
+          radial-gradient(240px 170px at 108% -5%, color-mix(in srgb, var(--ambient-blue) 58%, transparent), transparent 74%),
+          radial-gradient(180px 130px at 96% -12%, color-mix(in srgb, var(--ambient-violet) 46%, transparent), transparent 76%),
+          var(--canvas);
+      }
+      .sidebar { display: none; }
+      .topbar { padding: 0 11px; gap: 7px; }
+      .topbar > .icon-button:first-child { display: none; }
+      .mobile-brand { display: flex; }
+      .top-context__group, .top-context__sep, .global-status, .user-button strong { display: none; }
+      .top-context__page { max-width: 110px; font-size: 11px; }
+      .user-button { width: 36px; padding: 3px; justify-content: center; }
+      .main-column { padding-bottom: 0; }
+      .content { flex: 1; }
+      .bottom-nav { display: flex; }
+      .workspace { padding: 17px 12px 24px; }
+      .page-head { display: grid; gap: 13px; margin-bottom: 15px; }
+      .page-head h1 { font-size: 23px; }
+      .page-head p { font-size: 11px; }
+      .head-actions { width: 100%; }
+      .head-actions .btn { flex: 1; }
+      .status-ribbon { grid-template-columns: auto minmax(0,1fr); align-items: start; }
+      .status-ribbon .btn { grid-column: 1 / -1; width: 100%; }
+      .grid.cols-2, .grid.cols-main { grid-template-columns: 1fr; }
+      .quick-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      .quick-stats__spacer { display: none; }
+      .subnav { width: 100%; overflow-x: auto; }
+      .subnav button { flex: 1; min-width: max-content; }
+      .list-tools { grid-template-columns: 1fr; }
+      .table-wrap { display: none; }
+      .mobile-list { display: block; }
+      .pipeline-map { grid-template-columns: 1fr 1fr; gap: 14px 0; }
+      .pipeline-step:nth-child(2)::after { display: none; }
+      .pipeline-step { padding: 0 8px; }
+      .file-browser { grid-template-columns: 1fr; min-height: 0; }
+      .folder-tree { display: flex; gap: 5px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+      .tree-item { width: auto; flex: 0 0 auto; }
+      .report-hero { grid-template-columns: 1fr; }
+      .log-row { grid-template-columns: 52px 1fr auto; }
+      .log-row > :nth-child(2), .log-row > :nth-child(5) { display: none; }
+      .settings-layout { display: block; }
+      .settings-menu { position: static; display: flex; gap: 4px; margin-bottom: 10px; overflow-x: auto; }
+      .settings-menu button { width: auto; flex: 0 0 auto; }
+      .form-grid { grid-template-columns: 1fr; }
+      .field.full { grid-column: auto; }
+      .save-bar { bottom: 4px; }
+      .login-view.active { grid-template-columns: 1fr; }
+      .login-brand { min-height: 220px; padding: 27px 24px; }
+      .login-message h1 { margin-top: 12px; font-size: 29px; }
+      .login-message p { margin-top: 10px; font-size: 11px; }
+      .login-meta { display: none; }
+      .login-panel { align-items: start; padding: 20px 14px; }
+      .login-card { padding: 22px; }
+      .drawer { width: 100%; }
+      .facts { grid-template-columns: 1fr; }
+      .segment-row { grid-template-columns: 40px 1fr auto; }
+      .segment-row > :nth-child(3), .segment-row > :nth-child(4) { display: none; }
+      .review-tools__label { display: none; }
+    }
+
+    @media (max-width: 680px) {
+      .product {
+        flex-direction: column;
+        background:
+          radial-gradient(240px 170px at 108% -5%, color-mix(in srgb, var(--ambient-blue) 58%, transparent), transparent 74%),
+          radial-gradient(180px 130px at 96% -12%, color-mix(in srgb, var(--ambient-violet) 46%, transparent), transparent 76%),
+          var(--canvas);
+      }
+      .sidebar { display: none; }
+      .topbar { padding: 0 11px; }
+      .topbar > .icon-button:first-child, .top-context__group, .top-context__sep, .global-status, .user-button strong { display: none; }
+      .mobile-brand { display: flex; }
+      .bottom-nav { display: flex; }
+      .workspace { padding: 17px 12px 24px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body data-preview="auto">
+  <div class="review-tools" id="reviewTools" aria-label="原型评审工具">
+    <span class="review-tools__label">UI V3</span>
+    <select id="screenPicker" aria-label="切换页面">
+      <option value="home">运行中心</option>
+      <option value="recording">直播与录制</option>
+      <option value="pipeline">处理与归档</option>
+      <option value="insights">分析与排障</option>
+      <option value="settings">系统设置</option>
+      <option value="login">登录</option>
+    </select>
+    <select id="demoPicker" aria-label="演示状态">
+      <option value="normal">正常数据</option>
+      <option value="loading">加载状态</option>
+      <option value="empty">空数据</option>
+      <option value="error">错误状态</option>
+    </select>
+    <button type="button" data-preview="auto" class="active" title="自适应">A</button>
+    <button type="button" data-preview="desktop" title="桌面预览"><svg class="icon sm"><use href="#i-monitor"/></svg></button>
+    <button type="button" data-preview="mobile" title="手机预览"><svg class="icon sm"><use href="#i-mobile"/></svg></button>
+    <button type="button" id="hideReviewTools" title="收起工具栏"><svg class="icon sm"><use href="#i-chevron"/></svg></button>
+  </div>
+
+  <main class="prototype-stage">
+    <div class="prototype-frame" id="prototypeFrame">
+      <section class="login-view" id="loginView" aria-label="登录页面">
+        <div class="login-brand">
+          <div class="login-logo">
+            <span class="brand__mark"><svg class="icon lg"><use href="#i-camera"/></svg></span>
+            <span>Live Recorder</span>
+          </div>
+          <div class="login-message">
+            <span><i class="side-status__dot"></i> 本地服务运行正常</span>
+            <h1>让每一次开播，<br>都有迹可循。</h1>
+            <p>集中监控直播状态、自动完成录制与归档，并在异常发生时第一时间告诉你。</p>
+          </div>
+          <div class="login-meta">SELF-HOSTED · PRIVATE · RELIABLE</div>
+        </div>
+        <div class="login-panel">
+          <form class="login-card" data-action="login">
+            <h2>欢迎回来</h2>
+            <p>登录后进入 Live Recorder 运行中心</p>
+            <div class="field"><label for="username">用户名</label><input id="username" class="control" value="admin" autocomplete="username"></div>
+            <div class="field"><label for="password">密码</label><input id="password" class="control" type="password" value="prototype" autocomplete="current-password"></div>
+            <button class="btn primary" type="submit">登录控制台 <svg class="icon sm"><use href="#i-arrow"/></svg></button>
+          </form>
+        </div>
+      </section>
+
+      <div class="product" id="product">
+        <aside class="sidebar" id="sidebar">
+          <div class="brand">
+            <span class="brand__mark"><svg class="icon lg"><use href="#i-camera"/></svg></span>
+            <span class="brand__copy"><span class="brand__name">Live Recorder</span><span class="brand__sub">直播录制与归档平台</span></span>
+          </div>
+          <nav class="primary-nav" aria-label="主导航">
+            <div class="nav-section-label">工作区</div>
+            <button class="nav-item active" data-workspace="home"><svg class="icon"><use href="#i-dashboard"/></svg><span class="nav-label">运行中心</span></button>
+            <button class="nav-item" data-workspace="recording"><svg class="icon"><use href="#i-live"/></svg><span class="nav-label">直播与录制</span><span class="nav-count">3</span></button>
+            <button class="nav-item" data-workspace="pipeline"><svg class="icon"><use href="#i-pipeline"/></svg><span class="nav-label">处理与归档</span><span class="nav-count">5</span></button>
+            <button class="nav-item" data-workspace="insights"><svg class="icon"><use href="#i-chart"/></svg><span class="nav-label">分析与排障</span></button>
+            <div class="nav-section-label">管理</div>
+            <button class="nav-item" data-workspace="settings"><svg class="icon"><use href="#i-settings"/></svg><span class="nav-label">系统设置</span></button>
+          </nav>
+          <div class="sidebar__footer">
+            <div class="side-status">
+              <i class="side-status__dot"></i>
+              <span class="side-status__copy"><strong>服务运行正常</strong><span>连续运行 18 小时 42 分</span></span>
+            </div>
+          </div>
+        </aside>
+
+        <div class="main-column">
+          <header class="topbar">
+            <button class="icon-button" id="collapseSidebar" type="button" aria-label="折叠侧栏"><svg class="icon"><use href="#i-menu"/></svg></button>
+            <div class="mobile-brand"><span>LR</span></div>
+            <div class="top-context"><span class="top-context__group" id="topGroup">工作台</span><span class="top-context__sep">/</span><span class="top-context__page" id="topPage">运行中心</span></div>
+            <div class="topbar__spacer"></div>
+            <div class="global-status"><i></i> 全部服务在线</div>
+            <button class="icon-button" id="themeToggle" type="button" aria-label="切换主题"><svg class="icon"><use href="#i-moon"/></svg></button>
+            <button class="icon-button" type="button" data-workspace="insights" data-tab="logs" aria-label="打开通知"><svg class="icon"><use href="#i-bell"/></svg></button>
+            <button class="user-button" type="button" data-workspace="settings"><span class="user-avatar">管</span><strong>管理员</strong></button>
+          </header>
+
+          <div class="content" id="content">
+            <section class="workspace active" data-view="home">
+              <div class="page-head">
+                <div><div class="page-head__eyebrow">OPERATIONS</div><h1>运行中心</h1><p>优先处理异常和积压，再关注正在进行的录制与今日产出。</p></div>
+                <div class="head-actions"><button class="btn" data-action="toast"><svg class="icon sm"><use href="#i-refresh"/></svg>刷新状态</button><button class="btn primary" data-workspace="recording"><svg class="icon sm"><use href="#i-plus"/></svg>添加直播间</button></div>
+              </div>
+
+              <div class="status-ribbon">
+                <span class="status-ribbon__icon"><svg class="icon"><use href="#i-alert"/></svg></span>
+                <span><strong>有 2 项需要关注</strong><span>1 个上传任务等待重试，存储空间将在约 3 天后触发保护阈值。</span></span>
+                <button class="btn sm" data-workspace="pipeline" data-tab="uploads">立即处理</button>
+              </div>
+
+              <div class="grid cols-main">
+                <div class="panel live-hero">
+                  <div class="live-hero__top"><span class="live-hero__label"><i class="pulse"></i> 正在录制</span><span class="badge recording">3 路活跃</span></div>
+                  <div class="live-hero__count">03<small>当前录制会话</small></div>
+                  <div class="active-room"><span class="avatar">夏</span><span><strong>夏日音乐直播间</strong><span><span class="platform-ref"><svg class="platform-logo bilibili" aria-hidden="true"><use href="#logo-bilibili"/></svg>哔哩哔哩</span> · 原画 · 分片 #7</span></span><span class="time">01:42:18</span></div>
+                  <div class="active-room"><span class="avatar">阿</span><span><strong>阿远的户外频道</strong><span><span class="platform-ref"><svg class="platform-logo douyin" aria-hidden="true"><use href="#logo-douyin"/></svg>抖音</span> · 超清 · 分片 #3</span></span><span class="time">00:38:51</span></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head"><span><h2>处理概况</h2><p>录制后的自动化流水线</p></span><button class="btn ghost sm" data-workspace="pipeline">查看队列</button></div>
+                  <div class="panel-body summary-list">
+                    <div class="summary-row"><span class="summary-row__icon"><svg class="icon"><use href="#i-film"/></svg></span><span><strong>等待转码</strong><span>最早任务等待 8 分钟</span></span><b>2</b></div>
+                    <div class="summary-row"><span class="summary-row__icon"><svg class="icon"><use href="#i-upload"/></svg></span><span><strong>等待上传</strong><span>OpenList · 1 个需重试</span></span><b>5</b></div>
+                    <div class="summary-row"><span class="summary-row__icon"><svg class="icon"><use href="#i-folder"/></svg></span><span><strong>今日归档</strong><span>12 个分片 · 86.4 GB</span></span><b>86G</b></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="grid cols-2" style="margin-top:14px">
+                <div class="panel">
+                  <div class="panel-head"><span><h2>存储容量</h2><p>录制目录与保护阈值</p></span><span class="badge warning">预计可用 3 天</span></div>
+                  <div class="panel-body storage-layout">
+                    <div class="storage-ring"><div class="storage-ring__inner"><span><b>73%</b><span>已使用</span></span></div></div>
+                    <div><strong style="font-size:13px">698 GB / 931 GB</strong><p class="path" style="margin-top:7px">/volume1/liverecorder/records</p><div class="storage-facts"><div><span>可用</span><strong>233 GB</strong></div><div><span>暂停阈值</span><strong>50 GB</strong></div><div><span>今日增长</span><strong>30 GB</strong></div></div></div>
+                  </div>
+                </div>
+                <div class="panel">
+                  <div class="panel-head"><span><h2>最近动态</h2><p>仅展示值得关注的事件</p></span><button class="btn ghost sm" data-workspace="insights" data-tab="logs">全部日志</button></div>
+                  <div class="panel-body event-list">
+                    <div class="event"><i class="event__dot error"></i><span><strong>上传重试仍未成功</strong><p>夏日音乐直播间 · 分片 #6 · OpenList</p></span><time>10:42</time></div>
+                    <div class="event"><i class="event__dot"></i><span><strong>自动开始录制</strong><p>阿远的户外频道 · 命中开播规则</p></span><time>10:18</time></div>
+                    <div class="event"><i class="event__dot warn"></i><span><strong>存储保护预警</strong><p>可用空间低于 25%，建议安排归档清理</p></span><time>09:55</time></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="workspace" data-view="recording">
+              <div class="page-head">
+                <div><div class="page-head__eyebrow">CAPTURE</div><h1>直播与录制</h1><p>在同一工作区管理直播间、录制会话及异常恢复。</p></div>
+                <div class="head-actions"><button class="btn" data-action="toast"><svg class="icon sm"><use href="#i-refresh"/></svg>刷新</button><button class="btn primary" data-modal="addRoom"><svg class="icon sm"><use href="#i-plus"/></svg>添加直播间</button></div>
+              </div>
+              <nav class="subnav" data-tab-group="recording">
+                <button class="active" data-tab="rooms">直播间</button><button data-tab="sessions">录制会话</button><button data-tab="recovery">恢复中心 <span style="color:var(--amber)">2</span></button>
+              </nav>
+
+              <div class="subview active" data-subview="recording:rooms">
+                <div class="quick-stats"><span class="quick-stat"><b>8</b><span>已接入</span></span><span class="quick-stat"><b style="color:var(--green)">3</b><span>正在直播</span></span><span class="quick-stat"><b style="color:var(--red)">3</b><span>正在录制</span></span><span class="quick-stats__spacer"></span><span class="live-key"><i class="pulse"></i> 状态更新于 12 秒前</span></div>
+                <div class="panel">
+                  <div class="list-tools"><input class="control" placeholder="搜索主播、平台或 Room ID"><select class="control"><option>全部状态</option><option>直播中</option><option>录制中</option><option>已停用</option></select><span class="result-count">8 个直播间</span></div>
+                  <div class="table-wrap">
+                    <table class="data-table"><thead><tr><th style="width:32%">直播间</th><th style="width:14%">直播状态</th><th style="width:14%">录制状态</th><th>最近事件</th><th style="width:90px">自动录制</th><th style="width:100px"></th></tr></thead><tbody>
+                      <tr><td><div class="identity"><span class="avatar">夏</span><span class="identity__copy"><strong>夏日音乐直播间</strong><span><span class="platform-ref"><svg class="platform-logo bilibili" aria-hidden="true"><use href="#logo-bilibili"/></svg>哔哩哔哩</span> · 123456 · 原画</span></span></div></td><td><span class="badge live">直播中</span></td><td><span class="badge recording">录制中</span></td><td>自动开录成功 · 10:18</td><td><button class="switch on" data-action="switch" aria-label="切换自动录制"></button></td><td><div class="row-actions"><button class="btn sm" data-drawer="room">详情</button><button class="row-menu" data-action="toast">•••</button></div></td></tr>
+                      <tr><td><div class="identity"><span class="avatar">阿</span><span class="identity__copy"><strong>阿远的户外频道</strong><span><span class="platform-ref"><svg class="platform-logo douyin" aria-hidden="true"><use href="#logo-douyin"/></svg>抖音</span> · 8849201 · 超清</span></span></div></td><td><span class="badge live">直播中</span></td><td><span class="badge recording">录制中</span></td><td>分片 #3 录制中 · 10:21</td><td><button class="switch on" data-action="switch"></button></td><td><div class="row-actions"><button class="btn sm" data-drawer="room">详情</button><button class="row-menu">•••</button></div></td></tr>
+                      <tr><td><div class="identity"><span class="avatar">林</span><span class="identity__copy"><strong>林老师的知识课堂</strong><span><span class="platform-ref"><svg class="platform-logo douyu" aria-hidden="true"><use href="#logo-douyu"/></svg>斗鱼</span> · 526091 · 高清</span></span></div></td><td><span class="badge">未开播</span></td><td><span class="badge">空闲</span></td><td>巡检完成 · 10:19</td><td><button class="switch on" data-action="switch"></button></td><td><div class="row-actions"><button class="btn sm" data-drawer="room">详情</button><button class="row-menu">•••</button></div></td></tr>
+                    </tbody></table>
+                  </div>
+                  <div class="mobile-list">
+                    <article class="mobile-card"><div class="mobile-card__head"><div class="identity"><span class="avatar">夏</span><span class="identity__copy"><strong>夏日音乐直播间</strong><span><span class="platform-ref"><svg class="platform-logo bilibili" aria-hidden="true"><use href="#logo-bilibili"/></svg>哔哩哔哩</span> · 123456</span></span></div><span class="badge recording">录制中</span></div><div class="mobile-card__facts"><span>直播状态<strong>直播中</strong></span><span>最近事件<strong>自动开录成功</strong></span></div><div class="mobile-card__actions"><button class="btn sm" data-drawer="room">查看详情</button><button class="btn primary sm">进入直播间</button></div></article>
+                    <article class="mobile-card"><div class="mobile-card__head"><div class="identity"><span class="avatar">阿</span><span class="identity__copy"><strong>阿远的户外频道</strong><span><span class="platform-ref"><svg class="platform-logo douyin" aria-hidden="true"><use href="#logo-douyin"/></svg>抖音</span> · 8849201</span></span></div><span class="badge recording">录制中</span></div><div class="mobile-card__facts"><span>直播状态<strong>直播中</strong></span><span>最近事件<strong>分片 #3 录制中</strong></span></div><div class="mobile-card__actions"><button class="btn sm" data-drawer="room">查看详情</button><button class="btn primary sm">进入直播间</button></div></article>
+                  </div>
+                </div>
+              </div>
+
+              <div class="subview" data-subview="recording:sessions">
+                <div class="quick-stats"><span class="quick-stat"><b>18</b><span>今日会话</span></span><span class="quick-stat"><b style="color:var(--red)">3</b><span>录制中</span></span><span class="quick-stat"><b>86.4 GB</b><span>今日产出</span></span><span class="quick-stats__spacer"></span><button class="btn sm danger" data-action="toast">清理历史会话</button></div>
+                <div class="session-list">
+                  <article class="session-item expanded"><button class="session-head" data-action="session-toggle"><span class="session-head__meta"><b>夏日音乐直播间</b><span class="platform-ref"><svg class="platform-logo bilibili" aria-hidden="true"><use href="#logo-bilibili"/></svg>哔哩哔哩</span> · 开始于 10:18 · 7 个分片</span><span class="badge recording">录制中</span><svg class="icon sm chevron"><use href="#i-down"/></svg></button><div class="session-body"><div style="display:flex;justify-content:flex-end;padding:0 0 8px"><button class="btn sm" data-drawer="session">查看会话详情</button></div><div class="segment-row"><b>#7</b><span class="path">2026-08-04/夏日音乐/part-007.mp4</span><span>录制中</span><span>01:42:18</span><button class="btn sm" data-drawer="segment">详情</button></div><div class="segment-row"><b>#6</b><span class="path">2026-08-04/夏日音乐/part-006.mp4</span><span>8.2 GB</span><span class="badge warning">上传失败</span><button class="btn sm" data-drawer="segment">详情</button></div></div></article>
+                  <article class="session-item"><button class="session-head" data-action="session-toggle"><span class="session-head__meta"><b>阿远的户外频道</b><span class="platform-ref"><svg class="platform-logo douyin" aria-hidden="true"><use href="#logo-douyin"/></svg>抖音</span> · 开始于 09:42 · 3 个分片</span><span class="badge recording">录制中</span><svg class="icon sm chevron"><use href="#i-down"/></svg></button><div class="session-body"><div class="segment-row"><b>#3</b><span class="path">2026-08-04/阿远/part-003.mp4</span><span>录制中</span><span>00:38:51</span><button class="btn sm" data-drawer="segment">详情</button></div></div></article>
+                  <article class="session-item"><button class="session-head" data-action="session-toggle"><span class="session-head__meta"><b>林老师的知识课堂</b><span class="platform-ref"><svg class="platform-logo douyu" aria-hidden="true"><use href="#logo-douyu"/></svg>斗鱼</span> · 昨日 20:03 · 5 个分片</span><span class="badge live">已完成</span><svg class="icon sm chevron"><use href="#i-down"/></svg></button><div class="session-body"><div class="segment-row"><b>#5</b><span class="path">2026-08-03/林老师/part-005.mp4</span><span>4.9 GB</span><span>已归档</span><button class="btn sm" data-drawer="segment">详情</button></div></div></article>
+                </div>
+              </div>
+
+              <div class="subview" data-subview="recording:recovery">
+                <div class="status-ribbon"><span class="status-ribbon__icon"><svg class="icon"><use href="#i-shield"/></svg></span><span><strong>检测到 2 个可恢复项目</strong><span>恢复操作不会覆盖完整文件；系统会先校验文件状态。</span></span><button class="btn sm">扫描录制目录</button></div>
+                <div class="stack">
+                  <article class="recovery-card"><span class="recovery-card__icon"><svg class="icon"><use href="#i-refresh"/></svg></span><span><strong>夏日音乐直播间需要重新接续录制</strong><p>上次录制因网络读取超时中断，直播间仍在线。已保留 6 个完整分片。</p></span><button class="btn primary sm" data-action="toast">接续录制</button></article>
+                  <article class="recovery-card"><span class="recovery-card__icon"><svg class="icon"><use href="#i-film"/></svg></span><span><strong>发现 1 个未完成封装的 MP4</strong><p>文件大小 6.8 GB，可使用 FFmpeg 修复容器索引后重新加入处理队列。</p></span><button class="btn sm" data-action="toast">检查并修复</button></article>
+                </div>
+              </div>
+            </section>
+
+            <section class="workspace" data-view="pipeline">
+              <div class="page-head">
+                <div><div class="page-head__eyebrow">PIPELINE</div><h1>处理与归档</h1><p>从本地分片到远端归档，用一条流水线追踪文件去向。</p></div>
+                <div class="head-actions"><button class="btn" data-action="toast"><svg class="icon sm"><use href="#i-refresh"/></svg>刷新队列</button><button class="btn primary" data-action="toast">处理全部可重试项</button></div>
+              </div>
+              <div class="pipeline-map">
+                <div class="pipeline-step"><span class="pipeline-step__num">18</span><span><strong>录制完成</strong><span>今日分片</span></span></div>
+                <div class="pipeline-step"><span class="pipeline-step__num">2</span><span><strong>等待转码</strong><span>12.6 GB</span></span></div>
+                <div class="pipeline-step alert"><span class="pipeline-step__num">1</span><span><strong>上传异常</strong><span>等待重试</span></span></div>
+                <div class="pipeline-step"><span class="pipeline-step__num">12</span><span><strong>完成归档</strong><span>86.4 GB</span></span></div>
+              </div>
+              <nav class="subnav" data-tab-group="pipeline"><button class="active" data-tab="transcode">转码队列</button><button data-tab="uploads">上传队列 <span style="color:var(--red)">1</span></button><button data-tab="files">文件库</button></nav>
+
+              <div class="subview active" data-subview="pipeline:transcode">
+                <div class="panel"><div class="list-tools"><input class="control" placeholder="搜索直播间或文件"><select class="control"><option>全部状态</option><option>转码中</option><option>等待中</option><option>失败</option></select><span class="result-count">4 个任务</span></div>
+                  <div class="table-wrap"><table class="data-table"><thead><tr><th style="width:27%">直播间 / 分片</th><th style="width:29%">文件</th><th>状态与进度</th><th style="width:150px">输出</th><th style="width:95px"></th></tr></thead><tbody>
+                    <tr><td><div class="identity"><span class="avatar">夏</span><span class="identity__copy"><strong>夏日音乐直播间 · #5</strong><span>创建于 09:43</span></span></div></td><td><div class="path">part-005.ts · 7.8 GB</div></td><td><span class="badge processing">转码中</span><div class="progress" style="margin-top:8px"><span style="width:68%"></span></div><div class="progress-meta"><span>MP4 直接封装</span><span>68%</span></div></td><td><span class="path">part-005.mp4</span></td><td><button class="btn sm" data-drawer="segment">详情</button></td></tr>
+                    <tr><td><div class="identity"><span class="avatar">阿</span><span class="identity__copy"><strong>阿远的户外频道 · #2</strong><span>创建于 09:14</span></span></div></td><td><div class="path">part-002.ts · 4.8 GB</div></td><td><span class="badge warning">等待中</span></td><td>--</td><td><button class="btn sm" data-drawer="segment">详情</button></td></tr>
+                  </tbody></table></div>
+                  <div class="mobile-list"><article class="mobile-card"><div class="mobile-card__head"><div class="identity"><span class="avatar">夏</span><span class="identity__copy"><strong>夏日音乐直播间 · #5</strong><span>part-005.ts · 7.8 GB</span></span></div><span class="badge processing">68%</span></div><div class="progress" style="margin-top:14px"><span style="width:68%"></span></div><div class="mobile-card__actions"><button class="btn sm" data-drawer="segment">查看详情</button></div></article></div>
+                </div>
+              </div>
+
+              <div class="subview" data-subview="pipeline:uploads">
+                <div class="panel"><div class="list-tools"><input class="control" placeholder="搜索直播间、本地或远端路径"><select class="control"><option>全部状态</option><option>上传中</option><option>待上传</option><option>失败</option></select><span class="result-count">6 个任务</span></div>
+                  <div class="table-wrap"><table class="data-table"><thead><tr><th style="width:25%">直播间 / 分片</th><th style="width:25%">本地文件</th><th>状态与进度</th><th style="width:23%">远端归档</th><th style="width:105px"></th></tr></thead><tbody>
+                    <tr><td><div class="identity"><span class="avatar">阿</span><span class="identity__copy"><strong>阿远的户外频道 · #1</strong><span><span class="platform-ref"><svg class="platform-logo douyin" aria-hidden="true"><use href="#logo-douyin"/></svg>抖音</span> · 8.1 GB</span></span></div></td><td><div class="path">/records/阿远/part-001.mp4</div></td><td><span class="badge processing">上传中</span><div class="progress" style="margin-top:8px"><span style="width:46%"></span></div><div class="progress-meta"><span>OpenList</span><span>46%</span></div></td><td><div class="path">/归档/阿远/2026-08-04/</div></td><td><button class="btn sm" data-drawer="upload">详情</button></td></tr>
+                    <tr><td><div class="identity"><span class="avatar">夏</span><span class="identity__copy"><strong>夏日音乐直播间 · #6</strong><span><span class="platform-ref"><svg class="platform-logo bilibili" aria-hidden="true"><use href="#logo-bilibili"/></svg>哔哩哔哩</span> · 8.2 GB</span></span></div></td><td><div class="path">/records/夏日音乐/part-006.mp4</div></td><td><span class="badge warning">等待重试</span><div class="progress-meta"><span>第 3 次 · 11:05</span><span></span></div></td><td><div class="path">OpenList · 服务暂时不可用</div></td><td><button class="btn primary sm" data-action="toast">重试</button></td></tr>
+                  </tbody></table></div>
+                  <div class="mobile-list"><article class="mobile-card"><div class="mobile-card__head"><div class="identity"><span class="avatar">阿</span><span class="identity__copy"><strong>阿远的户外频道 · #1</strong><span>OpenList · 8.1 GB</span></span></div><span class="badge processing">上传中</span></div><div class="progress" style="margin-top:14px"><span style="width:46%"></span></div><div class="progress-meta"><span>2.9 GB / 8.1 GB</span><span>46%</span></div><div class="mobile-card__actions"><button class="btn sm" data-drawer="upload">查看详情</button></div></article><article class="mobile-card"><div class="mobile-card__head"><div class="identity"><span class="avatar">夏</span><span class="identity__copy"><strong>夏日音乐直播间 · #6</strong><span>OpenList · 第 3 次</span></span></div><span class="badge warning">等待重试</span></div><div class="mobile-card__actions"><button class="btn sm" data-drawer="upload">错误详情</button><button class="btn primary sm" data-action="toast">立即重试</button></div></article></div>
+                </div>
+              </div>
+
+              <div class="subview" data-subview="pipeline:files">
+                <div class="panel file-browser">
+                  <aside class="folder-tree"><button class="tree-item active"><svg class="icon sm"><use href="#i-folder"/></svg>全部录制</button><button class="tree-item"><svg class="icon sm"><use href="#i-folder"/></svg>夏日音乐</button><button class="tree-item"><svg class="icon sm"><use href="#i-folder"/></svg>阿远户外</button><button class="tree-item"><svg class="icon sm"><use href="#i-folder"/></svg>林老师课堂</button></aside>
+                  <div class="file-main"><div class="breadcrumbs"><span>录制目录</span><span>/</span><b>2026-08-04</b><span style="flex:1"></span><button class="btn sm">在文件管理器中打开</button></div><div class="table-wrap" style="display:block"><table class="data-table" style="min-width:620px"><thead><tr><th>名称</th><th style="width:110px">大小</th><th style="width:130px">状态</th><th style="width:145px">修改时间</th><th style="width:70px"></th></tr></thead><tbody><tr><td><div class="identity"><svg class="icon" style="color:var(--blue)"><use href="#i-folder"/></svg><span class="identity__copy"><strong>夏日音乐直播间</strong><span>7 个项目</span></span></div></td><td>48.6 GB</td><td><span class="badge processing">部分上传</span></td><td>今天 10:42</td><td><button class="row-menu">•••</button></td></tr><tr><td><div class="identity"><svg class="icon" style="color:var(--purple)"><use href="#i-film"/></svg><span class="identity__copy"><strong>part-005.mp4</strong><span class="path">/records/阿远/part-005.mp4</span></span></div></td><td>7.8 GB</td><td><span class="badge live">已归档</span></td><td>今天 10:08</td><td><button class="row-menu">•••</button></td></tr></tbody></table></div></div>
+                </div>
+              </div>
+            </section>
+
+            <section class="workspace" data-view="insights">
+              <div class="page-head">
+                <div><div class="page-head__eyebrow">INSIGHTS</div><h1>分析与排障</h1><p>从录制产出回顾到系统事件定位，减少在多个页面间来回切换。</p></div>
+                <div class="head-actions"><input class="control" type="date" value="2026-08-04" style="width:150px"><button class="btn">导出报告</button></div>
+              </div>
+              <nav class="subnav" data-tab-group="insights"><button class="active" data-tab="reports">回顾日报</button><button data-tab="logs">系统日志 <span style="color:var(--red)">2</span></button></nav>
+              <div class="subview active" data-subview="insights:reports">
+                <div class="report-hero"><div class="report-stat"><span>录制会话</span><b>18</b><small>较昨日 +12%</small></div><div class="report-stat"><span>总录制时长</span><b>26h 48m</b><small>较昨日 +3h 22m</small></div><div class="report-stat"><span>归档数据量</span><b>186.4 GB</b><small>成功率 96.8%</small></div></div>
+                <div class="grid cols-2">
+                  <div class="panel"><div class="panel-head"><span><h2>今日录制排行</h2><p>按有效录制时长排序</p></span></div><div class="panel-body summary-list"><div class="summary-row"><span style="font-weight:800;color:var(--amber)">01</span><span><strong>夏日音乐直播间</strong><span>7 个分片 · 48.6 GB</span></span><b>6h 12m</b></div><div class="summary-row"><span style="font-weight:800;color:var(--ink-4)">02</span><span><strong>阿远的户外频道</strong><span>5 个分片 · 32.1 GB</span></span><b>4h 38m</b></div><div class="summary-row"><span style="font-weight:800;color:var(--ink-4)">03</span><span><strong>林老师的知识课堂</strong><span>4 个分片 · 28.4 GB</span></span><b>3h 55m</b></div></div></div>
+                  <div class="panel"><div class="panel-head"><span><h2>弹幕活跃趋势</h2><p>每 30 分钟消息密度</p></span><span class="badge processing">峰值 10:30</span></div><div class="panel-body"><div class="heatbar"><i style="height:22%"></i><i style="height:35%"></i><i style="height:30%"></i><i style="height:55%"></i><i style="height:71%"></i><i class="hot" style="height:96%"></i><i style="height:82%"></i><i style="height:63%"></i><i style="height:76%"></i><i style="height:45%"></i><i style="height:29%"></i><i style="height:18%"></i></div><div class="progress-meta"><span>06:00</span><span>12:00</span></div></div></div>
+                </div>
+                <div class="panel" style="margin-top:14px"><div class="panel-head"><span><h2>值得回看的时刻</h2><p>基于弹幕密度和事件类型自动筛选</p></span><button class="btn sm">查看全部 12 个</button></div><div class="panel-body event-list"><div class="event"><i class="event__dot error"></i><span><strong>夏日音乐直播间 · 10:31</strong><p>弹幕密度达到今日峰值，持续约 4 分 20 秒。</p></span><button class="btn sm" data-drawer="segment">查看片段</button></div><div class="event"><i class="event__dot"></i><span><strong>林老师的知识课堂 · 09:14</strong><p>收到大量互动事件，关键词“数据库”“部署”。</p></span><button class="btn sm">查看片段</button></div></div></div>
+              </div>
+              <div class="subview" data-subview="insights:logs">
+                <div class="panel"><div class="list-tools"><input class="control" placeholder="搜索日志内容、直播间或任务"><select class="control"><option>全部级别</option><option>错误</option><option>警告</option><option>信息</option></select><span class="result-count">最近 24 小时 · 286 条</span></div><div class="log-row" style="border-top:0;color:var(--ink-3);background:var(--surface-2)"><span>级别</span><span>时间</span><span>来源</span><span>事件</span><span>关联对象</span></div><div class="log-row"><span class="severity error">ERROR</span><span class="path">10:42:16.038</span><span>上传服务</span><span>OpenList 返回 503，任务将在 23 分钟后进行第 4 次尝试。</span><button class="btn sm" data-drawer="upload">上传 #6</button></div><div class="log-row"><span class="severity warn">WARN</span><span class="path">09:55:04.281</span><span>存储守护</span><span>输出目录可用空间低于 25%，已发送容量预警。</span><button class="btn sm" data-workspace="settings">存储设置</button></div><div class="log-row"><span class="severity">INFO</span><span class="path">09:42:18.925</span><span>录制服务</span><span>已为“阿远的户外频道”启动自动录制。</span><button class="btn sm" data-drawer="room">直播间</button></div></div>
+              </div>
+            </section>
+
+            <section class="workspace" data-view="settings">
+              <div class="page-head">
+                <div><div class="page-head__eyebrow">PREFERENCES</div><h1>系统设置</h1><p>常用配置优先，高级参数按需展开；修改只在保存后生效。</p></div>
+                <div class="head-actions"><button class="btn">导入配置</button><button class="btn">导出配置</button></div>
+              </div>
+              <div class="settings-layout">
+                <nav class="panel settings-menu" aria-label="设置分类">
+                  <button class="active" data-settings="recording"><svg class="icon sm"><use href="#i-camera"/></svg>录制与存储</button>
+                  <button data-settings="upload"><svg class="icon sm"><use href="#i-upload"/></svg>巡检与上传</button>
+                  <button data-settings="automation"><svg class="icon sm"><use href="#i-code"/></svg>自动化</button>
+                  <button data-settings="notifications"><svg class="icon sm"><use href="#i-bell"/></svg>通知</button>
+                  <button data-settings="security"><svg class="icon sm"><use href="#i-shield"/></svg>账户安全</button>
+                  <button data-settings="platform"><svg class="icon sm"><use href="#i-globe"/></svg>平台请求</button>
+                </nav>
+                <div>
+                  <div class="settings-view active" data-settings-view="recording">
+                    <section class="panel settings-section"><div class="settings-section__head"><h3>录制基础</h3><p>新建直播间默认使用这些录制参数。</p></div><div class="form-grid"><div class="field"><label>输出根目录</label><input class="control" value="/volume1/liverecorder/records"><div class="field-hint">建议选择 fnOS 共享目录。</div></div><div class="field"><label>默认画质</label><select class="control"><option>原画（推荐）</option><option>超清</option><option>高清</option></select></div><div class="field"><label>输出格式</label><select class="control"><option>MP4</option><option>TS</option><option>FLV</option></select></div><div class="field"><label>分片时长</label><select class="control"><option>30 分钟</option><option>60 分钟</option><option>不分片</option></select></div></div></section>
+                    <section class="panel settings-section"><div class="settings-section__head"><h3>存储保护</h3><p>空间不足时自动暂停新录制，避免占满系统磁盘。</p></div><div class="form-grid"><div class="field"><label>暂停录制阈值</label><input class="control" value="50 GB"></div><div class="field"><label>恢复录制阈值</label><input class="control" value="80 GB"></div><div class="field full"><div class="toggle-row"><span><strong>启用自动存储保护</strong><p>低于暂停阈值时阻止新的自动录制。</p></span><button class="switch on" data-action="switch"></button></div><div class="toggle-row"><span><strong>上传成功后删除本地文件</strong><p>仅在远端文件校验完成后执行。</p></span><button class="switch" data-action="switch"></button></div></div></div></section>
+                    <button class="btn ghost" data-action="advanced"><svg class="icon sm"><use href="#i-settings"/></svg>展开高级录制参数</button>
+                    <section class="panel settings-section advanced" id="advancedSettings"><div class="settings-section__head"><h3>高级录制参数</h3><p>网络超时、重连、弹幕采集及路径模板。</p></div><div class="form-grid"><div class="field"><label>读取超时</label><input class="control" value="30 秒"></div><div class="field"><label>最大重连延迟</label><input class="control" value="120 秒"></div><div class="field full"><label>路径模板</label><input class="control" value="{anchor}/{yyyy-MM-dd}/{title}-{segment}.{ext}"></div></div></section>
+                  </div>
+                  <div class="settings-view" data-settings-view="upload"><section class="panel settings-section"><div class="settings-section__head"><h3>后台巡检</h3><p>控制直播状态检查和任务重试频率。</p></div><div class="form-grid"><div class="field"><label>直播间巡检间隔</label><select class="control"><option>60 秒</option><option>30 秒</option><option>120 秒</option></select></div><div class="field"><label>最大并发检查数</label><input class="control" value="4"></div></div></section><section class="panel settings-section"><div class="settings-section__head"><h3>OpenList 归档</h3><p>大文件将使用分块上传、断点续传和指数退避重试。</p></div><div class="form-grid"><div class="field full"><label>服务地址</label><input class="control" value="https://openlist.example.com"></div><div class="field"><label>远端根目录</label><input class="control" value="/直播归档"></div><div class="field"><label>并发上传数</label><select class="control"><option>2（推荐）</option><option>1</option><option>3</option></select></div><div class="field"><label>分块大小</label><select class="control"><option>64 MB</option><option>32 MB</option><option>128 MB</option></select></div><div class="field"><label>失败重试</label><select class="control"><option>最多 8 次</option><option>最多 5 次</option></select></div><div class="field full"><button class="btn" data-action="toast">测试连接与写入权限</button></div></div></section></div>
+                  <div class="settings-view" data-settings-view="automation"><section class="panel settings-section"><div class="settings-section__head"><h3>事件自动化</h3><p>在关键事件发生时执行脚本，默认不启用。</p></div><div class="form-grid"><div class="field full"><div class="toggle-row"><span><strong>直播开始脚本</strong><p>传入主播、平台、直播间和输出目录变量。</p></span><button class="switch" data-action="switch"></button></div><div class="toggle-row"><span><strong>分片完成脚本</strong><p>在分片文件关闭并校验后执行。</p></span><button class="switch on" data-action="switch"></button></div><div class="toggle-row"><span><strong>录制异常脚本</strong><p>重连失败或存储保护触发时执行。</p></span><button class="switch" data-action="switch"></button></div></div><div class="field full"><label>分片完成脚本路径</label><input class="control" value="/var/apps/liverecorder/scripts/on-segment.sh"></div></div></section></div>
+                  <div class="settings-view" data-settings-view="notifications"><section class="panel settings-section"><div class="settings-section__head"><h3>通知渠道</h3><p>告警和录制事件可按严重程度发送。</p></div><div class="form-grid"><div class="field full"><div class="toggle-row"><span><strong>Webhook 通知</strong><p>已配置 1 个企业微信机器人。</p></span><button class="switch on" data-action="switch"></button></div><div class="toggle-row"><span><strong>邮件通知</strong><p>SMTP 尚未完成验证。</p></span><button class="switch" data-action="switch"></button></div></div><div class="field full"><label>Webhook 地址</label><input class="control" value="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=••••••"></div><div class="field full"><button class="btn" data-action="toast">发送测试通知</button></div></div></section></div>
+                  <div class="settings-view" data-settings-view="security"><section class="panel settings-section"><div class="settings-section__head"><h3>账户安全</h3><p>管理登录账户和当前会话。</p></div><div class="form-grid"><div class="field"><label>用户名</label><input class="control" value="admin"></div><div class="field"><label>显示名称</label><input class="control" value="管理员"></div><div class="field"><label>新密码</label><input class="control" type="password" placeholder="保持不变"></div><div class="field"><label>确认新密码</label><input class="control" type="password" placeholder="再次输入"></div><div class="field full"><div class="toggle-row"><span><strong>当前登录会话</strong><p>Chrome · 192.168.5.100 · 刚刚活动</p></span><button class="btn danger sm" data-action="toast">退出其他会话</button></div></div></div></section></div>
+                  <div class="settings-view" data-settings-view="platform"><section class="panel settings-section"><div class="settings-section__head"><h3>平台请求设置</h3><p>为特定直播平台设置代理、Cookie 和请求头。</p></div><div class="form-grid"><div class="field"><label>HTTP 代理</label><input class="control" placeholder="http://127.0.0.1:7890"></div><div class="field"><label>请求超时</label><input class="control" value="30 秒"></div><div class="field full"><label>Douyin Cookie</label><textarea class="control" placeholder="仅在平台要求登录态时配置"></textarea><div class="field-hint">敏感信息不会在界面中完整回显。</div></div><div class="field full"><button class="btn" data-action="toast">验证平台访问</button></div></div></section></div>
+                  <div class="save-bar"><span>修改将在保存后应用；正在进行的录制不会被中断。</span><span class="row-actions"><button class="btn">放弃修改</button><button class="btn primary" data-action="save">保存设置</button></span></div>
+                </div>
+              </div>
+            </section>
+
+            <div class="state-overlay" id="stateOverlay" data-state="normal">
+              <div class="skeleton"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="state-card"><span class="state-card__icon"><svg class="icon lg"><use href="#i-folder"/></svg></span><h3 id="stateTitle">暂无数据</h3><p id="stateDescription">当前条件下没有可展示的内容，请调整筛选条件或稍后刷新。</p><button class="btn primary" id="stateAction">刷新数据</button></div>
+            </div>
+          </div>
+
+          <nav class="bottom-nav" aria-label="移动端主导航">
+            <button class="active" data-workspace="home"><svg class="icon"><use href="#i-dashboard"/></svg><span>运行</span></button>
+            <button data-workspace="recording"><svg class="icon"><use href="#i-live"/></svg><span>录制</span></button>
+            <button data-workspace="pipeline"><svg class="icon"><use href="#i-pipeline"/></svg><span>归档</span></button>
+            <button data-workspace="insights"><svg class="icon"><use href="#i-chart"/></svg><span>分析</span></button>
+            <button data-workspace="settings"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+          </nav>
+        </div>
+      </div>
+
+      <div class="overlay" id="overlay" data-close></div>
+      <aside class="drawer" id="detailDrawer" aria-label="详情抽屉">
+        <div class="drawer-head"><span><h2 id="drawerTitle">直播间详情</h2><p id="drawerSubtitle">夏日音乐直播间 · Room 123456</p></span><button class="icon-button" data-close><svg class="icon"><use href="#i-close"/></svg></button></div>
+        <div class="drawer-body active" data-drawer-body="room">
+          <div class="detail-hero"><span class="avatar">夏</span><span><h3>夏日音乐直播间</h3><p><span class="platform-ref"><svg class="platform-logo bilibili" aria-hidden="true"><use href="#logo-bilibili"/></svg>哔哩哔哩</span> · Room ID 123456</p></span></div>
+          <div class="facts"><div class="fact"><span>直播状态</span><strong>直播中</strong></div><div class="fact"><span>录制状态</span><strong>录制中 · 01:42:18</strong></div><div class="fact"><span>录制画质</span><strong>原画 · MP4</strong></div><div class="fact"><span>最近巡检</span><strong>12 秒前</strong></div><div class="fact"><span>本地文件</span><strong>48.6 GB · 7 个分片</strong></div><div class="fact"><span>远端归档</span><strong>OpenList · 5 个完成</strong></div></div>
+          <section class="drawer-section"><h3>当前进度</h3><div class="progress"><span style="width:72%"></span></div><div class="progress-meta"><span>分片 #7 · 已录制 21.4 GB</span><span>72%</span></div></section>
+          <section class="drawer-section"><h3>文件路径</h3><div class="panel-body" style="background:var(--surface-2);border-radius:9px"><div class="path">/volume1/liverecorder/records/夏日音乐/2026-08-04/part-007.mp4</div></div></section>
+          <section class="drawer-section"><h3>最近事件</h3><div class="event-list"><div class="event"><i class="event__dot"></i><span><strong>自动开录成功</strong><p>检测到直播流并完成预检。</p></span><time>10:18</time></div><div class="event"><i class="event__dot warn"></i><span><strong>分片 #6 上传等待重试</strong><p>OpenList 服务暂时不可用。</p></span><time>10:42</time></div></div></section>
+        </div>
+        <div class="drawer-body" data-drawer-body="session">
+          <div class="detail-hero"><span class="avatar">夏</span><span><h3>夏日音乐直播间</h3><p>会话开始于 2026-08-04 10:18:04</p></span></div>
+          <div class="facts"><div class="fact"><span>会话状态</span><strong>录制中</strong></div><div class="fact"><span>持续时间</span><strong>01:42:18</strong></div><div class="fact"><span>有效分片</span><strong>7 个</strong></div><div class="fact"><span>累计大小</span><strong>48.6 GB</strong></div><div class="fact"><span>弹幕事件</span><strong>12,860 条</strong></div><div class="fact"><span>处理状态</span><strong>5 个已归档</strong></div></div>
+          <section class="drawer-section"><h3>会话时间轴</h3><div class="event-list"><div class="event"><i class="event__dot"></i><span><strong>10:18 · 自动开始录制</strong><p>检测到开播并获取原画地址。</p></span><span class="badge live">正常</span></div><div class="event"><i class="event__dot"></i><span><strong>10:48 · 分片 #1 完成</strong><p>文件校验通过，进入上传队列。</p></span><span>8.0 GB</span></div><div class="event"><i class="event__dot warn"></i><span><strong>10:42 · 分片 #6 上传异常</strong><p>本地文件完整，不影响当前录制。</p></span><span class="badge warning">待重试</span></div></div></section>
+          <section class="drawer-section"><h3>录制健康度</h3><div class="progress"><span style="width:94%;background:var(--green)"></span></div><div class="progress-meta"><span>网络重连 1 次 · 丢帧 0.02%</span><span>94%</span></div></section>
+        </div>
+        <div class="drawer-body" data-drawer-body="segment">
+          <div class="detail-hero"><span class="avatar"><svg class="icon"><use href="#i-film"/></svg></span><span><h3>分片 #6 · part-006.mp4</h3><p>夏日音乐直播间 · 录制结果完整</p></span></div>
+          <div class="facts"><div class="fact"><span>录制时长</span><strong>30:00</strong></div><div class="fact"><span>文件大小</span><strong>8.2 GB</strong></div><div class="fact"><span>输出格式</span><strong>MP4 · H.264</strong></div><div class="fact"><span>平均码率</span><strong>37.3 Mbps</strong></div><div class="fact"><span>转码状态</span><strong>直接封装完成</strong></div><div class="fact"><span>上传状态</span><strong>等待第 4 次尝试</strong></div></div>
+          <section class="drawer-section"><h3>本地文件</h3><div class="panel-body" style="background:var(--surface-2);border-radius:9px"><div class="path">/volume1/liverecorder/records/夏日音乐/2026-08-04/part-006.mp4</div><div class="progress-meta"><span>SHA-256 已校验</span><span style="color:var(--green)">文件完整</span></div></div></section>
+          <section class="drawer-section"><h3>处理记录</h3><div class="event-list"><div class="event"><i class="event__dot"></i><span><strong>10:18 · 分片写入完成</strong><p>MP4 容器已正常关闭。</p></span></div><div class="event"><i class="event__dot"></i><span><strong>10:19 · 快速校验通过</strong><p>时长、大小及可读性正常。</p></span></div><div class="event"><i class="event__dot error"></i><span><strong>10:42 · 上传失败</strong><p>OpenList 返回 503 Service Unavailable。</p></span></div></div></section>
+        </div>
+        <div class="drawer-body" data-drawer-body="upload">
+          <div class="detail-hero"><span class="avatar"><svg class="icon"><use href="#i-upload"/></svg></span><span><h3>OpenList 上传任务</h3><p>夏日音乐直播间 · 分片 #6</p></span></div>
+          <div class="facts"><div class="fact"><span>当前状态</span><strong>等待重试</strong></div><div class="fact"><span>尝试次数</span><strong>3 / 8</strong></div><div class="fact"><span>已传输</span><strong>5.8 GB / 8.2 GB</strong></div><div class="fact"><span>分块大小</span><strong>64 MB</strong></div><div class="fact"><span>下次尝试</span><strong>11:05:00</strong></div><div class="fact"><span>本地清理</span><strong>等待远端校验</strong></div></div>
+          <section class="drawer-section"><h3>上传进度</h3><div class="progress"><span style="width:71%"></span></div><div class="progress-meta"><span>已完成 92 / 130 个分块</span><span>71%</span></div></section>
+          <section class="drawer-section"><h3>目标路径</h3><div class="panel-body" style="background:var(--surface-2);border-radius:9px"><div class="path">/直播归档/夏日音乐/2026-08-04/part-006.mp4</div></div></section>
+          <section class="drawer-section"><h3>最近错误</h3><div class="status-ribbon" style="margin:0"><span class="status-ribbon__icon"><svg class="icon"><use href="#i-alert"/></svg></span><span><strong>服务暂时不可用</strong><span>OpenList 返回 HTTP 503。任务将保留断点并按指数退避重试。</span></span></div></section>
+        </div>
+        <div class="drawer-foot"><button class="btn" data-close>关闭</button><button class="btn primary" data-action="toast">打开完整详情</button></div>
+      </aside>
+
+      <div class="modal" id="addRoom">
+        <div class="modal-head"><span><h2>添加直播间</h2><p style="margin-top:4px;color:var(--ink-3);font-size:10px">支持链接或 Room ID，平台可自动识别。</p></span><button class="icon-button" data-close><svg class="icon"><use href="#i-close"/></svg></button></div>
+        <div class="modal-body"><div class="field"><label>直播间链接或 Room ID</label><input class="control" placeholder="粘贴直播间地址"></div><div class="field"><label>平台</label><select class="control"><option>自动识别</option><option>哔哩哔哩</option><option>抖音</option><option>斗鱼</option></select></div><div class="toggle-row"><span><strong>添加后启用自动录制</strong><p>系统会按全局策略定时巡检。</p></span><button class="switch on" data-action="switch"></button></div></div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" data-action="add-room">识别并添加</button></div>
+      </div>
+      <div class="toast" id="toast"><svg class="icon sm"><use href="#i-check"/></svg><span id="toastText">操作已完成</span></div>
+    </div>
+  </main>
+
+  <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+    <symbol id="logo-bilibili" viewBox="0 0 24 24"><path d="m8 3 3 3M16 3l-3 3"/><rect x="3" y="6" width="18" height="14" rx="4"/><path d="M8.5 11.5v2.5M15.5 11.5v2.5M9 17c1.8 1.1 4.2 1.1 6 0"/></symbol>
+    <symbol id="logo-douyin" viewBox="0 0 24 24"><path d="M14 4v10.2a4 4 0 1 1-3-3.86V7.1c2.25 1.9 4.35 2.9 7 2.9V7.1c-1.8-.1-3.15-1.05-4-3.1Z"/></symbol>
+    <symbol id="logo-douyu" viewBox="0 0 24 24"><path d="M3 12c3.8-5.4 9.5-6.9 16-4.1l2-2v7.8l-2-1.6C14.1 17.6 7.8 17.8 3 12Z"/><circle cx="15.8" cy="9.5" r="1"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="13" height="13" rx="2.5"/><path d="m15.5 10 5-3v10l-5-3"/><circle cx="7.5" cy="12" r="2.2"/></symbol>
+    <symbol id="i-dashboard" viewBox="0 0 24 24"><path d="M4 13a8 8 0 1 1 16 0"/><path d="m12 13 4-4"/><path d="M5 18h14"/></symbol>
+    <symbol id="i-live" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3"/><path d="M8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8"/></symbol>
+    <symbol id="i-pipeline" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/><path d="M9 7h4a4 4 0 0 1 4 4v3"/><path d="m14 12 3 3 3-3"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V9M10 20V4M16 20v-7M22 20H2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.5-2.4 1a7 7 0 0 0-1.7-1L14.5 3h-5l-.3 3a7 7 0 0 0-1.7 1L5 6 3 9.5 5.1 11a7 7 0 0 0 0 2L3 14.5 5 18l2.5-1a7 7 0 0 0 1.7 1l.3 3h5l.3-3a7 7 0 0 0 1.7-1l2.5 1 2-3.5-2.1-1.5a7 7 0 0 0 .1-1Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M14 21h-4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 5"/><path d="M20 5v6h-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M17 9h4M3 15h4M17 15h4"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v5c0 5 3.3 8.4 8 10 4.7-1.6 8-5 8-10V6Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-mobile" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  </svg>
+
+  <script>
+    (function () {
+      var currentWorkspace = "home";
+      var workspaceNames = {
+        home: ["工作台", "运行中心"],
+        recording: ["工作台", "直播与录制"],
+        pipeline: ["工作台", "处理与归档"],
+        insights: ["工作台", "分析与排障"],
+        settings: ["管理", "系统设置"]
+      };
+      var tabState = { recording: "rooms", pipeline: "transcode", insights: "reports" };
+      var drawerCopy = {
+        room: ["直播间详情", "夏日音乐直播间 · Room 123456"],
+        session: ["录制会话详情", "夏日音乐直播间 · 2026-08-04"],
+        segment: ["分片任务详情", "夏日音乐直播间 · 分片 #6"],
+        upload: ["上传任务详情", "OpenList · 第 3 次尝试"]
+      };
+      var toastTimer;
+
+      var product = document.getElementById("product");
+      var loginView = document.getElementById("loginView");
+      var overlay = document.getElementById("overlay");
+      var drawer = document.getElementById("detailDrawer");
+      var stateOverlay = document.getElementById("stateOverlay");
+      var screenPicker = document.getElementById("screenPicker");
+      var demoPicker = document.getElementById("demoPicker");
+
+      function showWorkspace(name, requestedTab) {
+        if (name === "login") {
+          product.style.display = "none";
+          loginView.classList.add("active");
+          screenPicker.value = "login";
+          closeLayers();
+          return;
+        }
+        product.style.display = "flex";
+        loginView.classList.remove("active");
+        currentWorkspace = name;
+        screenPicker.value = name;
+        document.querySelectorAll("[data-view]").forEach(function (view) {
+          view.classList.toggle("active", view.getAttribute("data-view") === name);
+        });
+        document.querySelectorAll("[data-workspace]").forEach(function (button) {
+          button.classList.toggle("active", button.getAttribute("data-workspace") === name);
+        });
+        if (workspaceNames[name]) {
+          document.getElementById("topGroup").textContent = workspaceNames[name][0];
+          document.getElementById("topPage").textContent = workspaceNames[name][1];
+        }
+        if (requestedTab) {
+          activateTab(name, requestedTab);
+        }
+        document.getElementById("content").scrollTop = 0;
+        closeLayers();
+      }
+
+      function activateTab(group, tab) {
+        tabState[group] = tab;
+        document.querySelectorAll('[data-tab-group="' + group + '"] [data-tab]').forEach(function (button) {
+          button.classList.toggle("active", button.getAttribute("data-tab") === tab);
+        });
+        document.querySelectorAll('[data-subview^="' + group + ':"]').forEach(function (view) {
+          view.classList.toggle("active", view.getAttribute("data-subview") === group + ":" + tab);
+        });
+      }
+
+      function openDrawer(type) {
+        var copy = drawerCopy[type] || drawerCopy.room;
+        document.getElementById("drawerTitle").textContent = copy[0];
+        document.getElementById("drawerSubtitle").textContent = copy[1];
+        document.querySelectorAll("[data-drawer-body]").forEach(function (body) {
+          body.classList.toggle("active", body.getAttribute("data-drawer-body") === type);
+        });
+        overlay.classList.add("open");
+        drawer.classList.add("open");
+      }
+
+      function openModal(id) {
+        var modal = document.getElementById(id);
+        if (!modal) return;
+        overlay.classList.add("open");
+        modal.classList.add("open");
+      }
+
+      function closeLayers() {
+        overlay.classList.remove("open");
+        drawer.classList.remove("open");
+        document.querySelectorAll(".modal.open").forEach(function (modal) { modal.classList.remove("open"); });
+      }
+
+      function showToast(text) {
+        clearTimeout(toastTimer);
+        document.getElementById("toastText").textContent = text || "操作已完成";
+        document.getElementById("toast").classList.add("show");
+        toastTimer = setTimeout(function () { document.getElementById("toast").classList.remove("show"); }, 2200);
+      }
+
+      function setDemoState(state) {
+        stateOverlay.setAttribute("data-state", state);
+        stateOverlay.classList.toggle("visible", state !== "normal");
+        if (state === "empty") {
+          document.getElementById("stateTitle").textContent = "这里还没有内容";
+          document.getElementById("stateDescription").textContent = "完成首次配置或调整筛选条件后，相关内容会显示在这里。";
+          document.getElementById("stateAction").textContent = "返回默认状态";
+        } else if (state === "error") {
+          document.getElementById("stateTitle").textContent = "数据暂时无法加载";
+          document.getElementById("stateDescription").textContent = "后端服务没有及时响应，当前页面保留上一次成功数据。";
+          document.getElementById("stateAction").textContent = "重新尝试";
+        }
+      }
+
+      document.addEventListener("click", function (event) {
+        var target = event.target.closest("button, [data-action], [data-close]");
+        if (!target) return;
+
+        if (target.hasAttribute("data-workspace")) {
+          showWorkspace(target.getAttribute("data-workspace"), target.getAttribute("data-tab"));
+          return;
+        }
+        if (target.hasAttribute("data-preview")) {
+          var preview = target.getAttribute("data-preview");
+          document.body.setAttribute("data-preview", preview);
+          document.querySelectorAll("[data-preview]").forEach(function (button) { button.classList.toggle("active", button.getAttribute("data-preview") === preview); });
+          if (preview === "mobile") document.getElementById("reviewTools").classList.add("is-hidden");
+          return;
+        }
+        if (target.hasAttribute("data-close")) {
+          closeLayers();
+          return;
+        }
+        if (target.hasAttribute("data-drawer")) {
+          openDrawer(target.getAttribute("data-drawer"));
+          return;
+        }
+        if (target.hasAttribute("data-modal")) {
+          openModal(target.getAttribute("data-modal"));
+          return;
+        }
+        if (target.hasAttribute("data-tab") && target.closest("[data-tab-group]")) {
+          activateTab(target.closest("[data-tab-group]").getAttribute("data-tab-group"), target.getAttribute("data-tab"));
+          return;
+        }
+        if (target.hasAttribute("data-settings")) {
+          var section = target.getAttribute("data-settings");
+          document.querySelectorAll("[data-settings]").forEach(function (button) { button.classList.toggle("active", button.getAttribute("data-settings") === section); });
+          document.querySelectorAll("[data-settings-view]").forEach(function (view) { view.classList.toggle("active", view.getAttribute("data-settings-view") === section); });
+          return;
+        }
+
+        var action = target.getAttribute("data-action");
+        if (action === "switch") {
+          target.classList.toggle("on");
+        } else if (action === "session-toggle") {
+          target.closest(".session-item").classList.toggle("expanded");
+        } else if (action === "advanced") {
+          document.getElementById("advancedSettings").classList.toggle("open");
+          target.innerHTML = document.getElementById("advancedSettings").classList.contains("open") ? "收起高级录制参数" : "展开高级录制参数";
+        } else if (action === "save") {
+          showToast("设置已保存，新的任务将使用最新配置");
+        } else if (action === "add-room") {
+          closeLayers();
+          showToast("已识别直播间，正在执行首次状态检查");
+        } else if (action === "toast") {
+          showToast("操作已受理，界面状态已更新");
+        }
+      });
+
+      document.querySelector('[data-action="login"]').addEventListener("submit", function (event) {
+        event.preventDefault();
+        showWorkspace("home");
+        showToast("登录成功");
+      });
+      document.getElementById("collapseSidebar").addEventListener("click", function () {
+        document.getElementById("sidebar").classList.toggle("collapsed");
+      });
+      document.getElementById("themeToggle").addEventListener("click", function () {
+        document.documentElement.setAttribute("data-theme", document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      });
+      document.getElementById("hideReviewTools").addEventListener("click", function () {
+        document.getElementById("reviewTools").classList.toggle("is-hidden");
+      });
+      screenPicker.addEventListener("change", function () { showWorkspace(this.value); });
+      demoPicker.addEventListener("change", function () { setDemoState(this.value); });
+      document.getElementById("stateAction").addEventListener("click", function () {
+        demoPicker.value = "normal";
+        setDemoState("normal");
+        showToast("数据已刷新");
+      });
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") closeLayers();
+      });
+      if (window.matchMedia("(max-width: 680px)").matches) {
+        document.getElementById("reviewTools").classList.add("is-hidden");
+      }
+    })();
+  </script>
+</body>
+</html>

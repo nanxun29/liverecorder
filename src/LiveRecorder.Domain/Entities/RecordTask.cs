@@ -67,6 +67,10 @@ public class RecordTask
 
     public RecordUploadJob? UploadJob { get; private set; }
 
+    public bool IsHiddenArtifactSource { get; private set; }
+
+    public Guid? MergedIntoRecordTaskId { get; private set; }
+
     public void AssignToSession(Guid recordSessionId, int segmentIndex, DateTimeOffset updatedAt)
     {
         RecordSessionId = recordSessionId;
@@ -152,5 +156,26 @@ public class RecordTask
         DurationSeconds = durationSeconds;
         RecorderProcessId = null;
         UpdatedAt = endedAt;
+    }
+
+    public void MarkMergedSource(Guid mergedIntoRecordTaskId, DateTimeOffset updatedAt)
+    {
+        if (mergedIntoRecordTaskId == Guid.Empty || mergedIntoRecordTaskId == Id)
+        {
+            throw new ArgumentException("Merged target must be another recording task.", nameof(mergedIntoRecordTaskId));
+        }
+
+        IsHiddenArtifactSource = true;
+        MergedIntoRecordTaskId = mergedIntoRecordTaskId;
+        RecorderProcessId = null;
+        UpdatedAt = updatedAt;
+    }
+
+    public void MarkRecoveryOnly(DateTimeOffset updatedAt)
+    {
+        IsHiddenArtifactSource = true;
+        MergedIntoRecordTaskId = null;
+        RecorderProcessId = null;
+        UpdatedAt = updatedAt;
     }
 }

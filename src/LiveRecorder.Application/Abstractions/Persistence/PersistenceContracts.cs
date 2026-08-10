@@ -120,12 +120,14 @@ public interface IRecordResultRepository
 
     Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,
+        string? query,
         int skip,
         int take,
         CancellationToken cancellationToken = default);
 
     Task<int> CountUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,
+        string? query,
         CancellationToken cancellationToken = default);
 
     Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default);

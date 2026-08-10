@@ -19,6 +19,7 @@ public sealed class RecordTasksController : ControllerBase
     private readonly IRecordMediaService _recordMediaService;
     private readonly IDanmakuService _danmakuService;
     private readonly LinkGenerator _linkGenerator;
+    private readonly OpenListUploadQueueService _openListUploadQueue;
 
     public RecordTasksController(
         RecordService recordService,
@@ -26,7 +27,8 @@ public sealed class RecordTasksController : ControllerBase
         IRecordResultRepository recordResultRepository,
         IRecordMediaService recordMediaService,
         IDanmakuService danmakuService,
-        LinkGenerator linkGenerator)
+        LinkGenerator linkGenerator,
+        OpenListUploadQueueService openListUploadQueue)
     {
         _recordService = recordService;
         _recordUploadService = recordUploadService;
@@ -34,6 +36,7 @@ public sealed class RecordTasksController : ControllerBase
         _recordMediaService = recordMediaService;
         _danmakuService = danmakuService;
         _linkGenerator = linkGenerator;
+        _openListUploadQueue = openListUploadQueue;
     }
 
     [HttpGet]
@@ -43,6 +46,7 @@ public sealed class RecordTasksController : ControllerBase
     [HttpGet("upload-status")]
     public async Task<ActionResult<UploadTaskListResponse>> ListUploadStatus(
         [FromQuery] int? uploadStatus,
+        [FromQuery] string? query,
         [FromQuery] int skip = 0,
         [FromQuery] int take = 50,
         CancellationToken cancellationToken = default)
@@ -51,15 +55,27 @@ public sealed class RecordTasksController : ControllerBase
             ? (RecordArtifactUploadStatus)uploadStatus.Value
             : (RecordArtifactUploadStatus?)null;
 
-        var items = await _recordResultRepository.ListUploadStatusAsync(filter, skip, take, cancellationToken);
-        var totalCount = await _recordResultRepository.CountUploadStatusAsync(filter, cancellationToken);
+        var items = await _recordResultRepository.ListUploadStatusAsync(filter, query, skip, take, cancellationToken);
+        var totalCount = await _recordResultRepository.CountUploadStatusAsync(filter, query, cancellationToken);
         var notUploadedCount = await _recordResultRepository.CountPendingUploadAsync(cancellationToken);
         var failedArtifactCount = await _recordResultRepository.CountFailedArtifactAsync(cancellationToken);
-        var succeededCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Succeeded, cancellationToken);
-        var failedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, cancellationToken);
-        var queuedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Queued, cancellationToken);
-        var uploadingCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Uploading, cancellationToken);
-        var waitingRetryCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.WaitingRetry, cancellationToken);
+        var succeededCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Succeeded, null, cancellationToken);
+        var failedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, null, cancellationToken);
+        var queuedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Queued, null, cancellationToken);
+        var uploadingCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Uploading, null, cancellationToken);
+        var waitingRetryCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.WaitingRetry, null, cancellationToken);
+        var hasQuery = !string.IsNullOrWhiteSpace(query);
+        var matchingFailedCount = filter is null or RecordArtifactUploadStatus.Failed
+            ? hasQuery
+                ? await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, query, cancellationToken)
+                : failedCount
+            : 0;
+        var matchingWaitingRetryCount = filter is null or RecordArtifactUploadStatus.WaitingRetry
+            ? hasQuery
+                ? await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.WaitingRetry, query, cancellationToken)
+                : waitingRetryCount
+            : 0;
+        var health = _openListUploadQueue.GetHealthSnapshot();
 
         return Ok(new UploadTaskListResponse
         {
@@ -71,7 +87,16 @@ public sealed class RecordTasksController : ControllerBase
             FailedCount = failedCount,
             QueuedCount = queuedCount,
             UploadingCount = uploadingCount,
-            WaitingRetryCount = waitingRetryCount
+            WaitingRetryCount = waitingRetryCount,
+            MatchingRetryableCount = matchingFailedCount + matchingWaitingRetryCount,
+            QueueHealth = new UploadQueueHealthDto
+            {
+                State = health.Status.ToString(),
+                IsPaused = health.IsPaused,
+                Reason = health.Reason,
+                RetryAt = health.RetryAt,
+                LastErrorAt = health.LastErrorAt
+            }
         });
     }
 
@@ -178,6 +203,22 @@ public sealed class RecordTasksController : ControllerBase
         return result.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry
             ? Accepted(result)
             : Ok(result);
+    }
+
+    [HttpPost("{id:guid}/upload/retry")]
+    public async Task<ActionResult<RecordArtifactUploadItemResultDto>> RetryUpload(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _recordUploadService.RetryTaskAsync(id, cancellationToken);
+        return result.Success ? Accepted(result) : BadRequest(result);
+    }
+
+    [HttpPost("upload/retry")]
+    public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> RetryUploads(
+        [FromBody] RetryRecordArtifactUploadsRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await _recordUploadService.RetryMatchingAsync(request, cancellationToken);
+        return result.FailedCount > 0 && result.SuccessCount == 0 ? BadRequest(result) : Accepted(result);
     }
 
     [HttpGet("{id:guid}/danmaku")]

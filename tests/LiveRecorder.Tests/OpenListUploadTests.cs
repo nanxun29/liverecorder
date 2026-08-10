@@ -300,6 +300,105 @@ public sealed class OpenListUploadTests
     }
 
     [Fact]
+    public void UploadJob_ImmediateRetryResetsBudgetButPreservesExternalTask()
+    {
+        var now = DateTimeOffset.Parse("2026-08-04T10:00:00+08:00");
+        var job = new RecordUploadJob(
+            Guid.NewGuid(),
+            "https://openlist.example.com",
+            "/source/video.mp4",
+            "/archive/video.mp4",
+            100,
+            null,
+            null,
+            null,
+            false,
+            now);
+        job.BeginAttempt(now.AddSeconds(1));
+        job.TrackExternalTask("copy-1", "copy", 30, now.AddSeconds(2));
+        job.ScheduleRetry("temporary", now.AddMinutes(5), now.AddSeconds(3), clearExternalTask: false);
+
+        job.RequestImmediateRetry(now.AddSeconds(4));
+
+        Assert.Equal(RecordArtifactUploadStatus.Queued, job.Status);
+        Assert.Equal(0, job.AttemptCount);
+        Assert.Null(job.NextAttemptAt);
+        Assert.Equal("copy-1", job.ExternalTaskId);
+        Assert.Equal(30, job.ProgressPercent);
+    }
+
+    [Fact]
+    public async Task LoginRateLimit_OpensProviderCircuit()
+    {
+        var state = new OpenListUploadHealthState();
+        var loginCount = 0;
+        var handler = new StubHttpMessageHandler(_ =>
+        {
+            loginCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    "{\"code\":429,\"message\":\"错误账号密码尝试过多\",\"data\":null}",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        });
+        var client = new OpenListClient(new StubHttpClientFactory(handler), state);
+
+        var error = await Assert.ThrowsAsync<OpenListApiException>(() =>
+            client.EnsureAuthenticatedAsync(Connection()));
+
+        Assert.True(error.IsRateLimited);
+        Assert.Equal(1, loginCount);
+        var snapshot = state.GetSnapshot();
+        Assert.Equal(OpenListQueueHealthStatus.RateLimited, snapshot.Status);
+        Assert.True(snapshot.RetryAt > DateTimeOffset.UtcNow);
+        Assert.False(state.CanProcess(DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task NonJsonRateLimit_StillOpensProviderCircuit()
+    {
+        var state = new OpenListUploadHealthState();
+        var handler = new StubHttpMessageHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("rate limited by reverse proxy", Encoding.UTF8, "text/plain")
+        }));
+        var client = new OpenListClient(new StubHttpClientFactory(handler), state);
+
+        var error = await Assert.ThrowsAsync<OpenListApiException>(() =>
+            client.EnsureAuthenticatedAsync(Connection()));
+
+        Assert.True(error.IsRateLimited);
+        Assert.Equal(OpenListQueueHealthStatus.RateLimited, state.GetSnapshot().Status);
+    }
+
+    [Fact]
+    public void UploadJob_ProviderPauseRollsBackOnlyTheCurrentAttempt()
+    {
+        var now = DateTimeOffset.Parse("2026-08-04T10:00:00+08:00");
+        var job = new RecordUploadJob(
+            Guid.NewGuid(),
+            "https://openlist.example.com",
+            "/source/video.mp4",
+            "/archive/video.mp4",
+            100,
+            null,
+            null,
+            null,
+            false,
+            now);
+        job.BeginAttempt(now.AddSeconds(1));
+
+        job.SuspendForProviderFailure("rate limited", now.AddSeconds(2), rollbackAttempt: true);
+
+        Assert.Equal(RecordArtifactUploadStatus.WaitingRetry, job.Status);
+        Assert.Equal(0, job.AttemptCount);
+        Assert.Null(job.NextAttemptAt);
+        Assert.Equal("rate limited", job.ErrorMessage);
+    }
+
+    [Fact]
     public async Task Queue_MapsOutputRelativePathAndTreatsMatchingTargetAsIdempotentSuccess()
     {
         await using var fixture = await QueueFixture.CreateAsync();
@@ -648,7 +747,13 @@ public sealed class OpenListUploadTests
         }
 
         private OpenListUploadQueueService CreateQueue(LiveRecorderDbContext context) =>
-            new(context, _settingsService, OpenList, new NullSystemLogService(), _videoMetadataService);
+            new(
+                context,
+                _settingsService,
+                OpenList,
+                new OpenListUploadHealthState(),
+                new NullSystemLogService(),
+                _videoMetadataService);
     }
 
     private sealed class FixedVideoMetadataService : IVideoMetadataService
@@ -722,6 +827,11 @@ public sealed class OpenListUploadTests
         public List<string> Operations { get; } = [];
 
         public OpenListCopyResult NextCopyResult { get; set; } = new([]);
+
+        public Task EnsureAuthenticatedAsync(
+            OpenListConnectionRequest connection,
+            bool forceRefresh = false,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task<OpenListConnectionTestDto> TestConnectionAsync(
             OpenListConnectionRequest connection,

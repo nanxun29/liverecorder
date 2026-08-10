@@ -75,6 +75,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.StreamUrl).HasMaxLength(2048);
             builder.Property(static x => x.OutputFilePath).HasMaxLength(2048);
             builder.Property(static x => x.ErrorMessage).HasMaxLength(2048);
+            builder.Property(static x => x.IsHiddenArtifactSource).HasDefaultValue(false);
+            builder.HasIndex(static x => x.MergedIntoRecordTaskId);
             builder.HasOne(static x => x.LiveRoom)
                 .WithMany(static x => x.RecordTasks)
                 .HasForeignKey(static x => x.LiveRoomId)
@@ -228,6 +230,7 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             .Where(entry => entry.State is EntityState.Added or EntityState.Modified)
             .Select(static entry => entry.Entity)
             .Where(static task => task.Status is Domain.Enums.RecordTaskStatus.Completed or Domain.Enums.RecordTaskStatus.Stopped)
+            .Where(static task => !task.IsHiddenArtifactSource)
             .ToArray();
         foreach (var task in terminalTasks)
         {
@@ -239,7 +242,7 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
                 .FirstOrDefaultAsync(item => item.RecordTaskId == task.Id, cancellationToken);
             var path = result?.FilePath;
             if (string.IsNullOrWhiteSpace(path) ||
-                result?.DurationSeconds is null or < 5 ||
+                result?.DurationSeconds is null or <= 0 ||
                 (task.OutputFormat == Domain.Enums.RecordOutputFormat.Mp4 && !path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)))
             {
                 continue;

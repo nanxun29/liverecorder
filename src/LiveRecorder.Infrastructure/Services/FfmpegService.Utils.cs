@@ -678,6 +678,119 @@ public sealed partial class FfmpegService
         return arguments;
     }
 
+    private async Task<(string OutputPath, string? ErrorMessage)> TryRepairArtifactFileAsync(
+        string ffmpegPath,
+        int maxConcurrentTranscodeTasks,
+        int timeoutMinutes,
+        Guid recordTaskId,
+        string sourcePath,
+        string targetPath,
+        CancellationToken cancellationToken)
+    {
+        if (File.Exists(targetPath))
+        {
+            var existing = await ValidateMediaArtifactAsync(targetPath, RecordOutputFormat.Mp4, cancellationToken);
+            if (existing.IsValid)
+            {
+                return (targetPath, null);
+            }
+
+            File.Delete(targetPath);
+        }
+
+        var temporaryPath = $"{targetPath}.repairing";
+        string? lastError = null;
+        foreach (var strategy in new[] { Mp4FinalizeStrategy.StreamCopy, Mp4FinalizeStrategy.RepairTranscode })
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+
+            using var transcodeSlot = await AcquireTranscodeSlotAsync(maxConcurrentTranscodeTasks, cancellationToken);
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = ffmpegPath,
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    CreateNoWindow = true
+                }
+            };
+            var processStarted = false;
+            foreach (var argument in BuildMp4FinalizeArgumentList(sourcePath, temporaryPath, strategy))
+            {
+                process.StartInfo.ArgumentList.Add(argument);
+            }
+
+            try
+            {
+                process.Start();
+                processStarted = true;
+                _postProcessProcesses[recordTaskId] = process;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromMinutes(Math.Clamp(timeoutMinutes, 1, 1440)));
+                var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+                var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);
+                await stdout;
+                lastError = await stderr;
+
+                if (process.ExitCode == 0 && File.Exists(temporaryPath))
+                {
+                    var validation = await ValidateMediaArtifactAsync(
+                        temporaryPath,
+                        RecordOutputFormat.Mp4,
+                        cancellationToken);
+                    if (validation.IsValid)
+                    {
+                        File.Move(temporaryPath, targetPath, overwrite: true);
+                        return (targetPath, null);
+                    }
+
+                    lastError = validation.ErrorMessage;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+
+                lastError = $"FFmpeg 修复超过 {Math.Clamp(timeoutMinutes, 1, 1440)} 分钟限制。";
+            }
+            finally
+            {
+                _postProcessProcesses.TryRemove(recordTaskId, out _);
+                if (processStarted && !process.HasExited)
+                {
+                    try
+                    {
+                        process.Kill(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to stop artifact repair process for task {RecordTaskId}", recordTaskId);
+                    }
+                }
+
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+        }
+
+        return (
+            targetPath,
+            string.IsNullOrWhiteSpace(lastError)
+                ? "FFmpeg 无法从该文件生成可读取的视频。"
+                : lastError.Trim());
+    }
+
     internal static bool IsRepairableMp4FinalizeError(string errorDetail)
     {
         if (IsLowStoragePauseError(errorDetail))
@@ -1067,13 +1180,18 @@ public sealed partial class FfmpegService
             return MediaArtifactValidation.Invalid("The recorded media file does not contain a video stream.", metadata.DurationSeconds);
         }
 
-        if (!metadata.DurationSeconds.HasValue ||
-            metadata.DurationSeconds.Value < MinimumUnexpectedExitArtifactDuration.TotalSeconds)
+        if (!IsReadableMediaDuration(metadata.DurationSeconds))
         {
-            return MediaArtifactValidation.Invalid(ShortUnexpectedExitArtifactError, metadata.DurationSeconds);
+            return MediaArtifactValidation.Invalid("The recorded media file has no readable duration.", metadata.DurationSeconds);
         }
 
-        return new MediaArtifactValidation(true, metadata.DurationSeconds, null);
+        return new MediaArtifactValidation(
+            true,
+            metadata.DurationSeconds,
+            IsStandaloneMediaDuration(metadata.DurationSeconds),
+            !IsStandaloneMediaDuration(metadata.DurationSeconds)
+                ? ShortUnexpectedExitArtifactError
+                : null);
     }
 
     private static async Task UpsertRecordResultAsync(
@@ -1458,6 +1576,10 @@ public sealed partial class FfmpegService
     private static bool IsTerminalSessionStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Completed or RecordSessionStatus.Failed or RecordSessionStatus.Stopped;
 
+    internal static bool IsReadableMediaDuration(double? durationSeconds) => durationSeconds is > 0;
+
+    internal static bool IsStandaloneMediaDuration(double? durationSeconds) => durationSeconds is >= 5;
+
     private static bool TryParseFfmpegProgressSeconds(string line, out double seconds)
     {
         if (line.StartsWith("out_time=", StringComparison.OrdinalIgnoreCase))
@@ -1495,10 +1617,14 @@ public sealed partial class FfmpegService
         TimestampTranscode = 3
     }
 
-    private sealed record MediaArtifactValidation(bool IsValid, double? DurationSeconds, string? ErrorMessage)
+    private sealed record MediaArtifactValidation(
+        bool IsValid,
+        double? DurationSeconds,
+        bool IsStandaloneEligible,
+        string? ErrorMessage)
     {
         public static MediaArtifactValidation Invalid(string errorMessage, double? durationSeconds = null) =>
-            new(false, durationSeconds, errorMessage);
+            new(false, durationSeconds, false, errorMessage);
     }
 
     private enum StartupFailureKind

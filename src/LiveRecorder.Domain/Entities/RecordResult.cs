@@ -149,6 +149,17 @@ public class RecordResult
         DeletedLocalFilesAfterUpload = false;
     }
 
+    public void ResetUploadForRecoveredArtifact()
+    {
+        UploadStatus = RecordArtifactUploadStatus.NotUploaded;
+        LastUploadProvider = null;
+        RemoteVideoPath = null;
+        RemoteDanmakuPath = null;
+        LastUploadedAt = null;
+        UploadErrorMessage = null;
+        DeletedLocalFilesAfterUpload = false;
+    }
+
     private static string? NormalizeNullable(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

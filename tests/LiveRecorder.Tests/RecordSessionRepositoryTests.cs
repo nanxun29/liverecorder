@@ -141,6 +141,7 @@ public sealed class RecordSessionRepositoryTests
         Assert.Equal(30, firstPage.TotalCount);
         Assert.Equal(10, firstPage.Items.Count);
         Assert.Equal(oldActive.Id, firstPage.Items[0].Id);
+        Assert.Equal("分页主播", firstPage.Items[0].LiveRoom?.AnchorName);
         Assert.Equal(29, completedPage.TotalCount);
         Assert.DoesNotContain(completedPage.Items, item => item.Id == oldActive.Id);
         Assert.Single(searchPage.Items);
