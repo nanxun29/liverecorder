@@ -10,6 +10,7 @@ pipeline {
     }
 
     environment {
+        PATH = '/home/nanxunai/.local/bin:/usr/local/bin:/usr/bin:/bin'
         REGISTRY_URL = 'reg.nxsir.cn'
         API_IMAGE_REPO = 'reg.nxsir.cn/live_recorder/app-api'
         WEB_IMAGE_REPO = 'reg.nxsir.cn/live_recorder/app-web'
