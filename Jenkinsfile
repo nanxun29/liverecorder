@@ -1,5 +1,10 @@
 pipeline {
-    agent { label '构建机1' }
+    agent {
+        node {
+            label '构建机1'
+            customWorkspace '/home/nanxunai/goujian/workspace/liverecorder-release'
+        }
+    }
 
     options {
         timestamps()
