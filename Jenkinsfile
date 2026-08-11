@@ -201,7 +201,7 @@ pipeline {
                           --driver-opt network=host \
                           --driver-opt "env.http_proxy=$HTTP_PROXY_URL" \
                           --driver-opt "env.https_proxy=$HTTP_PROXY_URL" \
-                          --driver-opt "env.no_proxy=$NO_PROXY_HOSTS" \
+                          --driver-opt "env.no_proxy=reg.nxsir.cn" \
                           --use
                         ./scripts/ci-docker.sh buildx inspect "$BUILDER_NAME" --bootstrap
                     '''
