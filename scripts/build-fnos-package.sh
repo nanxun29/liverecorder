@@ -5,7 +5,13 @@ ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 VERSION=1.2.19
 OUTPUT="${1:-$ROOT_DIR/artifacts/fnos/liverecorder-${VERSION}-x86_64.fpk}"
 WORKSPACE_CACHE=$(CDPATH= cd -- "$ROOT_DIR/.." && pwd)
-DOTNET_BIN="${DOTNET:-$WORKSPACE_CACHE/.dotnet8/dotnet}"
+if [ -n "${DOTNET:-}" ]; then
+    DOTNET_BIN="$DOTNET"
+elif [ -x "$WORKSPACE_CACHE/.dotnet8/dotnet" ]; then
+    DOTNET_BIN="$WORKSPACE_CACHE/.dotnet8/dotnet"
+else
+    DOTNET_BIN=$(command -v dotnet 2>/dev/null || true)
+fi
 NUGET_FEED="${LIVERECORDER_NUGET_FEED:-$WORKSPACE_CACHE/.nuget-feed}"
 NUGET_PACKAGES="${NUGET_PACKAGES:-$WORKSPACE_CACHE/.nuget-packages}"
 DOTNET_CLI_HOME="${DOTNET_CLI_HOME:-$WORKSPACE_CACHE/.dotnet-cli-home}"
@@ -30,8 +36,10 @@ for command_name in npm apt-get curl dpkg-deb readelf realpath find install sha2
         exit 1
     }
 done
-test -x "$DOTNET_BIN" || { printf 'missing .NET SDK: %s\n' "$DOTNET_BIN" >&2; exit 1; }
-test -d "$NUGET_FEED" || { printf 'missing offline NuGet feed: %s\n' "$NUGET_FEED" >&2; exit 1; }
+test -n "$DOTNET_BIN" && test -x "$DOTNET_BIN" || {
+    printf 'missing .NET SDK; set DOTNET or install dotnet in PATH\n' >&2
+    exit 1
+}
 
 mkdir -p "$BUILD_TMP_ROOT" "$(dirname -- "$OUTPUT")"
 WORK_DIR=$(mktemp -d "${BUILD_TMP_ROOT%/}/liverecorder-fnos-build.XXXXXX")
@@ -48,14 +56,20 @@ mkdir -p "$STAGE/app/server" "$RUNTIME_ROOT/bin" "$RUNTIME_ROOT/lib" \
 cp -a "$ROOT_DIR/fnos/." "$STAGE/"
 
 printf 'Building frontend...\n'
+if [ "${LIVERECORDER_SKIP_NPM_CI:-0}" != "1" ]; then
+    npm ci --prefix "$ROOT_DIR/frontend"
+fi
 npm run build --prefix "$ROOT_DIR/frontend"
 
 printf 'Publishing self-contained .NET application...\n'
 export NUGET_PACKAGES DOTNET_CLI_HOME
+RESTORE_SOURCES=(--source "https://api.nuget.org/v3/index.json")
+if [ -d "$NUGET_FEED" ]; then
+    RESTORE_SOURCES=(--source "$NUGET_FEED" "${RESTORE_SOURCES[@]}")
+fi
 "$DOTNET_BIN" restore "$ROOT_DIR/src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" \
     -r linux-x64 \
-    --source "$NUGET_FEED" \
-    --source "https://api.nuget.org/v3/index.json" \
+    "${RESTORE_SOURCES[@]}" \
     --disable-parallel
 "$DOTNET_BIN" publish "$ROOT_DIR/src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" \
     -c Release \
