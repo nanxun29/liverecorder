@@ -7,6 +7,8 @@
 .codex-temp/
 .codex_tmp_danmaku
 .codex_tmp_danmaku/
+.ci
+.ci/
 artifacts
 artifacts/
 ConsoleApp1
