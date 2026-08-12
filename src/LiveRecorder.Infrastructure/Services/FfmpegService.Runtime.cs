@@ -911,6 +911,52 @@ public sealed partial class FfmpegService
                 return false;
             }
 
+            if (ShouldFallbackToCurl(
+                    runtime.SelectedProtocol,
+                    runtime.HasHlsOverlongHeadersFailure,
+                    runtime.RecoveryContext.HasTriedCurlFallback))
+            {
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "FFmpeg",
+                    "Native FLV input exceeded the FFmpeg response header limit; switching once to the curl compatibility fallback.",
+                    runtime.LastStartupFailureLine,
+                    session.LiveRoomId,
+                    session.Id,
+                    currentTask.Id);
+
+                var retryStream = new StreamUrlResult(
+                    runtime.SelectedQuality,
+                    runtime.SelectedProtocol,
+                    runtime.StreamUrl,
+                    runtime.InputHeaders,
+                    Array.Empty<StreamQualityOption>(),
+                    runtime.SelectedVideoCodec);
+                var curlFallbackContext = runtime.RecoveryContext with
+                {
+                    AttemptCount = runtime.RetryAttemptCount + 1,
+                    UseCurlFallback = true,
+                    HasTriedCurlFallback = true
+                };
+
+                session.MarkStarting(retryStream.SelectedUrl, session.OutputPathPattern ?? runtime.OutputPathPattern, observedAt);
+                session.ActivateSegment(Math.Max(1, runtime.CurrentSegmentIndex), observedAt);
+                currentTask.MarkStarting(retryStream.SelectedUrl, currentTask.OutputFilePath ?? runtime.CurrentOutputFilePath, observedAt);
+                await dbContext.SaveChangesAsync();
+
+                await StartInternalAsync(
+                    session,
+                    currentTask,
+                    retryStream,
+                    runtime.RecordingSettings,
+                    curlFallbackContext);
+
+                var restartedAt = DateTimeOffset.UtcNow;
+                session.MarkRunning(restartedAt);
+                currentTask.MarkRunning(restartedAt);
+                await dbContext.SaveChangesAsync();
+                return true;
+            }
             if (ShouldImmediatelyFallbackFromHls(runtime.SelectedProtocol, runtime.HasHlsOverlongHeadersFailure))
             {
                 return await TryRetryWithAlternateProtocolAsync(
@@ -1105,6 +1151,25 @@ public sealed partial class FfmpegService
                 retryInputOptionProfile,
                 runtime.SelectedProtocol,
                 retryStream.SelectedProtocol);
+            if (ShouldFallbackToCurl(
+                    runtime.SelectedProtocol,
+                    runtime.HasHlsOverlongHeadersFailure,
+                    recoveryBase.HasTriedCurlFallback))
+            {
+                recoveryContext = recoveryContext with
+                {
+                    UseCurlFallback = true,
+                    HasTriedCurlFallback = true
+                };
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "FFmpeg",
+                    "Native FLV input exceeded the FFmpeg response header limit; retrying with the curl compatibility fallback.",
+                    runtime.GetRecentOutputSummary(),
+                    session.LiveRoomId,
+                    session.Id,
+                    retryTask.Id);
+            }
             var retryAttempt = recoveryContext.AttemptCount;
             try
             {
@@ -1207,8 +1272,8 @@ public sealed partial class FfmpegService
             await logService.WriteAsync(
                 SystemLogLevel.Warning,
                 "FFmpeg",
-                $"ffmpeg exited unexpectedly. Retrying within the current session (attempt {retryAttempt}).",
-                $"transition={runtime.InputOptionProfile}/{runtime.SelectedProtocol} -> {retryInputOptionProfile}/{retryStream.SelectedProtocol}; output={runtime.GetRecentOutputSummary()}",
+                $"ffmpeg exited unexpectedly. Refreshed the stream URL and retrying within the current session (attempt {retryAttempt}).",
+                $"transition={runtime.InputOptionProfile}/{runtime.SelectedProtocol}/{(runtime.RecoveryContext.UseCurlFallback ? "curl" : "native-http")} -> {retryInputOptionProfile}/{retryStream.SelectedProtocol}/{(recoveryContext.UseCurlFallback ? "curl" : "native-http")}; output={runtime.GetRecentOutputSummary()}",
                 session.LiveRoomId,
                 session.Id,
                 retryTask.Id);

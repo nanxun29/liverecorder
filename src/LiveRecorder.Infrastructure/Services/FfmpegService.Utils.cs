@@ -848,14 +848,15 @@ public sealed partial class FfmpegService
         string? selectedProtocol,
         string? selectedVideoCodec,
         FfmpegInputOptionProfile inputOptionProfile,
-        RecoveryVideoEncoderSelection? recoveryVideoEncoder = null)
+        RecoveryVideoEncoderSelection? recoveryVideoEncoder = null,
+        bool useCurlFallback = false)
     {
         var arguments = new List<string> { "-hide_banner", "-n", "-progress", "pipe:1" };
         recoveryVideoEncoder ??= RecoveryVideoEncoderSelection.Software;
         var useIntermediateTransportStream = ShouldUseIntermediateTransportStream(outputFilePath, outputFormat, saveMode);
 
         var effectiveStreamUrl = streamUrl;
-        var isPipeInput = ShouldUseCurlPipe(streamUrl, selectedProtocol);
+        var isPipeInput = ShouldUseCurlPipe(streamUrl, selectedProtocol, useCurlFallback);
         if (isPipeInput)
         {
             // When the input is HTTP, use pipe:0 so that curl handles the HTTP connection.
@@ -1333,8 +1334,11 @@ public sealed partial class FfmpegService
         streamUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
         streamUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool ShouldUseCurlPipe(string streamUrl, string? selectedProtocol) =>
-        IsHttpInput(streamUrl) && !IsHlsInput(streamUrl, selectedProtocol);
+    internal static bool ShouldUseCurlPipe(
+        string streamUrl,
+        string? selectedProtocol,
+        bool useCurlFallback = false) =>
+        useCurlFallback && IsHttpInput(streamUrl) && !IsHlsInput(streamUrl, selectedProtocol);
 
     private static bool IsHlsInput(string streamUrl, string? selectedProtocol) =>
         string.Equals(selectedProtocol, "hls", StringComparison.OrdinalIgnoreCase) ||
@@ -1424,7 +1428,17 @@ public sealed partial class FfmpegService
         string streamUrl,
         StreamInputHeaders? inputHeaders)
     {
-        var args = new List<string> { "-sL" };
+        var args = new List<string>
+        {
+            "--silent",
+            "--show-error",
+            "--location",
+            "--fail",
+            "--retry", "3",
+            "--retry-all-errors",
+            "--retry-delay", "2",
+            "--retry-max-time", "20"
+        };
 
         if (!string.IsNullOrWhiteSpace(inputHeaders?.UserAgent))
         {

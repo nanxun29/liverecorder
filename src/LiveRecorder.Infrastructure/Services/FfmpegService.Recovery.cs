@@ -13,6 +13,8 @@ public sealed partial class FfmpegService
         HasRetriedWithCompatibilityProfile: false,
         HasRetriedWithRefreshedStream: false,
         HasRetriedWithAlternateProtocol: false,
+        UseCurlFallback: false,
+        HasTriedCurlFallback: false,
         ForceSoftwareEncoder: false,
         HasRetriedWithSoftwareEncoder: false);
 
@@ -25,6 +27,7 @@ public sealed partial class FfmpegService
         current with
         {
             InputOptionProfile = inputOptionProfile,
+            UseCurlFallback = false,
             AttemptCount = current.AttemptCount + 1,
             HasRetriedWithRefreshedStream = current.HasRetriedWithRefreshedStream || refreshedStream,
             HasRetriedWithAlternateProtocol = current.HasRetriedWithAlternateProtocol ||
@@ -36,6 +39,14 @@ public sealed partial class FfmpegService
         bool hasHlsOverlongHeadersFailure) =>
         hasHlsOverlongHeadersFailure &&
         string.Equals(selectedProtocol, "hls", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ShouldFallbackToCurl(
+        string selectedProtocol,
+        bool hasOverlongHeadersFailure,
+        bool hasTriedCurlFallback) =>
+        hasOverlongHeadersFailure &&
+        !hasTriedCurlFallback &&
+        string.Equals(selectedProtocol, "flv", StringComparison.OrdinalIgnoreCase);
 
     internal static bool ShouldApplyRuntimeFailureBackoff(
         RecordSessionStatus status,
@@ -278,6 +289,8 @@ internal sealed record FfmpegRecoveryContext(
     bool HasRetriedWithCompatibilityProfile,
     bool HasRetriedWithRefreshedStream,
     bool HasRetriedWithAlternateProtocol,
+    bool UseCurlFallback,
+    bool HasTriedCurlFallback,
     bool ForceSoftwareEncoder,
     bool HasRetriedWithSoftwareEncoder);
 
