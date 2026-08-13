@@ -142,6 +142,9 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.ExternalTaskId).HasMaxLength(128);
             builder.Property(static x => x.ExternalTaskType).HasMaxLength(32);
             builder.Property(static x => x.TransferTargetPath).HasMaxLength(2048);
+            builder.Property(static x => x.PendingCleanupVideoPath).HasMaxLength(2048);
+            builder.Property(static x => x.PendingCleanupDanmakuPath).HasMaxLength(2048);
+            builder.Property(static x => x.CleanupErrorMessage).HasMaxLength(4096);
             builder.Property(static x => x.ErrorMessage).HasMaxLength(4096);
             builder.HasIndex(static x => x.RecordTaskId).IsUnique();
             builder.HasIndex(static x => new { x.Status, x.NextAttemptAt, x.RequestedAt });

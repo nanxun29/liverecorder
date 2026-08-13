@@ -103,6 +103,15 @@ public class RecordResult
         DeletedLocalFilesAfterUpload = false;
     }
 
+    public void ResetRemoteArtifactsForReplacement(DateTimeOffset updatedAt)
+    {
+        RemoteVideoPath = null;
+        RemoteDanmakuPath = null;
+        LastUploadedAt = updatedAt;
+        UploadErrorMessage = null;
+        DeletedLocalFilesAfterUpload = false;
+    }
+
     public void MarkUploadWaitingRetry(string provider, string? errorMessage, DateTimeOffset updatedAt)
     {
         UploadStatus = RecordArtifactUploadStatus.WaitingRetry;

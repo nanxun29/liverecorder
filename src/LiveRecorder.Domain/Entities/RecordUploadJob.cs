@@ -76,6 +76,14 @@ public sealed class RecordUploadJob
 
     public string? TransferTargetPath { get; private set; }
 
+    public string? PendingCleanupVideoPath { get; private set; }
+
+    public string? PendingCleanupDanmakuPath { get; private set; }
+
+    public string? CleanupErrorMessage { get; private set; }
+
+    public DateTimeOffset? NextCleanupAttemptAt { get; private set; }
+
     public DateTimeOffset? NextAttemptAt { get; private set; }
 
     public DateTimeOffset? VerificationStartedAt { get; private set; }
@@ -125,6 +133,69 @@ public sealed class RecordUploadJob
         StartedAt = null;
         CompletedAt = null;
         UpdatedAt = requestedAt;
+    }
+
+    public bool HasArtifactDrift(
+        string providerEndpoint,
+        string sourceVideoPath,
+        string targetVideoPath,
+        long videoSizeBytes,
+        string? sourceDanmakuPath,
+        string? targetDanmakuPath,
+        long? danmakuSizeBytes) =>
+        !string.Equals(ProviderEndpoint, NormalizeRequired(providerEndpoint), StringComparison.Ordinal) ||
+        !string.Equals(SourceVideoPath, NormalizeRequired(sourceVideoPath), StringComparison.Ordinal) ||
+        !string.Equals(TargetVideoPath, NormalizeRequired(targetVideoPath), StringComparison.Ordinal) ||
+        VideoSizeBytes != Math.Max(0, videoSizeBytes) ||
+        !string.Equals(SourceDanmakuPath, NormalizeNullable(sourceDanmakuPath), StringComparison.Ordinal) ||
+        !string.Equals(TargetDanmakuPath, NormalizeNullable(targetDanmakuPath), StringComparison.Ordinal) ||
+        DanmakuSizeBytes != (danmakuSizeBytes.HasValue ? Math.Max(0, danmakuSizeBytes.Value) : null);
+
+    public void RefreshForArtifactDrift(
+        string providerEndpoint,
+        string sourceVideoPath,
+        string targetVideoPath,
+        long videoSizeBytes,
+        string? sourceDanmakuPath,
+        string? targetDanmakuPath,
+        long? danmakuSizeBytes,
+        bool deleteLocalFilesAfterUpload,
+        string? uploadedVideoPath,
+        string? uploadedDanmakuPath,
+        DateTimeOffset requestedAt)
+    {
+        TrackCleanupPath(uploadedVideoPath, isVideo: true, targetVideoPath);
+        TrackCleanupPath(uploadedDanmakuPath, isVideo: false, targetDanmakuPath);
+        RefreshRequest(
+            providerEndpoint,
+            sourceVideoPath,
+            targetVideoPath,
+            videoSizeBytes,
+            sourceDanmakuPath,
+            targetDanmakuPath,
+            danmakuSizeBytes,
+            deleteLocalFilesAfterUpload,
+            requestedAt);
+    }
+
+    public bool HasPendingRemoteCleanup =>
+        !string.IsNullOrWhiteSpace(PendingCleanupVideoPath) ||
+        !string.IsNullOrWhiteSpace(PendingCleanupDanmakuPath);
+
+    public void MarkRemoteCleanupFailed(string errorMessage, DateTimeOffset nextAttemptAt, DateTimeOffset updatedAt)
+    {
+        CleanupErrorMessage = NormalizeNullable(errorMessage);
+        NextCleanupAttemptAt = nextAttemptAt;
+        UpdatedAt = updatedAt;
+    }
+
+    public void MarkRemoteCleanupCompleted(DateTimeOffset updatedAt)
+    {
+        PendingCleanupVideoPath = null;
+        PendingCleanupDanmakuPath = null;
+        CleanupErrorMessage = null;
+        NextCleanupAttemptAt = null;
+        UpdatedAt = updatedAt;
     }
 
     public void MarkProcessing(DateTimeOffset updatedAt)
@@ -352,6 +423,24 @@ public sealed class RecordUploadJob
     {
         var totalSize = Math.Max(1, VideoSizeBytes + Math.Max(0, DanmakuSizeBytes ?? 0));
         return Math.Clamp(VideoSizeBytes * 100d / totalSize, 0, 100);
+    }
+
+    private void TrackCleanupPath(string? uploadedPath, bool isVideo, string? replacementPath)
+    {
+        var normalized = NormalizeNullable(uploadedPath);
+        if (normalized is null || string.Equals(normalized, replacementPath, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (isVideo)
+        {
+            PendingCleanupVideoPath = normalized;
+        }
+        else
+        {
+            PendingCleanupDanmakuPath = normalized;
+        }
     }
 
     private static string NormalizeRequired(string value)

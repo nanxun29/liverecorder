@@ -435,6 +435,28 @@ public sealed class OpenListUploadTests
     }
 
     [Fact]
+    public async Task Queue_RefreshesQueuedJobWhenConsolidationChangesResultPath()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        await fixture.Queue.EnqueueAsync(fixture.RecordTaskId);
+        var originalJob = await fixture.Context.RecordUploadJobs.AsNoTracking().SingleAsync();
+        var result = await fixture.Context.RecordResults.SingleAsync();
+        var mergedPath = Path.Combine(Path.GetDirectoryName(result.FilePath)!, "segment-merged.mp4");
+        await File.WriteAllBytesAsync(mergedPath, Encoding.UTF8.GetBytes("merged-video-content"));
+        result.Update(mergedPath, new FileInfo(mergedPath).Length, 60, null, 0, RecordTaskStatus.Completed, null);
+        await fixture.Context.SaveChangesAsync();
+
+        Assert.True(await fixture.Queue.ProcessNextAsync());
+
+        fixture.Context.ChangeTracker.Clear();
+        var refreshedJob = await fixture.Context.RecordUploadJobs.SingleAsync();
+        Assert.Equal("/source/Douyin/2026/08/01/主播/segment-merged.mp4", refreshedJob.SourceVideoPath);
+        Assert.Equal("/destination/Douyin/2026/08/01/主播/segment-merged.mp4", refreshedJob.TargetVideoPath);
+        Assert.Equal(RecordArtifactUploadStatus.Queued, refreshedJob.Status);
+        Assert.NotEqual(originalJob.SourceVideoPath, refreshedJob.SourceVideoPath);
+    }
+
+    [Fact]
     public async Task Queue_RenamesSameNameConflictWithoutOverwriting()
     {
         await using var fixture = await QueueFixture.CreateAsync();
@@ -904,6 +926,16 @@ public sealed class OpenListUploadTests
             CancellationToken cancellationToken = default)
         {
             Operations.Add($"move:{sourcePath}->{targetDirectory}");
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteFileAsync(
+            OpenListConnectionRequest connection,
+            string path,
+            CancellationToken cancellationToken = default)
+        {
+            Operations.Add($"delete:{path}");
+            Objects.Remove(path);
             return Task.CompletedTask;
         }
     }

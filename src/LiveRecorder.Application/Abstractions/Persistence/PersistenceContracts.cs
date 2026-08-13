@@ -197,6 +197,8 @@ public interface IUserSessionRepository
 
     Task AddAsync(UserSession session, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<UserSession>> ListActiveByUserIdAsync(Guid userId, CancellationToken cancellationToken = default);
+
     void Update(UserSession session);
 }
 

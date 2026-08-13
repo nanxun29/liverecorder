@@ -757,5 +757,10 @@ public sealed class UserSessionRepository : IUserSessionRepository
     public Task AddAsync(UserSession session, CancellationToken cancellationToken = default) =>
         _dbContext.UserSessions.AddAsync(session, cancellationToken).AsTask();
 
+    public async Task<IReadOnlyList<UserSession>> ListActiveByUserIdAsync(Guid userId, CancellationToken cancellationToken = default) =>
+        await _dbContext.UserSessions
+            .Where(item => item.UserAccountId == userId && item.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+
     public void Update(UserSession session) => _dbContext.UserSessions.Update(session);
 }

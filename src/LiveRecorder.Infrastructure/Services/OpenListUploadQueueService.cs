@@ -316,6 +316,24 @@ public sealed class OpenListUploadQueueService
             return false;
         }
 
+        var cleanupJob = await _dbContext.RecordUploadJobs
+            .Include(static item => item.RecordTask)
+            .Where(item => item.Status == RecordArtifactUploadStatus.Succeeded &&
+                           (item.PendingCleanupVideoPath != null || item.PendingCleanupDanmakuPath != null) &&
+                           (!item.NextCleanupAttemptAt.HasValue || item.NextCleanupAttemptAt <= now))
+            .OrderBy(static item => item.NextCleanupAttemptAt)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (cleanupJob is not null)
+        {
+            await TryCleanupReplacedRemoteArtifactsAsync(cleanupJob, new OpenListConnectionRequest
+            {
+                BaseUrl = cleanupJob.ProviderEndpoint,
+                Username = settings.OpenListUpload.Username,
+                Password = settings.OpenListUpload.Password
+            }, cancellationToken);
+            return true;
+        }
+
         var jobs = _dbContext.RecordUploadJobs
             .Include(static item => item.RecordTask)
             .ThenInclude(static item => item!.Result)
@@ -377,6 +395,11 @@ public sealed class OpenListUploadQueueService
             }
 
             await ScheduleRetryOrFailAsync(job, result, ex.Message, clearExternalTask: false, cancellationToken);
+            return true;
+        }
+
+        if (await RefreshJobForCurrentArtifactsAsync(job, result, settings, connection, cancellationToken))
+        {
             return true;
         }
 
@@ -510,13 +533,34 @@ public sealed class OpenListUploadQueueService
                 now);
             await _dbContext.RecordUploadJobs.AddAsync(job, cancellationToken);
         }
-        else if (job.Status == RecordArtifactUploadStatus.Succeeded)
+        else if (job.Status == RecordArtifactUploadStatus.Succeeded &&
+                 !job.HasArtifactDrift(endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes, sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes))
         {
             return SuccessFromExisting(recordTaskId, result);
         }
-        else if (job.Status is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.Uploading or RecordArtifactUploadStatus.WaitingRetry)
+        else if (job.Status is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.Uploading or RecordArtifactUploadStatus.WaitingRetry &&
+                 !job.HasArtifactDrift(endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes, sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes))
         {
             return QueuedResult(recordTaskId, result, job, "该分片已在 OpenList 上传队列中。");
+        }
+        else if (job.HasArtifactDrift(endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes, sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes))
+        {
+            if (!string.IsNullOrWhiteSpace(job.ExternalTaskId))
+            {
+                var connection = new OpenListConnectionRequest
+                {
+                    BaseUrl = endpoint,
+                    Username = settings.OpenListUpload.Username,
+                    Password = settings.OpenListUpload.Password
+                };
+                _ = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
+            }
+            job.RefreshForArtifactDrift(
+                endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes,
+                sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes,
+                settings.DeleteLocalFilesAfterUpload,
+                result.RemoteVideoPath, result.RemoteDanmakuPath, now);
+            result.ResetRemoteArtifactsForReplacement(now);
         }
         else
         {
@@ -911,6 +955,14 @@ public sealed class OpenListUploadQueueService
             now);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        var settings = await _settingsService.GetAsync(cancellationToken);
+        await TryCleanupReplacedRemoteArtifactsAsync(job, new OpenListConnectionRequest
+        {
+            BaseUrl = job.ProviderEndpoint,
+            Username = settings.OpenListUpload.Username,
+            Password = settings.OpenListUpload.Password
+        }, cancellationToken);
+
         await _systemLogService.WriteAsync(
             cleanupWarning is null ? SystemLogLevel.Info : SystemLogLevel.Warning,
             "Upload",
@@ -921,6 +973,81 @@ public sealed class OpenListUploadQueueService
             recordSessionId: job.RecordTask?.RecordSessionId,
             recordTaskId: job.RecordTaskId,
             cancellationToken: cancellationToken);
+    }
+
+    private async Task<bool> RefreshJobForCurrentArtifactsAsync(
+        RecordUploadJob job,
+        RecordResult result,
+        SystemSettingsDto settings,
+        OpenListConnectionRequest connection,
+        CancellationToken cancellationToken)
+    {
+        var localVideoPath = NormalizeAbsolutePath(result.FilePath);
+        if (!File.Exists(localVideoPath)) return false;
+        var outputRoot = Path.GetFullPath(settings.OutputRoot, AppContext.BaseDirectory);
+        var videoRelativePath = GetSafeRelativePath(outputRoot, localVideoPath);
+        var sourceVideoPath = OpenListClient.CombinePath(settings.OpenListUpload.SourcePath, videoRelativePath);
+        var targetVideoPath = OpenListClient.CombinePath(settings.OpenListUpload.DestinationPath, videoRelativePath);
+        var videoSizeBytes = new FileInfo(localVideoPath).Length;
+        var localDanmakuPath = NormalizeNullableAbsolutePath(result.DanmakuFilePath);
+        var hasDanmaku = !string.IsNullOrWhiteSpace(localDanmakuPath) && File.Exists(localDanmakuPath);
+        var sourceDanmakuPath = hasDanmaku
+            ? OpenListClient.CombinePath(settings.OpenListUpload.SourcePath, GetSafeRelativePath(outputRoot, localDanmakuPath!))
+            : null;
+        var targetDanmakuPath = hasDanmaku
+            ? OpenListClient.CombinePath(settings.OpenListUpload.DestinationPath, GetSafeRelativePath(outputRoot, localDanmakuPath!))
+            : null;
+        var danmakuSizeBytes = hasDanmaku ? new FileInfo(localDanmakuPath!).Length : (long?)null;
+        var endpoint = OpenListClient.NormalizeBaseUrl(settings.OpenListUpload.BaseUrl);
+        if (!job.HasArtifactDrift(endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes, sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes)) return false;
+
+        if (!string.IsNullOrWhiteSpace(job.ExternalTaskId))
+        {
+            _ = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        job.RefreshForArtifactDrift(
+            endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes,
+            sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes,
+            settings.DeleteLocalFilesAfterUpload,
+            result.RemoteVideoPath, result.RemoteDanmakuPath, now);
+        result.ResetRemoteArtifactsForReplacement(now);
+        result.MarkUploadQueued("openlist", now);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    private async Task TryCleanupReplacedRemoteArtifactsAsync(
+        RecordUploadJob job,
+        OpenListConnectionRequest connection,
+        CancellationToken cancellationToken)
+    {
+        if (!job.HasPendingRemoteCleanup) return;
+        var settings = await _settingsService.GetAsync(cancellationToken);
+        var destinationRoot = OpenListClient.NormalizePath(settings.OpenListUpload.DestinationPath).TrimEnd('/') + "/";
+        try
+        {
+            foreach (var path in new[] { job.PendingCleanupVideoPath, job.PendingCleanupDanmakuPath }.Where(static path => !string.IsNullOrWhiteSpace(path)))
+            {
+                var normalized = OpenListClient.NormalizePath(path!);
+                if (!normalized.StartsWith(destinationRoot, StringComparison.Ordinal) ||
+                    string.Equals(normalized, job.TargetVideoPath, StringComparison.Ordinal) ||
+                    string.Equals(normalized, job.TargetDanmakuPath, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"Refusing unsafe OpenList cleanup path: '{normalized}'.");
+                }
+                await _openListClient.DeleteFileAsync(connection, normalized, cancellationToken);
+            }
+            job.MarkRemoteCleanupCompleted(DateTimeOffset.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            job.MarkRemoteCleanupFailed(ex.Message, DateTimeOffset.UtcNow.Add(CleanupRetryDelay), DateTimeOffset.UtcNow);
+            await _systemLogService.WriteAsync(SystemLogLevel.Warning, "Upload", "OpenList replaced artifact cleanup will retry.", ex.Message,
+                job.RecordTask?.LiveRoomId, job.RecordTask?.RecordSessionId, job.RecordTaskId, cancellationToken);
+        }
+        await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
     private async Task ScheduleRetryOrFailAsync(

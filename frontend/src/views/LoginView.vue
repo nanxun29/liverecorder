@@ -16,7 +16,8 @@ const { themeMode } = useUiPreferences();
 
 const form = reactive({
   username: "admin",
-  password: ""
+  password: "",
+  rememberMe: false
 });
 
 const currentThemeIcon = computed(() => {
@@ -35,7 +36,7 @@ async function handleLogin() {
   loading.value = true;
 
   try {
-    await authStore.login(form.username, form.password);
+    await authStore.login(form.username, form.password, form.rememberMe);
     ElMessage.success("登录成功");
     await router.push({ name: "dashboard" });
   } catch (error) {
@@ -94,10 +95,12 @@ async function handleLogin() {
           :description="backendMessage"
         />
 
-        <el-form label-position="top" class="login-form" @submit.prevent="handleLogin">
+        <el-form label-position="top" class="login-form" autocomplete="on" @submit.prevent="handleLogin">
           <el-form-item label="用户名">
             <el-input
               v-model="form.username"
+              id="username"
+              name="username"
               :prefix-icon="User"
               autocomplete="username"
               spellcheck="false"
@@ -107,6 +110,8 @@ async function handleLogin() {
           <el-form-item label="密码">
             <el-input
               v-model="form.password"
+              id="password"
+              name="password"
               :prefix-icon="Lock"
               type="password"
               autocomplete="current-password"
@@ -115,7 +120,9 @@ async function handleLogin() {
             />
           </el-form-item>
 
-          <el-button class="login-form__submit" type="primary" :loading="loading" @click="handleLogin">
+          <el-checkbox v-model="form.rememberMe" name="rememberMe">记住登录状态（30 天）</el-checkbox>
+
+          <el-button class="login-form__submit" native-type="submit" type="primary" :loading="loading">
             登录控制台 <el-icon class="el-icon--right"><ArrowRight /></el-icon>
           </el-button>
         </el-form>

@@ -60,6 +60,11 @@ public interface IOpenListClient
         string sourcePath,
         string targetDirectory,
         CancellationToken cancellationToken = default);
+
+    Task DeleteFileAsync(
+        OpenListConnectionRequest connection,
+        string path,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record OpenListObjectInfo(
@@ -538,6 +543,26 @@ public sealed class OpenListClient : IOpenListClient
                 }),
             cancellationToken);
         EnsureSuccess(envelope, $"OpenList move '{sourcePath}' to '{targetDirectory}'");
+    }
+
+    public async Task DeleteFileAsync(
+        OpenListConnectionRequest connection,
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        path = NormalizePath(path);
+        var existing = await TryGetObjectAsync(connection, path, cancellationToken);
+        if (existing is null) return;
+        if (existing.IsDirectory) throw new InvalidOperationException($"OpenList cleanup path is a directory: '{path}'.");
+
+        var envelope = await SendAuthorizedAsync(
+            connection,
+            () => CreateJsonRequest(
+                HttpMethod.Post,
+                "/api/fs/remove",
+                new { dir = GetDirectoryName(path), names = new[] { GetFileName(path) } }),
+            cancellationToken);
+        EnsureSuccess(envelope, $"OpenList remove '{path}'");
     }
 
     public static string NormalizeBaseUrl(string baseUrl)

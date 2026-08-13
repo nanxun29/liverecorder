@@ -691,11 +691,12 @@ async function changePassword() {
   changingPassword.value = true;
   try {
     await authStore.changePassword(pwdForm.currentPassword, pwdForm.newPassword);
-    ElMessage.success("密码已更新");
+    ElMessage.success("密码已更新，请重新登录");
     pwdForm.currentPassword = "";
     pwdForm.newPassword = "";
     pwdForm.confirmPassword = "";
     pwdFormRef.value?.resetFields();
+    await router.push({ name: "login" });
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, "密码修改失败，请稍后重试。"));
   } finally {

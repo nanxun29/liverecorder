@@ -43,7 +43,7 @@ public sealed class AuthService : IAuthService
 
         var now = DateTimeOffset.UtcNow;
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        var expiresAt = now.AddHours(12);
+        var expiresAt = request.RememberMe ? now.AddDays(30) : now.AddHours(12);
         var session = new UserSession(user.Id, token, expiresAt, now);
 
         await _userSessionRepository.AddAsync(session, cancellationToken);
@@ -137,6 +137,12 @@ public sealed class AuthService : IAuthService
 
         user.UpdatePassword(PasswordHasher.Hash(request.NewPassword));
         _userAccountRepository.Update(user);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var session in await _userSessionRepository.ListActiveByUserIdAsync(userId, cancellationToken))
+        {
+            session.Revoke(now);
+            _userSessionRepository.Update(session);
+        }
         await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 }
