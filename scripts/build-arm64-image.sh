@@ -12,7 +12,7 @@
 #
 # Target environment: Windows + Docker Desktop (WSL2 backend) + a host HTTP proxy.
 # It encodes the workarounds discovered while building from a network where the
-# Docker daemon cannot reliably reach mcr.microsoft.com / Docker Hub:
+# Docker daemon cannot reliably reach upstream MCR / Docker Hub:
 #
 #   1. ARM64 QEMU emulation is registered via binfmt_misc with the `F`
 #      (fix-binary) flag so the kernel-held fd works inside build containers.
@@ -42,10 +42,10 @@ API_IMAGE_TAG="${API_IMAGE_TAG:-live-recorder-webapi:arm64}"
 FRONTEND_IMAGE_TAG="${FRONTEND_IMAGE_TAG:-live-recorder-frontend:arm64}"
 OUTPUT="${OUTPUT:-live-recorder-arm64.tar.gz}"
 WSL_DISTRO="${WSL_DISTRO:-Ubuntu}"
-DOTNET_SDK_IMAGE="mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim"
-DOTNET_RUNTIME_IMAGE="mcr.microsoft.com/dotnet/aspnet:8.0-bookworm-slim"
-NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.27-alpine}"
-NO_PROXY_HOSTS="mirrors.tuna.tsinghua.edu.cn,.tsinghua.edu.cn,localhost,127.0.0.1"
+DOTNET_SDK_IMAGE="${DOTNET_SDK_IMAGE:-mcr.m.daocloud.io/dotnet/sdk:8.0-bookworm-slim}"
+DOTNET_RUNTIME_IMAGE="${DOTNET_RUNTIME_IMAGE:-mcr.m.daocloud.io/dotnet/aspnet:8.0-bookworm-slim}"
+NGINX_IMAGE="${NGINX_IMAGE:-docker.m.daocloud.io/library/nginx:1.27-alpine}"
+NO_PROXY_HOSTS="mirrors.tuna.tsinghua.edu.cn,.tsinghua.edu.cn,mirrors.huaweicloud.com,.huaweicloud.com,mcr.m.daocloud.io,docker.m.daocloud.io,.m.daocloud.io,localhost,127.0.0.1"
 
 log() { printf '\n\033[1;36m[%s] %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }

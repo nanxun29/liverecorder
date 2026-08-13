@@ -1,12 +1,11 @@
-ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
-ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:8.0-bookworm-slim
+ARG DOTNET_SDK_IMAGE=mcr.m.daocloud.io/dotnet/sdk:8.0-bookworm-slim
+ARG DOTNET_RUNTIME_IMAGE=mcr.m.daocloud.io/dotnet/aspnet:8.0-bookworm-slim
 
 FROM ${DOTNET_SDK_IMAGE} AS build
 WORKDIR /src
 
-# Proxy settings for NuGet restore (nuget.org is only reachable via the proxy
-# from the build network). Declared as ARG then promoted to ENV so dotnet and
-# the underlying HttpClient pick them up during restore/publish.
+# Keep proxy settings available for any package endpoint fallback. The primary
+# NuGet source is pinned to the domestic mirror in the repository NuGet.config.
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
