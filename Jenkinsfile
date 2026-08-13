@@ -209,8 +209,6 @@ pipeline {
                             --driver-opt "env.https_proxy=$HTTP_PROXY_URL" \
                             --driver-opt "env.HTTP_PROXY=$HTTP_PROXY_URL" \
                             --driver-opt "env.HTTPS_PROXY=$HTTP_PROXY_URL" \
-                            --driver-opt "env.no_proxy=reg.nxsir.cn,mcr.m.daocloud.io,docker.m.daocloud.io,mirrors.huaweicloud.com" \
-                            --driver-opt "env.NO_PROXY=reg.nxsir.cn,mcr.m.daocloud.io,docker.m.daocloud.io,mirrors.huaweicloud.com" \
                             --use
                         fi
                         ./scripts/ci-docker.sh buildx inspect "$BUILDER_NAME" --bootstrap
