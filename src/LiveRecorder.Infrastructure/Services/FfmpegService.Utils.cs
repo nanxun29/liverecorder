@@ -174,8 +174,10 @@ public sealed partial class FfmpegService
         async Task<string?> RunFinalizeAttemptAsync(
             Mp4FinalizeStrategy strategy,
             string stage,
-            string detail)
+            string detail,
+            RecoveryVideoEncoderSelection? videoEncoder = null)
         {
+            videoEncoder ??= RecoveryVideoEncoderSelection.Software;
             if (File.Exists(tempPath))
             {
                 File.Delete(tempPath);
@@ -212,7 +214,8 @@ public sealed partial class FfmpegService
                          concatInputPath ?? normalizedSourcePaths[0],
                          tempPath,
                          strategy,
-                         concatInputPath is not null))
+                         concatInputPath is not null,
+                         videoEncoder))
             {
                 finalizeProcess.StartInfo.ArgumentList.Add(argument);
             }
@@ -367,10 +370,25 @@ public sealed partial class FfmpegService
 
         if (!string.IsNullOrWhiteSpace(finalizationError) && IsRepairableMp4FinalizeError(finalizationError))
         {
+            var videoEncoder = await ResolveVideoEncoderAsync(ffmpegPath, forceSoftware: false, cancellationToken);
             var repairError = await RunFinalizeAttemptAsync(
                 Mp4FinalizeStrategy.RepairTranscode,
                 "Repairing MP4",
-                $"Repairing stream metadata for {Path.GetFileName(targetPath)}");
+                $"Repairing stream metadata for {Path.GetFileName(targetPath)} with {videoEncoder.Kind}",
+                videoEncoder);
+
+            if (!string.IsNullOrWhiteSpace(repairError) &&
+                videoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
+                IsHardwareEncoderFailureLine(repairError))
+            {
+                DisableVideoEncoder(videoEncoder);
+                await WriteHardwareFallbackLogAsync(recordTaskId, videoEncoder, repairError, cancellationToken);
+                repairError = await RunFinalizeAttemptAsync(
+                    Mp4FinalizeStrategy.RepairTranscode,
+                    "Repairing MP4",
+                    $"Hardware encoding failed; retrying {Path.GetFileName(targetPath)} with libx264",
+                    RecoveryVideoEncoderSelection.Software);
+            }
 
             finalizationError = string.IsNullOrWhiteSpace(repairError)
                 ? null
@@ -615,8 +633,10 @@ public sealed partial class FfmpegService
         string sourcePath,
         string targetPath,
         Mp4FinalizeStrategy strategy,
-        bool useConcatDemuxer = false)
+        bool useConcatDemuxer = false,
+        RecoveryVideoEncoderSelection? videoEncoder = null)
     {
+        videoEncoder ??= RecoveryVideoEncoderSelection.Software;
         var arguments = new List<string>
         {
             "-hide_banner",
@@ -639,6 +659,11 @@ public sealed partial class FfmpegService
             arguments.AddRange(["-f", "concat", "-safe", "0"]);
         }
 
+        if (strategy == Mp4FinalizeStrategy.RepairTranscode)
+        {
+            AddRecoveryEncoderDeviceArguments(arguments, videoEncoder);
+        }
+
         arguments.AddRange(
         [
             "-i", sourcePath,
@@ -652,14 +677,10 @@ public sealed partial class FfmpegService
 
         if (strategy == Mp4FinalizeStrategy.RepairTranscode)
         {
-            arguments.AddRange(
-            [
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "23",
-                "-c:a", "aac",
-                "-b:a", "128k"
-            ]);
+            arguments.AddRange(videoEncoder.Kind == RecoveryVideoEncoderKind.Software
+                ? BuildSoftwareVideoCodecArguments()
+                : BuildRecoveryVideoCodecArguments(videoEncoder));
+            arguments.AddRange(["-c:a", "aac", "-b:a", "128k"]);
         }
         else
         {
@@ -700,8 +721,27 @@ public sealed partial class FfmpegService
 
         var temporaryPath = $"{targetPath}.repairing";
         string? lastError = null;
-        foreach (var strategy in new[] { Mp4FinalizeStrategy.StreamCopy, Mp4FinalizeStrategy.RepairTranscode })
+        var videoEncoder = await ResolveVideoEncoderAsync(ffmpegPath, forceSoftware: false, cancellationToken);
+        var attempts = new List<(Mp4FinalizeStrategy Strategy, RecoveryVideoEncoderSelection Encoder)>
         {
+            (Mp4FinalizeStrategy.StreamCopy, RecoveryVideoEncoderSelection.Software),
+            (Mp4FinalizeStrategy.RepairTranscode, videoEncoder)
+        };
+        if (videoEncoder.Kind != RecoveryVideoEncoderKind.Software)
+        {
+            attempts.Add((Mp4FinalizeStrategy.RepairTranscode, RecoveryVideoEncoderSelection.Software));
+        }
+
+        foreach (var attempt in attempts)
+        {
+            if (attempt.Strategy == Mp4FinalizeStrategy.RepairTranscode &&
+                attempt.Encoder.Kind == RecoveryVideoEncoderKind.Software &&
+                videoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
+                !IsHardwareEncoderFailureLine(lastError ?? string.Empty))
+            {
+                break;
+            }
+
             if (File.Exists(temporaryPath))
             {
                 File.Delete(temporaryPath);
@@ -720,7 +760,11 @@ public sealed partial class FfmpegService
                 }
             };
             var processStarted = false;
-            foreach (var argument in BuildMp4FinalizeArgumentList(sourcePath, temporaryPath, strategy))
+            foreach (var argument in BuildMp4FinalizeArgumentList(
+                         sourcePath,
+                         temporaryPath,
+                         attempt.Strategy,
+                         videoEncoder: attempt.Encoder))
             {
                 process.StartInfo.ArgumentList.Add(argument);
             }
@@ -751,6 +795,15 @@ public sealed partial class FfmpegService
                     }
 
                     lastError = validation.ErrorMessage;
+                }
+
+                if (attempt.Strategy == Mp4FinalizeStrategy.RepairTranscode &&
+                    attempt.Encoder.Kind != RecoveryVideoEncoderKind.Software &&
+                    !string.IsNullOrWhiteSpace(lastError) &&
+                    IsHardwareEncoderFailureLine(lastError))
+                {
+                    DisableVideoEncoder(attempt.Encoder);
+                    await WriteHardwareFallbackLogAsync(recordTaskId, attempt.Encoder, lastError, cancellationToken);
                 }
             }
             catch (OperationCanceledException)
@@ -885,7 +938,9 @@ public sealed partial class FfmpegService
             AddNativeHttpInputHeaders(arguments, streamUrl, inputHeaders);
         }
 
-        if (inputOptionProfile == FfmpegInputOptionProfile.TimestampTranscode)
+        if (recoveryVideoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
+            (inputOptionProfile == FfmpegInputOptionProfile.TimestampTranscode ||
+             recordingTemplate == RecordingTemplateType.BalancedMp4))
         {
             AddRecoveryEncoderDeviceArguments(arguments, recoveryVideoEncoder);
         }
@@ -964,15 +1019,7 @@ public sealed partial class FfmpegService
         {
             return recordingTemplate switch
             {
-                RecordingTemplateType.BalancedMp4 =>
-                [
-                    "-c:v", "libx264",
-                    "-preset", "veryfast",
-                    "-crf", "23",
-                    "-c:a", "aac",
-                    "-af", "aresample=async=1:first_pts=0",
-                    "-b:a", "128k"
-                ],
+                RecordingTemplateType.BalancedMp4 => BuildBalancedMp4CodecArguments(recoveryVideoEncoder, repairTimestamps: true),
                 RecordingTemplateType.ArchiveTs =>
                 [
                     "-map", "0",
@@ -995,14 +1042,7 @@ public sealed partial class FfmpegService
 
         return recordingTemplate switch
         {
-            RecordingTemplateType.BalancedMp4 =>
-            [
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "23",
-                "-c:a", "aac",
-                "-b:a", "128k"
-            ],
+            RecordingTemplateType.BalancedMp4 => BuildBalancedMp4CodecArguments(recoveryVideoEncoder, repairTimestamps: false),
             RecordingTemplateType.ArchiveTs =>
             [
                 "-map", "0",
@@ -1014,6 +1054,30 @@ public sealed partial class FfmpegService
             ]
         };
     }
+
+    private static IReadOnlyList<string> BuildBalancedMp4CodecArguments(
+        RecoveryVideoEncoderSelection videoEncoder,
+        bool repairTimestamps)
+    {
+        var arguments = new List<string>();
+        arguments.AddRange(videoEncoder.Kind == RecoveryVideoEncoderKind.Software
+            ? BuildSoftwareVideoCodecArguments()
+            : BuildRecoveryVideoCodecArguments(videoEncoder));
+        arguments.AddRange(["-c:a", "aac"]);
+        if (repairTimestamps)
+        {
+            arguments.AddRange(["-af", "aresample=async=1:first_pts=0"]);
+        }
+        arguments.AddRange(["-b:a", "128k"]);
+        return arguments;
+    }
+
+    private static IReadOnlyList<string> BuildSoftwareVideoCodecArguments() =>
+    [
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23"
+    ];
 
     internal static void AddRecoveryEncoderDeviceArguments(
         ICollection<string> arguments,
@@ -1051,7 +1115,7 @@ public sealed partial class FfmpegService
             ],
             RecoveryVideoEncoderKind.Qsv =>
             [
-                "-vf", "settb=AVTB,setpts=PTS-STARTPTS,format=nv12,hwupload=extra_hw_frames=64",
+                "-vf", "settb=AVTB,setpts=PTS-STARTPTS,format=nv12",
                 "-c:v", "h264_qsv",
                 "-preset", "veryfast",
                 "-global_quality", "23",

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using LiveRecorder.Domain.Enums;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace LiveRecorder.Infrastructure.Services;
@@ -53,7 +54,7 @@ public sealed partial class FfmpegService
         TimeSpan processRuntime) =>
         status == RecordSessionStatus.Failed && processRuntime < StableRuntimeResetThreshold;
 
-    private async Task<RecoveryVideoEncoderSelection> ResolveRecoveryVideoEncoderAsync(
+    private async Task<RecoveryVideoEncoderSelection> ResolveVideoEncoderAsync(
         string ffmpegPath,
         bool forceSoftware,
         CancellationToken cancellationToken)
@@ -76,11 +77,6 @@ public sealed partial class FfmpegService
                 return _cachedRecoveryVideoEncoder;
             }
 
-            var candidates = new List<RecoveryVideoEncoderSelection>
-            {
-                new(RecoveryVideoEncoderKind.Nvenc, null)
-            };
-
             IReadOnlyList<string> renderDevices = [];
             try
             {
@@ -93,18 +89,10 @@ public sealed partial class FfmpegService
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogDebug(ex, "Unable to enumerate /dev/dri render devices for recovery encoding.");
+                _logger.LogDebug(ex, "Unable to enumerate /dev/dri render devices for hardware encoding.");
             }
 
-            foreach (var devicePath in renderDevices)
-            {
-                candidates.Add(new RecoveryVideoEncoderSelection(RecoveryVideoEncoderKind.Qsv, devicePath));
-            }
-
-            foreach (var devicePath in renderDevices)
-            {
-                candidates.Add(new RecoveryVideoEncoderSelection(RecoveryVideoEncoderKind.Vaapi, devicePath));
-            }
+            var candidates = BuildIntelVideoEncoderCandidates(renderDevices);
 
             foreach (var candidate in candidates)
             {
@@ -113,16 +101,21 @@ public sealed partial class FfmpegService
                     _cachedRecoveryVideoEncoder = candidate;
                     _hasProbedRecoveryVideoEncoder = true;
                     _logger.LogInformation(
-                        "Recovery video encoder probe selected {EncoderKind} using device {DevicePath}",
+                        "Video encoder probe selected {EncoderKind} using device {DevicePath}",
                         candidate.Kind,
                         candidate.DevicePath ?? "default");
+                    await WriteVideoEncoderSelectionLogAsync(candidate, null, cancellationToken);
                     return candidate;
                 }
             }
 
             _cachedRecoveryVideoEncoder = RecoveryVideoEncoderSelection.Software;
             _hasProbedRecoveryVideoEncoder = true;
-            _logger.LogInformation("No usable hardware recovery encoder was detected; libx264 will be used.");
+            _logger.LogInformation("No usable Intel hardware video encoder was detected; libx264 will be used.");
+            await WriteVideoEncoderSelectionLogAsync(
+                _cachedRecoveryVideoEncoder,
+                "No usable QSV or VAAPI encoder was detected.",
+                cancellationToken);
             return _cachedRecoveryVideoEncoder;
         }
         finally
@@ -190,7 +183,63 @@ public sealed partial class FfmpegService
         }
     }
 
-    private void DisableRecoveryVideoEncoder(RecoveryVideoEncoderSelection encoder)
+    internal static IReadOnlyList<RecoveryVideoEncoderSelection> BuildIntelVideoEncoderCandidates(
+        IReadOnlyList<string> renderDevices) =>
+        renderDevices
+            .Select(devicePath => new RecoveryVideoEncoderSelection(RecoveryVideoEncoderKind.Qsv, devicePath))
+            .Concat(renderDevices.Select(devicePath =>
+                new RecoveryVideoEncoderSelection(RecoveryVideoEncoderKind.Vaapi, devicePath)))
+            .ToArray();
+
+    private async Task WriteVideoEncoderSelectionLogAsync(
+        RecoveryVideoEncoderSelection encoder,
+        string? reason,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var logService = scope.ServiceProvider.GetRequiredService<LiveRecorder.Application.Abstractions.Logging.ISystemLogService>();
+            await logService.WriteAsync(
+                Domain.Enums.SystemLogLevel.Info,
+                "FFmpeg",
+                encoder.Kind == RecoveryVideoEncoderKind.Software
+                    ? "FFmpeg hardware encoding is unavailable; using libx264."
+                    : $"FFmpeg hardware encoding selected {encoder.Kind}.",
+                $"encoder={encoder.Kind}; device={encoder.DevicePath ?? "default"}; reason={reason ?? "probe succeeded"}",
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Unable to persist the FFmpeg encoder selection log.");
+        }
+    }
+
+    private async Task WriteHardwareFallbackLogAsync(
+        Guid recordTaskId,
+        RecoveryVideoEncoderSelection encoder,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var logService = scope.ServiceProvider.GetRequiredService<LiveRecorder.Application.Abstractions.Logging.ISystemLogService>();
+            await logService.WriteAsync(
+                Domain.Enums.SystemLogLevel.Warning,
+                "FFmpeg",
+                $"Hardware encoder {encoder.Kind} failed; retrying once with libx264.",
+                $"encoder={encoder.Kind}; device={encoder.DevicePath ?? "default"}; error={error}",
+                recordTaskId: recordTaskId,
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Unable to persist the FFmpeg hardware fallback log.");
+        }
+    }
+
+    private void DisableVideoEncoder(RecoveryVideoEncoderSelection encoder)
     {
         if (encoder.Kind == RecoveryVideoEncoderKind.Software ||
             _cachedRecoveryVideoEncoder != encoder)
@@ -201,7 +250,7 @@ public sealed partial class FfmpegService
         _cachedRecoveryVideoEncoder = RecoveryVideoEncoderSelection.Software;
         _hasProbedRecoveryVideoEncoder = true;
         _logger.LogWarning(
-            "Recovery video encoder {EncoderKind} failed with a live input and was disabled until the service restarts.",
+            "Video encoder {EncoderKind} failed and was disabled until the service restarts.",
             encoder.Kind);
     }
 

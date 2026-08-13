@@ -71,7 +71,6 @@ public sealed partial class FfmpegService
         }
 
         if (!runtime.HasOpenedFirstSegment &&
-            runtime.InputOptionProfile == FfmpegInputOptionProfile.TimestampTranscode &&
             runtime.RecoveryVideoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
             IsHardwareEncoderFailureLine(line))
         {
@@ -223,7 +222,11 @@ public sealed partial class FfmpegService
         line.Contains("Device creation failed", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("No VA display found", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("Failed to initialise VAAPI connection", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Failed to create a VAAPI device", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Failed to create QSV device", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("Error initializing an internal MFX session", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Error creating a MFX session", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Failed to upload frame", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("Error initializing output stream", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("Impossible to convert between the formats", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("A hardware device reference is required", StringComparison.OrdinalIgnoreCase);
@@ -810,7 +813,7 @@ public sealed partial class FfmpegService
                     session.Id,
                     currentTask.Id);
 
-                DisableRecoveryVideoEncoder(runtime.RecoveryVideoEncoder);
+                DisableVideoEncoder(runtime.RecoveryVideoEncoder);
 
                 var retryStream = new StreamUrlResult(
                     runtime.SelectedQuality,
