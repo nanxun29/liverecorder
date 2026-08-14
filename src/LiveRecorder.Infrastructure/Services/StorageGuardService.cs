@@ -8,10 +8,14 @@ public sealed class StorageGuardService : IStorageGuardService
 {
     private const long Megabyte = 1024L * 1024L;
     private readonly ILogger<StorageGuardService> _logger;
+    private readonly IStorageCapacityProvider _capacityProvider;
 
-    public StorageGuardService(ILogger<StorageGuardService> logger)
+    public StorageGuardService(
+        ILogger<StorageGuardService> logger,
+        IStorageCapacityProvider capacityProvider)
     {
         _logger = logger;
+        _capacityProvider = capacityProvider;
     }
 
     public StorageGuardResult CheckCanStartOrResume(SystemSettingsDto settings, long additionalRequiredBytes = 0) =>
@@ -44,9 +48,9 @@ public sealed class StorageGuardService : IStorageGuardService
         try
         {
             checkedPath = ResolveOutputRoot(settings.OutputRoot ?? string.Empty);
-            var drive = new DriveInfo(Path.GetPathRoot(checkedPath) ?? checkedPath);
-            var availableBytes = drive.AvailableFreeSpace;
-            var totalBytes = drive.TotalSize;
+            var capacity = _capacityProvider.GetCapacity(checkedPath);
+            var availableBytes = capacity.AvailableBytes;
+            var totalBytes = capacity.TotalBytes;
             var usedBytes = Math.Max(0, totalBytes - availableBytes);
             var usagePercent = totalBytes > 0 ? (double)usedBytes / totalBytes * 100.0 : 0;
             var freePercent = totalBytes > 0 ? (double)availableBytes / totalBytes * 100.0 : 0;
@@ -81,6 +85,7 @@ public sealed class StorageGuardService : IStorageGuardService
             return new StorageGuardResult(isEnabled, hasEnoughSpace, checkedPath, availableBytes, requiredBytes, message)
             {
                 IsAvailable = totalBytes > 0,
+                VolumeRoot = capacity.VolumeRoot,
                 Tier = tier,
                 TotalBytes = totalBytes,
                 UsedBytes = usedBytes,
@@ -108,9 +113,10 @@ public sealed class StorageGuardService : IStorageGuardService
     private static string ResolveOutputRoot(string outputRoot)
     {
         var root = string.IsNullOrWhiteSpace(outputRoot) ? "records" : outputRoot.Trim();
-        return Path.IsPathRooted(root)
+        var resolved = Path.IsPathRooted(root)
             ? root
             : Path.GetFullPath(root, AppContext.BaseDirectory);
+        return Path.GetFullPath(resolved);
     }
 
     private static string FormatBytes(long bytes)

@@ -37,6 +37,8 @@ public interface IFfmpegService
 
     Task<int> RecoverOrphanedTerminalSessionTasksAsync(CancellationToken cancellationToken = default);
 
+    Task<int> RecoverStalePendingSessionsAsync(CancellationToken cancellationToken = default);
+
     Task<bool> TryRecoverOrphanedTerminalTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
 
     Task<bool> StartManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);

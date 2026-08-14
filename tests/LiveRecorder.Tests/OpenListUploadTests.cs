@@ -615,6 +615,62 @@ public sealed class OpenListUploadTests
         Assert.Equal(1, await repository.CountFailedArtifactAsync());
     }
 
+    [Fact]
+    public async Task PendingUploadMetrics_IncludeValidVisibleArtifactWithActualFileSize()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        var result = await fixture.Context.RecordResults.AsNoTracking().SingleAsync();
+        var repository = new RecordResultRepository(fixture.Context);
+
+        var metrics = await repository.GetPendingUploadMetricsAsync();
+
+        Assert.Equal(1, metrics.Count);
+        Assert.Equal(new FileInfo(result.FilePath).Length, metrics.TotalBytes);
+    }
+
+    [Fact]
+    public async Task PendingUploadMetrics_ExcludeHiddenMergedSource()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        var task = await fixture.Context.RecordTasks.SingleAsync();
+        task.MarkMergedSource(Guid.NewGuid(), DateTimeOffset.UtcNow);
+        await fixture.Context.SaveChangesAsync();
+        var repository = new RecordResultRepository(fixture.Context);
+
+        var metrics = await repository.GetPendingUploadMetricsAsync();
+
+        Assert.Equal(0, metrics.Count);
+        Assert.Equal(0, metrics.TotalBytes);
+    }
+
+    [Fact]
+    public async Task PendingUploadMetrics_ExcludeMissingLocalFile()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        var result = await fixture.Context.RecordResults.AsNoTracking().SingleAsync();
+        File.Delete(result.FilePath);
+        var repository = new RecordResultRepository(fixture.Context);
+
+        var metrics = await repository.GetPendingUploadMetricsAsync();
+
+        Assert.Equal(0, metrics.Count);
+        Assert.Equal(0, metrics.TotalBytes);
+    }
+
+    [Fact]
+    public async Task PendingUploadMetrics_ExcludeEmptyLocalFile()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        var result = await fixture.Context.RecordResults.AsNoTracking().SingleAsync();
+        File.WriteAllBytes(result.FilePath, []);
+        var repository = new RecordResultRepository(fixture.Context);
+
+        var metrics = await repository.GetPendingUploadMetricsAsync();
+
+        Assert.Equal(0, metrics.Count);
+        Assert.Equal(0, metrics.TotalBytes);
+    }
+
     private static OpenListClient CreateClient(HttpMessageHandler handler) =>
         new(new StubHttpClientFactory(handler));
 

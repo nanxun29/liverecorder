@@ -37,7 +37,10 @@ public sealed partial class FfmpegService
         TimeSpan.FromSeconds(15),
         TimeSpan.FromSeconds(30),
         TimeSpan.FromSeconds(60),
-        TimeSpan.FromSeconds(120)
+        TimeSpan.FromSeconds(120),
+        TimeSpan.FromSeconds(300),
+        TimeSpan.FromSeconds(600),
+        TimeSpan.FromSeconds(900)
     ];
 
     private async Task HandleProcessOutputAsync(SessionProcessRuntime runtime, string? line, bool isError)
@@ -85,7 +88,10 @@ public sealed partial class FfmpegService
             runtime.MarkStartupFailure(StartupFailureKind.StreamHandshake, line);
         }
 
-        if (TryClassifyPersistedFfmpegLine(line, isError, out var level))
+        if (ShouldPersistFfmpegLine(
+                runtime.HasOpenedFirstSegment,
+                runtime.StartupFailureKind == StartupFailureKind.StreamHandshake) &&
+            TryClassifyPersistedFfmpegLine(line, isError, out var level))
         {
             await PersistFfmpegLineAsync(runtime, line, level);
         }
@@ -728,11 +734,13 @@ public sealed partial class FfmpegService
 
                 var stream = await adapter.GetStreamUrlAsync(session.LiveRoom.RoomId, session.PreferredQuality, transition.Token);
                 var selected = SelectRetryStreamForCurrentSession(stream, runtime);
-                var context = runtime.RecoveryContext with
+                var context = PrepareRefreshedStreamRecoveryContext(runtime.RecoveryContext with
                 {
                     AttemptCount = attempt,
                     HasRetriedWithRefreshedStream = true
-                };
+                },
+                selected.SelectedProtocol,
+                runtime.HasHlsOverlongHeadersFailure || runtime.RecoveryContext.HasTriedCurlFallback);
                 session.MarkStarting(selected.SelectedUrl, session.OutputPathPattern ?? runtime.OutputPathPattern, DateTimeOffset.UtcNow);
                 currentTask.MarkStarting(selected.SelectedUrl, currentTask.OutputFilePath ?? runtime.CurrentOutputFilePath, DateTimeOffset.UtcNow);
                 await dbContext.SaveChangesAsync(transition.Token);
@@ -1036,12 +1044,15 @@ public sealed partial class FfmpegService
                 currentTask,
                 streamForRetry,
                 runtime.RecordingSettings,
-                AdvanceRecoveryContext(
-                    runtime.RecoveryContext,
-                    runtime.InputOptionProfile,
-                    runtime.SelectedProtocol,
+                PrepareRefreshedStreamRecoveryContext(
+                    AdvanceRecoveryContext(
+                        runtime.RecoveryContext,
+                        runtime.InputOptionProfile,
+                        runtime.SelectedProtocol,
+                        streamForRetry.SelectedProtocol,
+                        refreshedStream: true),
                     streamForRetry.SelectedProtocol,
-                    refreshedStream: true));
+                    runtime.HasHlsOverlongHeadersFailure || runtime.RecoveryContext.HasTriedCurlFallback));
 
             var refreshedRetryStartedAt = DateTimeOffset.UtcNow;
             session.MarkRunning(refreshedRetryStartedAt);
@@ -1361,6 +1372,11 @@ public sealed partial class FfmpegService
 
     internal static TimeSpan GetRuntimeRecoveryDelay(int attempt) =>
         RuntimeRecoveryBackoff[Math.Clamp(attempt - 1, 0, RuntimeRecoveryBackoff.Length - 1)];
+
+    internal static bool ShouldPersistFfmpegLine(
+        bool hasOpenedFirstSegment,
+        bool isStreamHandshakeFailure) =>
+        hasOpenedFirstSegment || !isStreamHandshakeFailure;
 
     private async Task<bool> TryRetryWithAlternateProtocolAsync(
         SessionProcessRuntime runtime,

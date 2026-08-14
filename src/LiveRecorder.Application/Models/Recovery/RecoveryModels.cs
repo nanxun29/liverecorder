@@ -36,6 +36,8 @@ public sealed class StorageGuardStatusDto
 
     public required string CheckedPath { get; init; }
 
+    public string VolumeRoot { get; init; } = string.Empty;
+
     public long AvailableBytes { get; init; }
 
     public long TotalBytes { get; init; }

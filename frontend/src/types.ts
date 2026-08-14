@@ -703,6 +703,7 @@ export interface StorageGuardStatus {
   isAvailable: boolean;
   hasEnoughSpace: boolean;
   checkedPath: string;
+  volumeRoot: string;
   totalBytes: number;
   usedBytes: number;
   availableBytes: number;
@@ -1011,6 +1012,7 @@ export interface DashboardStorageStatus {
   hasEnoughSpace: boolean;
   message: string;
   checkedPath: string;
+  volumeRoot: string;
   totalBytes: number;
   usedBytes: number;
   availableBytes: number;

@@ -49,6 +49,21 @@ public sealed partial class FfmpegService
         !hasTriedCurlFallback &&
         string.Equals(selectedProtocol, "flv", StringComparison.OrdinalIgnoreCase);
 
+    internal static FfmpegRecoveryContext PrepareRefreshedStreamRecoveryContext(
+        FfmpegRecoveryContext current,
+        string selectedProtocol,
+        bool hasOverlongHeadersFailure)
+    {
+        var useCurlFallback = hasOverlongHeadersFailure &&
+            string.Equals(selectedProtocol, "flv", StringComparison.OrdinalIgnoreCase);
+
+        return current with
+        {
+            UseCurlFallback = useCurlFallback,
+            HasTriedCurlFallback = current.HasTriedCurlFallback || useCurlFallback
+        };
+    }
+
     internal static bool ShouldApplyRuntimeFailureBackoff(
         RecordSessionStatus status,
         TimeSpan processRuntime) =>

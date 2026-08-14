@@ -452,9 +452,9 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
 
     public Task<int> CountActiveAsync(CancellationToken cancellationToken = default) =>
         _dbContext.RecordSessions.CountAsync(item =>
-            item.Status == RecordSessionStatus.Pending ||
             item.Status == RecordSessionStatus.Starting ||
-            item.Status == RecordSessionStatus.Running, cancellationToken);
+            item.Status == RecordSessionStatus.Running ||
+            item.Status == RecordSessionStatus.Stopping, cancellationToken);
 
     public async Task<IReadOnlyList<RecordSession>> ListRecentAsync(int take, CancellationToken cancellationToken = default) =>
         await _dbContext.RecordSessions
@@ -508,21 +508,49 @@ public sealed class RecordResultRepository : IRecordResultRepository
         return (result?.TotalBytes ?? 0L, result?.TotalDanmaku ?? 0);
     }
 
-    public Task<int> CountPendingUploadAsync(CancellationToken cancellationToken = default) =>
-        _dbContext.RecordResults.CountAsync(
-            item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
-                    item.RecordTask != null &&
-                    (item.RecordTask.Status == RecordTaskStatus.Completed ||
-                     item.RecordTask.Status == RecordTaskStatus.Stopped),
-            cancellationToken);
+    public async Task<int> CountPendingUploadAsync(CancellationToken cancellationToken = default) =>
+        (await GetPendingUploadMetricsAsync(cancellationToken)).Count;
 
-    public Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default) =>
-        _dbContext.RecordResults
+    public async Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default) =>
+        (await GetPendingUploadMetricsAsync(cancellationToken)).TotalBytes;
+
+    public async Task<PendingUploadMetrics> GetPendingUploadMetricsAsync(CancellationToken cancellationToken = default)
+    {
+        var candidatePaths = await _dbContext.RecordResults
+            .AsNoTracking()
             .Where(item => item.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
                            item.RecordTask != null &&
+                           !item.RecordTask.IsHiddenArtifactSource &&
+                           item.RecordTask.MergedIntoRecordTaskId == null &&
                            (item.RecordTask.Status == RecordTaskStatus.Completed ||
-                            item.RecordTask.Status == RecordTaskStatus.Stopped))
-            .SumAsync(item => item.FileSizeBytes ?? 0L, cancellationToken);
+                            item.RecordTask.Status == RecordTaskStatus.Stopped) &&
+                           item.FilePath != null &&
+                           item.FilePath != string.Empty)
+            .Select(item => item.FilePath)
+            .ToListAsync(cancellationToken);
+
+        var count = 0;
+        long totalBytes = 0;
+        foreach (var path in candidatePaths)
+        {
+            try
+            {
+                var file = new FileInfo(path);
+                if (!file.Exists || file.Length <= 0)
+                {
+                    continue;
+                }
+
+                count++;
+                totalBytes += file.Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+            }
+        }
+
+        return new PendingUploadMetrics(count, totalBytes);
+    }
 
     public Task<int> CountFailedArtifactAsync(CancellationToken cancellationToken = default) =>
         _dbContext.RecordResults.CountAsync(

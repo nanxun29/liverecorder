@@ -57,6 +57,7 @@ public sealed class RecoveryService
                 IsAvailable = storage.IsAvailable,
                 HasEnoughSpace = storage.HasEnoughSpace,
                 CheckedPath = storage.CheckedPath,
+                VolumeRoot = storage.VolumeRoot,
                 TotalBytes = storage.TotalBytes,
                 UsedBytes = storage.UsedBytes,
                 AvailableBytes = storage.AvailableBytes,

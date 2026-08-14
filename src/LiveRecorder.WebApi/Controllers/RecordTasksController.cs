@@ -57,7 +57,8 @@ public sealed class RecordTasksController : ControllerBase
 
         var items = await _recordResultRepository.ListUploadStatusAsync(filter, query, skip, take, cancellationToken);
         var totalCount = await _recordResultRepository.CountUploadStatusAsync(filter, query, cancellationToken);
-        var notUploadedCount = await _recordResultRepository.CountPendingUploadAsync(cancellationToken);
+        var pendingUploadMetrics = await _recordResultRepository.GetPendingUploadMetricsAsync(cancellationToken);
+        var notUploadedCount = pendingUploadMetrics.Count;
         var failedArtifactCount = await _recordResultRepository.CountFailedArtifactAsync(cancellationToken);
         var succeededCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Succeeded, null, cancellationToken);
         var failedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, null, cancellationToken);

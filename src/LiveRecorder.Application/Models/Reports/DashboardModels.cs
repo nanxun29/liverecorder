@@ -101,6 +101,7 @@ public sealed class StorageStatusDto
     public bool HasEnoughSpace { get; init; }
     public string Message { get; init; } = string.Empty;
     public string CheckedPath { get; init; } = string.Empty;
+    public string VolumeRoot { get; init; } = string.Empty;
     public long TotalBytes { get; init; }
     public long UsedBytes { get; init; }
     public long AvailableBytes { get; init; }

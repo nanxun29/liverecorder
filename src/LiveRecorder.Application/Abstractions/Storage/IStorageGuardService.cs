@@ -23,6 +23,16 @@ public interface IStorageGuardService
     StorageGuardResult CheckCanFinalize(SystemSettingsDto settings, long estimatedTemporaryBytes);
 }
 
+public interface IStorageCapacityProvider
+{
+    StorageVolumeCapacity GetCapacity(string outputPath);
+}
+
+public sealed record StorageVolumeCapacity(
+    string VolumeRoot,
+    long TotalBytes,
+    long AvailableBytes);
+
 public sealed record StorageGuardResult(
     bool IsEnabled,
     bool HasEnoughSpace,
@@ -32,6 +42,8 @@ public sealed record StorageGuardResult(
     string Message)
 {
     public bool IsAvailable { get; init; }
+
+    public string VolumeRoot { get; init; } = string.Empty;
 
     public long TotalBytes { get; init; }
 

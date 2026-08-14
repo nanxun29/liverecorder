@@ -76,6 +76,13 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 var settings = await settingsService.GetAsync(stoppingToken);
                 var ffmpegService = scope.ServiceProvider.GetRequiredService<IFfmpegService>();
                 await ffmpegService.ResumeRecoveringSessionsAsync(stoppingToken);
+                var recoveredPendingSessions = await ffmpegService.RecoverStalePendingSessionsAsync(stoppingToken);
+                if (recoveredPendingSessions > 0)
+                {
+                    _logger.LogWarning(
+                        "Recovered {SessionCount} stale pending recording sessions.",
+                        recoveredPendingSessions);
+                }
                 var recoveredOrphanedSessions = await ffmpegService.RecoverOrphanedTerminalSessionTasksAsync(stoppingToken);
                 if (recoveredOrphanedSessions > 0)
                 {

@@ -65,8 +65,7 @@ public sealed class DashboardService
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         var storageCheck = _storageGuardService.CheckCanStartOrResume(settings);
         var pendingTranscodeCount = await _recordTaskRepository.CountByStatusAsync(RecordTaskStatus.Processing, cancellationToken);
-        var pendingUploadCount = await _recordResultRepository.CountPendingUploadAsync(cancellationToken);
-        var queuedDataBytes = await _recordResultRepository.SumPendingUploadBytesAsync(cancellationToken);
+        var pendingUploadMetrics = await _recordResultRepository.GetPendingUploadMetricsAsync(cancellationToken);
         var operationsMetrics = await _operationsMetricsRepository.GetAsync(cancellationToken);
 
         return new DashboardDto
@@ -88,6 +87,7 @@ public sealed class DashboardService
                 HasEnoughSpace = storageCheck.HasEnoughSpace,
                 Message = storageCheck.Message ?? string.Empty,
                 CheckedPath = storageCheck.CheckedPath,
+                VolumeRoot = storageCheck.VolumeRoot,
                 TotalBytes = storageCheck.TotalBytes,
                 UsedBytes = storageCheck.UsedBytes,
                 AvailableBytes = storageCheck.AvailableBytes,
@@ -99,8 +99,8 @@ public sealed class DashboardService
                 RedThresholdPercent = storageCheck.RedThresholdPercent
             },
             PendingTranscodeCount = pendingTranscodeCount,
-            PendingUploadCount = pendingUploadCount,
-            QueuedDataBytes = queuedDataBytes,
+            PendingUploadCount = pendingUploadMetrics.Count,
+            QueuedDataBytes = pendingUploadMetrics.TotalBytes,
             OldestTranscodeUpdatedAt = operationsMetrics.OldestTranscodeUpdatedAt,
             OldestUploadProgressAt = operationsMetrics.OldestUploadProgressAt,
             StalledUploadCount = operationsMetrics.StalledUploadCount,

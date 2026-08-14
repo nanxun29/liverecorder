@@ -352,8 +352,9 @@ public sealed class RecordService
         }
         catch (Exception ex)
         {
-            initialTask.MarkFailed(ex.Message, DateTimeOffset.UtcNow);
-            recordSession.MarkFailed(ex.Message, DateTimeOffset.UtcNow);
+            var failedAt = DateTimeOffset.UtcNow;
+            initialTask.MarkFailed(ex.Message, failedAt);
+            recordSession.MarkFailed(ex.Message, failedAt);
             if (trackAutoStartDecision)
             {
                 ApplyAutoStartDecision(
@@ -363,7 +364,8 @@ public sealed class RecordService
                     ex.Message);
             }
 
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            using var terminalStateCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await _unitOfWork.SaveChangesAsync(terminalStateCts.Token);
 
             await _systemLogService.WriteAsync(
                 SystemLogLevel.Error,
@@ -373,7 +375,12 @@ public sealed class RecordService
                 liveRoom.Id,
                 recordSession.Id,
                 initialTask.Id,
-                cancellationToken);
+                terminalStateCts.Token);
+
+            if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
 
             await _emailNotificationService.SendExceptionAsync(
                 "RecordSession",

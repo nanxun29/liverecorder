@@ -116,6 +116,8 @@ public interface IRecordResultRepository
 
     Task<long> SumPendingUploadBytesAsync(CancellationToken cancellationToken = default);
 
+    Task<PendingUploadMetrics> GetPendingUploadMetricsAsync(CancellationToken cancellationToken = default);
+
     Task<int> CountFailedArtifactAsync(CancellationToken cancellationToken = default);
 
     Task<List<(RecordResult Result, RecordTask Task)>> ListUploadStatusAsync(
@@ -201,6 +203,8 @@ public interface IUserSessionRepository
 
     void Update(UserSession session);
 }
+
+public sealed record PendingUploadMetrics(int Count, long TotalBytes);
 
 public interface IUnitOfWork
 {
