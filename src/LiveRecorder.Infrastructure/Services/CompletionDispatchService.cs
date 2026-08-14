@@ -11,6 +11,9 @@ namespace LiveRecorder.Infrastructure.Services;
 public sealed class CompletionDispatchService
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(1);
+    private static readonly SemaphoreSlim[] SessionDispatchLocks = Enumerable.Range(0, 64)
+        .Select(static _ => new SemaphoreSlim(1, 1))
+        .ToArray();
     private readonly LiveRecorderDbContext _dbContext;
     private readonly IEventScriptService _eventScriptService;
     private readonly RecordUploadService _recordUploadService;
@@ -70,8 +73,27 @@ public sealed class CompletionDispatchService
             return;
         }
 
+        var dispatchLock = GetSessionDispatchLock(task.RecordSessionId);
+        await dispatchLock.WaitAsync(cancellationToken);
         try
         {
+            await _dbContext.Entry(dispatch).ReloadAsync(cancellationToken);
+            if (dispatch.CompletedAt.HasValue)
+            {
+                return;
+            }
+
+            await _dbContext.Entry(task).ReloadAsync(cancellationToken);
+            if (task.Result is not null)
+            {
+                await _dbContext.Entry(task.Result).ReloadAsync(cancellationToken);
+            }
+
+            if (task.RecordSession is not null)
+            {
+                await _dbContext.Entry(task.RecordSession).ReloadAsync(cancellationToken);
+            }
+
             var consolidation = await _shortFragmentConsolidationService.PrepareDispatchAsync(task.Id, cancellationToken);
             if (consolidation.SkipDispatch)
             {
@@ -90,15 +112,17 @@ public sealed class CompletionDispatchService
 
             await _dbContext.Entry(task).ReloadAsync(cancellationToken);
             await _dbContext.Entry(task).Reference(item => item.Result).LoadAsync(cancellationToken);
+            var recordSession = task.RecordSession ?? throw new InvalidOperationException();
+            var recordResult = task.Result ?? throw new InvalidOperationException();
 
             if (!dispatch.ScriptDispatched)
             {
                 var scriptResult = await _eventScriptService.RunSegmentCompletedAsync(
                     task.LiveRoom,
-                    task.RecordSession,
+                    recordSession,
                     task,
-                    task.Result,
-                    task.Result.FilePath,
+                    recordResult,
+                    recordResult.FilePath,
                     task.EndedAt ?? DateTimeOffset.UtcNow,
                     eventId: dispatch.Id,
                     cancellationToken: cancellationToken);
@@ -125,6 +149,16 @@ public sealed class CompletionDispatchService
             dispatch.ScheduleRetry(ex.Message, DateTimeOffset.UtcNow.Add(RetryDelay), DateTimeOffset.UtcNow);
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
+        finally
+        {
+            dispatchLock.Release();
+        }
+    }
+
+    private static SemaphoreSlim GetSessionDispatchLock(Guid recordSessionId)
+    {
+        var hash = recordSessionId.GetHashCode() & int.MaxValue;
+        return SessionDispatchLocks[hash % SessionDispatchLocks.Length];
     }
 }
 

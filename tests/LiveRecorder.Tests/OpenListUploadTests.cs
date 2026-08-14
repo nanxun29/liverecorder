@@ -554,6 +554,40 @@ public sealed class OpenListUploadTests
     }
 
     [Fact]
+    public async Task AutomaticRecovery_RequeuesSucceededJobWhenMergedArtifactDrifts()
+    {
+        await using var fixture = await QueueFixture.CreateAsync();
+        await fixture.Queue.EnqueueAsync(fixture.RecordTaskId);
+        var originalJob = await fixture.Context.RecordUploadJobs.AsNoTracking().SingleAsync();
+        fixture.OpenList.Objects[originalJob.TargetVideoPath] = new OpenListObjectInfo(
+            "segment.mp4",
+            originalJob.VideoSizeBytes,
+            false,
+            new Dictionary<string, string>
+            {
+                ["sha256"] = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("video-content"))).ToLowerInvariant()
+            });
+        Assert.True(await fixture.Queue.ProcessNextAsync());
+
+        var result = await fixture.Context.RecordResults.SingleAsync();
+        var mergedPath = Path.Combine(Path.GetDirectoryName(result.FilePath)!, "segment-merged-recovery.mp4");
+        await File.WriteAllBytesAsync(mergedPath, Encoding.UTF8.GetBytes("merged-video-content"));
+        result.Update(mergedPath, new FileInfo(mergedPath).Length, 61, null, 0, RecordTaskStatus.Completed, null);
+        await fixture.Context.SaveChangesAsync();
+
+        var recovered = await fixture.Queue.RecoverPendingAutomaticUploadsAsync();
+
+        Assert.Equal(1, recovered);
+        fixture.Context.ChangeTracker.Clear();
+        var refreshedJob = await fixture.Context.RecordUploadJobs.SingleAsync();
+        var refreshedResult = await fixture.Context.RecordResults.SingleAsync();
+        Assert.Equal(RecordArtifactUploadStatus.Queued, refreshedJob.Status);
+        Assert.Equal(RecordArtifactUploadStatus.Queued, refreshedResult.UploadStatus);
+        Assert.EndsWith("segment-merged-recovery.mp4", refreshedJob.TargetVideoPath, StringComparison.Ordinal);
+        Assert.Equal(originalJob.TargetVideoPath, refreshedJob.PendingCleanupVideoPath);
+    }
+
+    [Fact]
     public async Task CompletionOutbox_IsCreatedWhenRecordResultWasWrittenOutsideEfTracking()
     {
         await using var fixture = await QueueFixture.CreateAsync();

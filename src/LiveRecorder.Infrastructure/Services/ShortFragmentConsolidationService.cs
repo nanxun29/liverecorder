@@ -51,6 +51,7 @@ public sealed class ShortFragmentConsolidationService
 
         var tasks = await _dbContext.RecordTasks
             .Include(item => item.Result)
+            .Include(item => item.UploadJob)
             .Where(item => item.RecordSessionId == task.RecordSessionId && !item.IsHiddenArtifactSource)
             .OrderBy(item => item.SegmentIndex)
             .ThenBy(item => item.CreatedAt)
@@ -159,10 +160,21 @@ public sealed class ShortFragmentConsolidationService
 
     private static List<RecordTask> ResolveMergeGroup(IReadOnlyList<RecordTask> tasks, int index)
     {
-        var durations = tasks.Select(item => IsReadableTerminal(item) ? item.Result!.DurationSeconds : null).ToArray();
+        var durations = tasks
+            .Select(item => IsReadableTerminal(item) && IsMergeEligible(item.Result!.UploadStatus, item.UploadJob is not null)
+                ? item.Result.DurationSeconds
+                : null)
+            .ToArray();
         var (start, end) = ResolveMergeWindow(durations, index);
-        return tasks.Skip(start).Take(end - start + 1).Where(IsReadableTerminal).ToList();
+        return tasks
+            .Skip(start)
+            .Take(end - start + 1)
+            .Where(item => IsReadableTerminal(item) && IsMergeEligible(item.Result!.UploadStatus, item.UploadJob is not null))
+            .ToList();
     }
+
+    internal static bool IsMergeEligible(RecordArtifactUploadStatus uploadStatus, bool hasUploadJob) =>
+        uploadStatus == RecordArtifactUploadStatus.NotUploaded && !hasUploadJob;
 
     internal static (int Start, int End) ResolveMergeWindow(IReadOnlyList<double?> durations, int index)
     {

@@ -114,13 +114,34 @@ public sealed class OpenListUploadQueueService
                 !item.IsHiddenArtifactSource &&
                 item.Result != null &&
                 item.Result.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
-                item.UploadJob == null &&
                 item.UpdatedAt <= completedBefore &&
                 !string.IsNullOrWhiteSpace(item.Result.FilePath))
             .OrderBy(static item => item.UpdatedAt)
             .Select(static item => item.Id)
             .Take(Math.Clamp(take, 1, MaxAutomaticRecoveryBatchSize))
             .ToArrayAsync(cancellationToken);
+
+        var changedArtifactTaskIds = await _dbContext.RecordTasks
+            .AsNoTracking()
+            .Where(item =>
+                (item.Status == RecordTaskStatus.Completed || item.Status == RecordTaskStatus.Stopped) &&
+                !item.IsHiddenArtifactSource &&
+                item.Result != null &&
+                item.UploadJob != null &&
+                item.Result.UploadStatus == RecordArtifactUploadStatus.Succeeded &&
+                item.UploadJob.Status == RecordArtifactUploadStatus.Succeeded &&
+                item.Result.FileSizeBytes != item.UploadJob.VideoSizeBytes &&
+                !string.IsNullOrWhiteSpace(item.Result.FilePath))
+            .OrderBy(static item => item.UpdatedAt)
+            .Select(static item => item.Id)
+            .Take(Math.Clamp(take, 1, MaxAutomaticRecoveryBatchSize))
+            .ToArrayAsync(cancellationToken);
+
+        taskIds = taskIds
+            .Concat(changedArtifactTaskIds)
+            .Distinct()
+            .Take(Math.Clamp(take, 1, MaxAutomaticRecoveryBatchSize))
+            .ToArray();
 
         var recovered = 0;
         foreach (var taskId in taskIds)
