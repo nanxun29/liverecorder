@@ -98,8 +98,6 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 // insufficient to remux, and it is retried every poll cycle.
                 await ffmpegService.ResumePausedFinalizationsAsync(stoppingToken);
                 await ffmpegService.ResumeArtifactRepairsAsync(stoppingToken);
-                var shortFragmentRecovery = scope.ServiceProvider.GetRequiredService<ShortFragmentConsolidationService>();
-                await shortFragmentRecovery.ResumeInterruptedMergesAsync(stoppingToken);
 
                 if (!settings.EnableBackgroundPolling)
                 {
