@@ -21,10 +21,12 @@ public sealed class ExceptionHandlingMiddleware
         {
             await _next(context);
         }
-        catch (DatabaseCircuitOpenException ex)
+        catch (DatabaseCircuitOpenException)
         {
             // Circuit is open — fast-fail with 503
-            _logger.LogWarning(ex, "Database circuit breaker is open, returning 503");
+            _logger.LogDebug(
+                "Database circuit breaker is open, returning 503. Failures={Failures}",
+                DatabaseCircuitBreaker.ConsecutiveFailures);
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             await context.Response.WriteAsJsonAsync(new
             {

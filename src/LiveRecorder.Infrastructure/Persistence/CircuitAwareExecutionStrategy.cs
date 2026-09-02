@@ -74,9 +74,9 @@ public sealed class CircuitAwareExecutionStrategy : NpgsqlRetryingExecutionStrat
             DatabaseCircuitBreaker.RecordSuccess();
             return result;
         }
-        catch
+        catch (Exception ex)
         {
-            DatabaseCircuitBreaker.RecordFailure();
+            DatabaseCircuitBreaker.RecordFailure(ex);
             throw;
         }
     }
@@ -94,9 +94,9 @@ public sealed class CircuitAwareExecutionStrategy : NpgsqlRetryingExecutionStrat
             DatabaseCircuitBreaker.RecordSuccess();
             return result;
         }
-        catch
+        catch (Exception ex)
         {
-            DatabaseCircuitBreaker.RecordFailure();
+            DatabaseCircuitBreaker.RecordFailure(ex);
             throw;
         }
     }

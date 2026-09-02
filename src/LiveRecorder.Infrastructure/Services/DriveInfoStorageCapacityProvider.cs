@@ -19,8 +19,10 @@ public sealed class DriveInfoStorageCapacityProvider : IStorageCapacityProvider
                         drive.AvailableFreeSpace));
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException or ArgumentException or NotSupportedException)
             {
+                // Ignore malformed FUSE/cloud mount capacities and continue
+                // looking for the volume that contains the output path.
             }
         }
 

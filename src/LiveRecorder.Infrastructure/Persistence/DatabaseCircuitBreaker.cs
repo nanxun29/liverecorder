@@ -78,14 +78,27 @@ public static class DatabaseCircuitBreaker
     }
 
     /// <summary>Record a failed database operation.</summary>
-    public static void RecordFailure()
+    public static void RecordFailure(Exception? exception = null)
     {
         lock (Lock)
         {
+            // Rejected requests are not new database failures. Counting them
+            // causes the failure counter and logs to grow without bound.
+            if (exception is DatabaseCircuitOpenException)
+            {
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (_consecutiveFailures >= FailureThreshold && now - _openedAt <= BreakDuration)
+            {
+                return;
+            }
+
             _consecutiveFailures++;
             if (_consecutiveFailures >= FailureThreshold)
             {
-                _openedAt = DateTimeOffset.UtcNow;
+                _openedAt = now;
             }
         }
     }
