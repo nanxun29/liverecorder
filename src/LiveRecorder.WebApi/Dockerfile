@@ -1,7 +1,7 @@
 ARG DOTNET_SDK_IMAGE=mcr.m.daocloud.io/dotnet/sdk:8.0-bookworm-slim
 ARG DOTNET_RUNTIME_IMAGE=mcr.m.daocloud.io/dotnet/aspnet:8.0-bookworm-slim
 
-FROM ${DOTNET_SDK_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM ${DOTNET_SDK_IMAGE} AS build
 WORKDIR /src
 
 # Keep proxy settings available for any package endpoint fallback. The primary
@@ -12,6 +12,8 @@ ARG NO_PROXY
 ARG http_proxy
 ARG https_proxy
 ARG no_proxy
+ARG BUILDPLATFORM
+ARG TARGETARCH
 ENV HTTP_PROXY=${HTTP_PROXY} \
     HTTPS_PROXY=${HTTPS_PROXY} \
     NO_PROXY=${NO_PROXY} \
@@ -22,29 +24,38 @@ ENV HTTP_PROXY=${HTTP_PROXY} \
 # Map Docker TARGETARCH to .NET RID so native dependencies (SQLite, EF Core)
 # resolve to the correct platform. Framework-dependent output — apphost stays
 # at /p:UseAppHost=false.
-ARG TARGETARCH
-
 COPY . .
 
-# Workaround for QEMU ARM64 emulation
-ENV DOTNET_EnableWriteXorExecute=0
-ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
-ENV DOTNET_GCConserveMemory=9
-
-RUN case "$TARGETARCH" in \
+# Run the SDK on the builder's native platform and cross-publish for the target
+# architecture. This keeps restore/publish out of QEMU for ARM64 builds.
+RUN --mount=type=cache,id=liverecorder-nuget,target=/root/.nuget/packages,sharing=locked \
+    case "$TARGETARCH" in \
       amd64) RID=linux-x64 ;; \
       arm64) RID=linux-arm64 ;; \
       *) echo "ERROR: unknown TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
     esac ; \
-    echo "Building for TARGETARCH=$TARGETARCH -> RID=$RID" ; \
-    dotnet restore "src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" -p:RestoreUseStaticGraphEvaluation=true --disable-parallel || \
-    dotnet restore "src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" -p:RestoreUseStaticGraphEvaluation=true --disable-parallel || \
-    dotnet restore "src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" -p:RestoreUseStaticGraphEvaluation=true --disable-parallel ; \
-    dotnet publish "src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" -c Release -o /app/publish -r "$RID" /p:UseAppHost=false /p:DebugType=None /p:DebugSymbols=false /maxcpucount:1
+    echo "Building on BUILDPLATFORM=$BUILDPLATFORM for TARGETARCH=$TARGETARCH -> RID=$RID" ; \
+    restore_attempt=1 ; \
+    until dotnet restore "src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" \
+      -r "$RID" -p:RestoreUseStaticGraphEvaluation=true --disable-parallel; do \
+      if [ "$restore_attempt" -ge 3 ]; then \
+        echo "ERROR: dotnet restore failed after $restore_attempt attempts for RID=$RID" >&2 ; \
+        exit 1 ; \
+      fi ; \
+      restore_attempt=$((restore_attempt + 1)) ; \
+      echo "dotnet restore failed; retrying attempt $restore_attempt/3 in 5 seconds" >&2 ; \
+      sleep 5 ; \
+    done ; \
+    dotnet publish "src/LiveRecorder.WebApi/LiveRecorder.WebApi.csproj" \
+      -c Release -o /app/publish -r "$RID" --no-restore \
+      /p:UseAppHost=false /p:DebugType=None /p:DebugSymbols=false /maxcpucount:1
 
 FROM ${DOTNET_RUNTIME_IMAGE} AS runtime
 
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+RUN sed -i \
+      -e 's|http://deb.debian.org|https://mirrors.huaweicloud.com|g' \
+      -e 's|https://deb.debian.org|https://mirrors.huaweicloud.com|g' \
+      /etc/apt/sources.list.d/debian.sources \
     && apt-get update -o Acquire::ForceIPv4=true -o Acquire::Retries=5 \
     && apt-get install -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -y --no-install-recommends ffmpeg nodejs ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
