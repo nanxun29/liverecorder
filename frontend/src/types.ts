@@ -653,6 +653,15 @@ export interface OpenListConnectionTestResult {
   success: boolean;
   version?: string;
   message: string;
+  sourcePath?: OpenListPathCheck;
+  destinationPath?: OpenListPathCheck;
+}
+
+export interface OpenListPathCheck {
+  path: string;
+  success: boolean;
+  canWrite: boolean;
+  message: string;
 }
 
 export interface OpenListDirectoryItem {

@@ -115,34 +115,68 @@ public sealed class CompletionDispatchService
             var recordSession = task.RecordSession ?? throw new InvalidOperationException();
             var recordResult = task.Result ?? throw new InvalidOperationException();
 
+            var dispatchErrors = new List<string>();
             if (!dispatch.ScriptDispatched)
             {
-                var scriptResult = await _eventScriptService.RunSegmentCompletedAsync(
-                    task.LiveRoom,
-                    recordSession,
-                    task,
-                    recordResult,
-                    recordResult.FilePath,
-                    task.EndedAt ?? DateTimeOffset.UtcNow,
-                    eventId: dispatch.Id,
-                    cancellationToken: cancellationToken);
-                if (scriptResult is null || scriptResult.Success)
+                try
                 {
-                    dispatch.MarkScriptDispatched(DateTimeOffset.UtcNow);
-                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    var scriptResult = await _eventScriptService.RunSegmentCompletedAsync(
+                        task.LiveRoom,
+                        recordSession,
+                        task,
+                        recordResult,
+                        recordResult.FilePath,
+                        task.EndedAt ?? DateTimeOffset.UtcNow,
+                        eventId: dispatch.Id,
+                        cancellationToken: cancellationToken);
+                    if (scriptResult is null || scriptResult.Success)
+                    {
+                        dispatch.MarkScriptDispatched(DateTimeOffset.UtcNow);
+                    }
+                    else
+                    {
+                        dispatchErrors.Add($"事件脚本：{scriptResult.Message}");
+                    }
                 }
-                else
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
-                    throw new InvalidOperationException(scriptResult.Message);
+                    dispatchErrors.Add($"事件脚本：{ex.Message}");
                 }
             }
 
             if (!dispatch.UploadDispatched)
             {
-                _ = await _recordUploadService.TryAutoUploadTaskAsync(task.Id, cancellationToken);
-                dispatch.MarkUploadDispatched(DateTimeOffset.UtcNow);
-                await _dbContext.SaveChangesAsync(cancellationToken);
+                try
+                {
+                    var uploadResult = await _recordUploadService.TryAutoUploadTaskAsync(task.Id, cancellationToken);
+                    if (uploadResult is null || uploadResult.Success)
+                    {
+                        dispatch.MarkUploadDispatched(DateTimeOffset.UtcNow);
+                    }
+                    else
+                    {
+                        dispatchErrors.Add($"自动上传：{uploadResult.Message}");
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    dispatchErrors.Add($"自动上传：{ex.Message}");
+                }
             }
+
+            if (dispatchErrors.Count > 0)
+            {
+                dispatch.ScheduleRetry(
+                    string.Join("；", dispatchErrors),
+                    DateTimeOffset.UtcNow.Add(RetryDelay),
+                    DateTimeOffset.UtcNow);
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

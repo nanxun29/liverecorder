@@ -153,6 +153,16 @@ public sealed class OpenListUploadQueueService
                 {
                     recovered++;
                 }
+                else if (!result.Success)
+                {
+                    await _systemLogService.WriteAsync(
+                        SystemLogLevel.Warning,
+                        "Upload",
+                        "跳过一个无法恢复的 OpenList 自动上传任务。",
+                        $"recordTaskId={taskId}; error={result.Message}",
+                        recordTaskId: taskId,
+                        cancellationToken: cancellationToken);
+                }
             }
             catch (Exception ex)
             {
@@ -1346,21 +1356,22 @@ public sealed class OpenListUploadQueueService
 public sealed class OpenListUploadBackgroundService : BackgroundService
 {
     private static readonly TimeSpan IdleDelay = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan RecoveryInterval = TimeSpan.FromMinutes(1);
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly OpenListUploadHealthState _healthState;
     private readonly ILogger<OpenListUploadBackgroundService> _logger;
 
     public OpenListUploadBackgroundService(
         IServiceScopeFactory scopeFactory,
+        OpenListUploadHealthState healthState,
         ILogger<OpenListUploadBackgroundService> logger)
     {
         _scopeFactory = scopeFactory;
+        _healthState = healthState;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var nextRecoveryAt = DateTimeOffset.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -1368,11 +1379,7 @@ public sealed class OpenListUploadBackgroundService : BackgroundService
                 using var scope = _scopeFactory.CreateScope();
                 var queue = scope.ServiceProvider.GetRequiredService<OpenListUploadQueueService>();
                 _ = await queue.ProcessNextAsync(stoppingToken);
-                if (DateTimeOffset.UtcNow >= nextRecoveryAt)
-                {
-                    await queue.RecoverPendingAutomaticUploadsAsync(cancellationToken: stoppingToken);
-                    nextRecoveryAt = DateTimeOffset.UtcNow.Add(RecoveryInterval);
-                }
+                _healthState.MarkWorkerIteration(DateTimeOffset.UtcNow);
 
                 await Task.Delay(IdleDelay, stoppingToken);
             }
@@ -1382,7 +1389,58 @@ public sealed class OpenListUploadBackgroundService : BackgroundService
             }
             catch (Exception ex)
             {
+                _healthState.MarkWorkerError(DateTimeOffset.UtcNow, ex.Message);
                 _logger.LogError(ex, "OpenList upload background worker failed");
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+public sealed class OpenListAutomaticRecoveryBackgroundService : BackgroundService
+{
+    private static readonly TimeSpan RecoveryInterval = TimeSpan.FromMinutes(1);
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly OpenListUploadHealthState _healthState;
+    private readonly ILogger<OpenListAutomaticRecoveryBackgroundService> _logger;
+
+    public OpenListAutomaticRecoveryBackgroundService(
+        IServiceScopeFactory scopeFactory,
+        OpenListUploadHealthState healthState,
+        ILogger<OpenListAutomaticRecoveryBackgroundService> logger)
+    {
+        _scopeFactory = scopeFactory;
+        _healthState = healthState;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var queue = scope.ServiceProvider.GetRequiredService<OpenListUploadQueueService>();
+                var recovered = await queue.RecoverPendingAutomaticUploadsAsync(cancellationToken: stoppingToken);
+                _healthState.MarkRecovery(DateTimeOffset.UtcNow, recovered);
+                await Task.Delay(RecoveryInterval, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _healthState.MarkRecoveryError(DateTimeOffset.UtcNow, ex.Message);
+                _logger.LogError(ex, "OpenList automatic upload recovery failed");
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);

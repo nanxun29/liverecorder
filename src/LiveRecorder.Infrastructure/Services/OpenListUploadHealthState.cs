@@ -15,6 +15,16 @@ public sealed record OpenListQueueHealthSnapshot(
     DateTimeOffset? LastErrorAt)
 {
     public bool IsPaused => Status != OpenListQueueHealthStatus.Healthy;
+
+    public DateTimeOffset? LastWorkerIterationAt { get; init; }
+
+    public DateTimeOffset? LastRecoveryAt { get; init; }
+
+    public int LastRecoveredCount { get; init; }
+
+    public string? LastWorkerError { get; init; }
+
+    public string? LastRecoveryError { get; init; }
 }
 
 /// <summary>
@@ -32,12 +42,61 @@ public sealed class OpenListUploadHealthState
     private DateTimeOffset? _retryAt;
     private DateTimeOffset? _lastErrorAt;
     private int _consecutiveRateLimits;
+    private DateTimeOffset? _lastWorkerIterationAt;
+    private DateTimeOffset? _lastRecoveryAt;
+    private int _lastRecoveredCount;
+    private string? _lastWorkerError;
+    private string? _lastRecoveryError;
 
     public OpenListQueueHealthSnapshot GetSnapshot()
     {
         lock (_gate)
         {
-            return new OpenListQueueHealthSnapshot(_status, _reason, _retryAt, _lastErrorAt);
+            return new OpenListQueueHealthSnapshot(_status, _reason, _retryAt, _lastErrorAt)
+            {
+                LastWorkerIterationAt = _lastWorkerIterationAt,
+                LastRecoveryAt = _lastRecoveryAt,
+                LastRecoveredCount = _lastRecoveredCount,
+                LastWorkerError = _lastWorkerError,
+                LastRecoveryError = _lastRecoveryError
+            };
+        }
+    }
+
+    public void MarkWorkerIteration(DateTimeOffset occurredAt)
+    {
+        lock (_gate)
+        {
+            _lastWorkerIterationAt = occurredAt;
+            _lastWorkerError = null;
+        }
+    }
+
+    public void MarkRecovery(DateTimeOffset occurredAt, int recoveredCount)
+    {
+        lock (_gate)
+        {
+            _lastRecoveryAt = occurredAt;
+            _lastRecoveredCount = Math.Max(0, recoveredCount);
+            _lastRecoveryError = null;
+        }
+    }
+
+    public void MarkWorkerError(DateTimeOffset occurredAt, string error)
+    {
+        lock (_gate)
+        {
+            _lastWorkerIterationAt = occurredAt;
+            _lastWorkerError = string.IsNullOrWhiteSpace(error) ? null : error.Trim();
+        }
+    }
+
+    public void MarkRecoveryError(DateTimeOffset occurredAt, string error)
+    {
+        lock (_gate)
+        {
+            _lastRecoveryAt = occurredAt;
+            _lastRecoveryError = string.IsNullOrWhiteSpace(error) ? null : error.Trim();
         }
     }
 

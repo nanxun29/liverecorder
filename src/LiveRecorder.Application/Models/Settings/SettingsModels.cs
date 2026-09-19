@@ -104,6 +104,10 @@ public class OpenListConnectionRequest
     public string Username { get; set; } = string.Empty;
 
     public string Password { get; set; } = string.Empty;
+
+    public string? SourcePath { get; set; }
+
+    public string? DestinationPath { get; set; }
 }
 
 public sealed class OpenListDirectoryRequest : OpenListConnectionRequest
@@ -132,6 +136,21 @@ public sealed class OpenListConnectionTestDto
     public bool Success { get; init; }
 
     public string? Version { get; init; }
+
+    public required string Message { get; init; }
+
+    public OpenListPathCheckDto? SourcePath { get; init; }
+
+    public OpenListPathCheckDto? DestinationPath { get; init; }
+}
+
+public sealed class OpenListPathCheckDto
+{
+    public required string Path { get; init; }
+
+    public bool Success { get; init; }
+
+    public bool CanWrite { get; init; }
 
     public required string Message { get; init; }
 }

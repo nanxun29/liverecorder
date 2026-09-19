@@ -253,6 +253,7 @@ builder.Services.AddHostedService(provider => provider.GetRequiredService<LiveRo
 builder.Services.AddHostedService<CleanupOperationBackgroundService>();
 builder.Services.AddHostedService<RetentionCleanupBackgroundService>();
 builder.Services.AddHostedService<OpenListUploadBackgroundService>();
+builder.Services.AddHostedService<OpenListAutomaticRecoveryBackgroundService>();
 builder.Services.AddHostedService<CompletionDispatchBackgroundService>();
 builder.Services.AddHostedService<SystemLogRetentionBackgroundService>();
 
@@ -338,18 +339,34 @@ app.MapGet("/api/operations/health", async (
     IOperationsMetricsRepository metricsRepository,
     ISystemSettingsService settingsService,
     IStorageGuardService storageGuardService,
+    OpenListUploadHealthState uploadHealthState,
     CancellationToken cancellationToken) =>
 {
     var metrics = await metricsRepository.GetAsync(cancellationToken);
     var settings = await settingsService.GetAsync(cancellationToken);
     var storage = storageGuardService.CheckCanStartOrResume(settings);
+    var uploadQueue = uploadHealthState.GetSnapshot();
+    var now = DateTimeOffset.UtcNow;
+    var monitorOpenList = settings.EnableFileUpload &&
+                          settings.EnableAutoUpload &&
+                          settings.UploadTarget == UploadTargetType.OpenList;
+    var workerHeartbeatStale = monitorOpenList &&
+                               uploadQueue.LastWorkerIterationAt.HasValue &&
+                               uploadQueue.LastWorkerIterationAt < now.AddMinutes(-5);
+    var recoveryHeartbeatStale = monitorOpenList &&
+                                 uploadQueue.LastRecoveryAt.HasValue &&
+                                 uploadQueue.LastRecoveryAt < now.AddMinutes(-5);
     var degraded = storage.Tier == StorageTier.Red ||
                    metrics.StalledUploadCount > 0 ||
-                   metrics.CleanupFailureCount > 0;
+                   metrics.CleanupFailureCount > 0 ||
+                   !string.IsNullOrWhiteSpace(uploadQueue.LastWorkerError) ||
+                   !string.IsNullOrWhiteSpace(uploadQueue.LastRecoveryError) ||
+                   workerHeartbeatStale ||
+                   recoveryHeartbeatStale;
     return Results.Ok(new
     {
         status = degraded ? "degraded" : "healthy",
-        timestamp = DateTimeOffset.UtcNow,
+        timestamp = now,
         storage = new
         {
             tier = storage.Tier.ToString(),
@@ -357,7 +374,8 @@ app.MapGet("/api/operations/health", async (
             storage.AvailableBytes,
             storage.Message
         },
-        operations = metrics
+        operations = metrics,
+        uploadQueue
     });
 });
 

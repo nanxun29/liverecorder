@@ -180,7 +180,9 @@ public sealed record OperationsMetricsSnapshot(
     DateTimeOffset? OldestTranscodeUpdatedAt,
     DateTimeOffset? OldestUploadProgressAt,
     int StalledUploadCount,
-    int CleanupFailureCount);
+    int CleanupFailureCount,
+    DateTimeOffset? OldestActionableUploadAt,
+    int PendingUploadRecoveryCount);
 
 public interface IUserAccountRepository
 {

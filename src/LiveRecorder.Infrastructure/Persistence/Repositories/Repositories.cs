@@ -171,7 +171,8 @@ public sealed class OperationsMetricsRepository : IOperationsMetricsRepository
 
     public async Task<OperationsMetricsSnapshot> GetAsync(CancellationToken cancellationToken = default)
     {
-        var stalledBefore = DateTimeOffset.UtcNow.Subtract(UploadStallThreshold);
+        var now = DateTimeOffset.UtcNow;
+        var stalledBefore = now.Subtract(UploadStallThreshold);
         var oldestTranscodeUpdatedAt = await _dbContext.RecordTasks
             .AsNoTracking()
             .Where(static task => task.Status == RecordTaskStatus.Processing)
@@ -183,8 +184,26 @@ public sealed class OperationsMetricsRepository : IOperationsMetricsRepository
             .Select(job => (DateTimeOffset?)(job.LastProgressAt ?? job.ExternalTaskStartedAt ?? job.UpdatedAt))
             .MinAsync(cancellationToken);
         var stalledUploadCount = await _dbContext.RecordUploadJobs.CountAsync(
-            job => job.Status == RecordArtifactUploadStatus.Uploading &&
+            job => (job.Status == RecordArtifactUploadStatus.Queued ||
+                    job.Status == RecordArtifactUploadStatus.Uploading ||
+                    (job.Status == RecordArtifactUploadStatus.WaitingRetry &&
+                     (!job.NextAttemptAt.HasValue || job.NextAttemptAt <= now))) &&
                    (job.LastProgressAt ?? job.ExternalTaskStartedAt ?? job.UpdatedAt) < stalledBefore,
+            cancellationToken);
+        var oldestActionableUploadAt = await _dbContext.RecordUploadJobs
+            .AsNoTracking()
+            .Where(job => job.Status == RecordArtifactUploadStatus.Queued ||
+                          job.Status == RecordArtifactUploadStatus.Uploading ||
+                          (job.Status == RecordArtifactUploadStatus.WaitingRetry &&
+                           (!job.NextAttemptAt.HasValue || job.NextAttemptAt <= now)))
+            .Select(job => (DateTimeOffset?)(job.LastProgressAt ?? job.ExternalTaskStartedAt ?? job.UpdatedAt))
+            .MinAsync(cancellationToken);
+        var pendingUploadRecoveryCount = await _dbContext.RecordTasks.CountAsync(
+            task => (task.Status == RecordTaskStatus.Completed || task.Status == RecordTaskStatus.Stopped) &&
+                    !task.IsHiddenArtifactSource &&
+                    task.Result != null &&
+                    task.Result.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
+                    task.Result.FilePath != string.Empty,
             cancellationToken);
         var cleanupFailureCount = await _dbContext.RecordUploadJobs.CountAsync(
             static job => job.Status == RecordArtifactUploadStatus.WaitingRetry &&
@@ -194,7 +213,9 @@ public sealed class OperationsMetricsRepository : IOperationsMetricsRepository
             oldestTranscodeUpdatedAt,
             oldestUploadProgressAt,
             stalledUploadCount,
-            cleanupFailureCount);
+            cleanupFailureCount,
+            oldestActionableUploadAt,
+            pendingUploadRecoveryCount);
     }
 }
 

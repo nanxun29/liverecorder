@@ -284,7 +284,7 @@ docker compose up -d
 
 - `dotnet build LiveRecorder.sln --no-restore -m:1`
 - `npm run build`（frontend 目录）
-- `npm run test:e2e`（frontend 目录，覆盖 1920 / 1366 / 1024 / 768 / 390）
+- `npm run test:e2e`（frontend 目录，覆盖 1920 / 1552 / 1366 / 1024 / 768 / 390）
 - Docker Compose 完整部署验证通过
 
 ## 后续规划

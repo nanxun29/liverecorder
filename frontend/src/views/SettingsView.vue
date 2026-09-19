@@ -53,6 +53,7 @@ const changingPassword = ref(false);
 const testingEmail = ref(false);
 const testingWebhook = ref(false);
 const testingOpenList = ref(false);
+const openListTestResult = ref<OpenListConnectionTestResult | null>(null);
 const openListDirectoryLoading = ref(false);
 const openListDirectoryDialogVisible = ref(false);
 const openListDirectoryPickerTarget = ref<"source" | "destination">("source");
@@ -568,7 +569,9 @@ function buildOpenListConnectionPayload() {
   return {
     baseUrl: form.openListUpload.baseUrl,
     username: form.openListUpload.username,
-    password: form.openListUpload.password
+    password: form.openListUpload.password,
+    sourcePath: form.openListUpload.sourcePath,
+    destinationPath: form.openListUpload.destinationPath
   };
 }
 
@@ -580,8 +583,10 @@ async function testOpenListConnection() {
       "/settings/openlist/test",
       buildOpenListConnectionPayload()
     );
+    openListTestResult.value = data;
     ElMessage[data.success ? "success" : "warning"](data.message);
   } catch (error) {
+    openListTestResult.value = null;
     ElMessage.error(getApiErrorMessage(error, "OpenList 连接测试失败"));
   } finally {
     testingOpenList.value = false;
@@ -1646,6 +1651,29 @@ onBeforeRouteLeave(async () => {
             <el-button :loading="testingOpenList" @click="testOpenListConnection">测试连接</el-button>
           </div>
 
+          <div
+            v-if="openListTestResult"
+            class="openlist-test-result"
+            :class="{ 'openlist-test-result--failed': !openListTestResult.success }"
+          >
+            <div class="openlist-test-result__summary">
+              <el-tag :type="openListTestResult.success ? 'success' : 'warning'">
+                {{ openListTestResult.success ? "配置可用" : "配置异常" }}
+              </el-tag>
+              <span>{{ openListTestResult.message }}</span>
+            </div>
+            <div v-if="openListTestResult.sourcePath" class="openlist-test-result__path">
+              <el-tag :type="openListTestResult.sourcePath.success ? 'success' : 'danger'" size="small">源目录</el-tag>
+              <code>{{ openListTestResult.sourcePath.path }}</code>
+              <span>{{ openListTestResult.sourcePath.message }}</span>
+            </div>
+            <div v-if="openListTestResult.destinationPath" class="openlist-test-result__path">
+              <el-tag :type="openListTestResult.destinationPath.success ? 'success' : 'danger'" size="small">目标目录</el-tag>
+              <code>{{ openListTestResult.destinationPath.path }}</code>
+              <span>{{ openListTestResult.destinationPath.message }}</span>
+            </div>
+          </div>
+
           <el-form label-position="top">
             <el-row :gutter="16">
               <el-col :span="12">
@@ -1965,6 +1993,14 @@ onBeforeRouteLeave(async () => {
                 </el-button>
               </div>
             </div>
+            <el-alert
+              v-if="form.enableFileUpload && form.enableAutoUpload && form.enableSegmentCompletedScript"
+              class="event-script-conflict-alert"
+              type="warning"
+              :closable="false"
+              show-icon
+              title="内置自动上传与分片完成脚本会独立执行。请勿在该脚本中重复实现上传，以免重复提交或因脚本故障干扰完成事件。"
+            />
             <el-form-item v-if="form.segmentCompletedScriptMode === 'path'" label="脚本路径">
               <el-input v-model="form.segmentCompletedScriptPath" placeholder="/app/scripts/segment-completed.sh" />
             </el-form-item>
@@ -2826,6 +2862,41 @@ onBeforeRouteLeave(async () => {
   font-size: 13px;
   line-height: 1.7;
   color: var(--text-secondary);
+}
+
+.openlist-test-result {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--success) 30%, var(--border-subtle));
+  border-radius: var(--radius-sm);
+  background: var(--success-soft);
+}
+
+.openlist-test-result--failed {
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--border-subtle));
+  background: var(--warning-soft);
+}
+
+.openlist-test-result__summary,
+.openlist-test-result__path {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.openlist-test-result__path code {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.event-script-conflict-alert {
+  margin-bottom: 16px;
 }
 
 .template-help {

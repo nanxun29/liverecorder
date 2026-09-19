@@ -170,14 +170,68 @@ public sealed class OpenListClient : IOpenListClient
             version = versionElement.GetString();
         }
 
+        var sourcePath = await TestDirectoryAsync(connection, connection.SourcePath, requireWrite: false, cancellationToken);
+        var destinationPath = await TestDirectoryAsync(connection, connection.DestinationPath, requireWrite: true, cancellationToken);
+        var success = (sourcePath?.Success ?? true) && (destinationPath?.Success ?? true);
+
         return new OpenListConnectionTestDto
         {
-            Success = true,
+            Success = success,
             Version = version,
-            Message = string.IsNullOrWhiteSpace(version)
-                ? "OpenList 连接和登录成功。"
-                : $"OpenList 连接和登录成功：{version}"
+            Message = success
+                ? (string.IsNullOrWhiteSpace(version)
+                    ? "OpenList 登录和目录检查成功。"
+                    : $"OpenList 登录和目录检查成功：{version}")
+                : "OpenList 登录成功，但一个或多个配置目录不可用。",
+            SourcePath = sourcePath,
+            DestinationPath = destinationPath
         };
+    }
+
+    private async Task<OpenListPathCheckDto?> TestDirectoryAsync(
+        OpenListConnectionRequest connection,
+        string? path,
+        bool requireWrite,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var normalizedPath = NormalizePath(path);
+        try
+        {
+            var directory = await ListDirectoriesAsync(
+                new OpenListDirectoryRequest
+                {
+                    BaseUrl = connection.BaseUrl,
+                    Username = connection.Username,
+                    Password = connection.Password,
+                    Path = normalizedPath
+                },
+                cancellationToken);
+            var success = !requireWrite || directory.CanWrite;
+            return new OpenListPathCheckDto
+            {
+                Path = normalizedPath,
+                Success = success,
+                CanWrite = directory.CanWrite,
+                Message = success
+                    ? (requireWrite ? "目录可访问且允许写入。" : "目录可访问。")
+                    : "目录可访问，但 OpenList 未授予写入权限。"
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return new OpenListPathCheckDto
+            {
+                Path = normalizedPath,
+                Success = false,
+                CanWrite = false,
+                Message = ex.Message
+            };
+        }
     }
 
     public async Task<OpenListDirectoryListDto> ListDirectoriesAsync(
