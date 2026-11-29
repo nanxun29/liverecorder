@@ -140,10 +140,10 @@ jobs:
         run: |
           ref="$IMAGE:candidate-$GITHUB_RUN_ID-$ARCH"
           for attempt in 1 2 3; do
-            if timeout 45m docker push "$ref"; then
+            if docker push "$ref"; then
               exit 0
             fi
-            echo "Push attempt $attempt failed or timed out; retrying with existing remote layers."
+            echo "Push attempt $attempt failed; retrying with existing remote layers."
             sleep 10
           done
           exit 1
