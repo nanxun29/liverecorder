@@ -1,11 +1,19 @@
-ARG DOTNET_SDK_IMAGE=mcr.m.daocloud.io/dotnet/sdk:8.0-bookworm-slim
-ARG DOTNET_RUNTIME_IMAGE=mcr.m.daocloud.io/dotnet/aspnet:8.0-bookworm-slim
+ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
+ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:8.0-bookworm-slim
+ARG NODE_IMAGE=node:22-bookworm-slim
+
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS frontend
+WORKDIR /frontend
+COPY frontend/package*.json frontend/.npmrc ./
+RUN npm ci --registry=https://registry.npmjs.org
+COPY frontend/ ./
+ENV VITE_API_BASE_URL=/api
+RUN npm run build
 
 FROM --platform=$BUILDPLATFORM ${DOTNET_SDK_IMAGE} AS build
 WORKDIR /src
 
-# Keep proxy settings available for any package endpoint fallback. The primary
-# NuGet source is pinned to the domestic mirror in the repository NuGet.config.
+# Keep optional proxy settings available for package downloads.
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
@@ -52,11 +60,7 @@ RUN --mount=type=cache,id=liverecorder-nuget,target=/root/.nuget/packages,sharin
 
 FROM ${DOTNET_RUNTIME_IMAGE} AS runtime
 
-RUN sed -i \
-      -e 's|http://deb.debian.org|https://mirrors.huaweicloud.com|g' \
-      -e 's|https://deb.debian.org|https://mirrors.huaweicloud.com|g' \
-      /etc/apt/sources.list.d/debian.sources \
-    && apt-get update -o Acquire::ForceIPv4=true -o Acquire::Retries=5 \
+RUN apt-get update -o Acquire::ForceIPv4=true -o Acquire::Retries=5 \
     && apt-get install -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -y --no-install-recommends ffmpeg nodejs ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
 
@@ -67,6 +71,7 @@ ENV ASPNETCORE_ENVIRONMENT=Production
 ENV ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=live_recorder;Username=postgres;Password=postgres
 
 COPY --from=build /app/publish ./
+COPY --from=frontend /frontend/dist ./wwwroot
 
 RUN mkdir -p /app/data /app/records
 

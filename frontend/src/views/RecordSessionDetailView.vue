@@ -3,12 +3,13 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import apiClient, { getApiErrorMessage, buildApiUrl } from "@/api/client";
+import { useJobSubmission } from "@/composables/useJobSubmission";
 import { useDanmakuPlayer } from "@/composables/useDanmakuPlayer";
 import { useViewport } from "@/composables/useViewport";
 import DanmakuPlayer from "@/components/player/DanmakuPlayer.vue";
 import PlatformMark from "@/components/ui/PlatformMark.vue";
 import type {
-  RecordArtifactUploadBatchResult,
+  RecordArtifactUploadItemResult,
   RecordPreviewTicket,
   RecordSessionDetail,
   RecordSessionTimelineEvent,
@@ -31,6 +32,7 @@ const props = defineProps<{
 
 const router = useRouter();
 const { isMobile } = useViewport();
+const { submitJob } = useJobSubmission();
 
 // Danmaku replay dialog
 const { danmakuEvents: replayDanmakuEvents, loading: danmakuLoading, error: danmakuError, loadTaskDanmaku, clear: clearDanmaku } = useDanmakuPlayer();
@@ -112,13 +114,12 @@ async function uploadSessionArtifacts() {
   uploadLoading.value = true;
 
   try {
-    const { data } = await apiClient.post<RecordArtifactUploadBatchResult>(`/record-sessions/${props.id}/upload`);
-    const queued = data.items.some(item => item.uploadStatus === 4 || item.uploadStatus === 5);
-    const message = `${queued ? "会话上传已加入队列" : "会话上传完成"}：已受理 ${data.successCount}，失败 ${data.failedCount}。`;
-    ElMessage[data.failedCount === 0 ? "success" : "warning"](message);
-    await loadDetail();
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "会话上传失败，请稍后重试。"));
+    await submitJob(`/record-sessions/${props.id}/upload`, undefined, {
+      successMessage: "会话上传已提交到后台，可在进度卡片中查看或取消。",
+      onSettled: () => {
+        void loadDetail();
+      }
+    });
   } finally {
     uploadLoading.value = false;
   }

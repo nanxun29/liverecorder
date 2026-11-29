@@ -8,6 +8,7 @@ import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
 import PlatformMark from "@/components/ui/PlatformMark.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
+import { useJobSubmission } from "@/composables/useJobSubmission";
 import { useViewport } from "@/composables/useViewport";
 import type {
   RecordArtifactUploadBatchResult,
@@ -23,6 +24,7 @@ import {
 
 const router = useRouter();
 const { isWideDesktop } = useViewport();
+const { submitJob } = useJobSubmission();
 const initialLoading = ref(false);
 const refreshing = ref(false);
 const loadError = ref("");
@@ -184,11 +186,12 @@ async function uploadTask(task: UploadTaskItem) {
     const endpoint = retrying
       ? `/record-tasks/${task.recordTaskId}/upload/retry`
       : `/record-tasks/${task.recordTaskId}/upload`;
-    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(endpoint);
-    ElMessage[data.success ? "success" : "warning"](data.message);
-    await loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "上传失败，请稍后重试。"));
+    await submitJob(endpoint, undefined, {
+      successMessage: "上传已提交到后台，可在进度卡片中查看或取消。",
+      onSettled: () => {
+        void loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
+      }
+    });
   } finally {
     uploadingTaskId.value = null;
   }
@@ -214,14 +217,19 @@ async function retryAllFailed() {
 
   try {
     const status = [2, 5].includes(uploadStatusFilter.value ?? -1) ? uploadStatusFilter.value : null;
-    const { data } = await apiClient.post<RecordArtifactUploadBatchResult>("/record-tasks/upload/retry", {
-      uploadStatus: status,
-      query: taskSearch.value.trim() || null
-    });
-    ElMessage[data.successCount > 0 ? "success" : "warning"](
-      `重试请求已处理：已受理 ${data.successCount}，失败 ${data.failedCount}。`
+    await submitJob(
+      "/record-tasks/upload/retry",
+      {
+        uploadStatus: status,
+        query: taskSearch.value.trim() || null
+      },
+      {
+        successMessage: "批量重试已提交到后台，可在进度卡片中查看或取消。",
+        onSettled: () => {
+          void loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
+        }
+      }
     );
-    await loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
   } finally {
     retryingFailed.value = false;
   }
@@ -235,25 +243,25 @@ async function uploadAllPending() {
   }
 
   uploadingAllPending.value = true;
-  let successCount = 0;
-  let failCount = 0;
+  let submittedCount = 0;
 
   try {
+    // Each item becomes its own cancellable background job instead of one long blocking loop.
     for (const item of pendingItems) {
-      try {
-        const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${item.recordTaskId}/upload`);
-        if (data.success) {
-          successCount++;
-        } else {
-          failCount++;
+      const job = await submitJob(`/record-tasks/${item.recordTaskId}/upload`, undefined, {
+        successMessage: "启动成功",
+        onSettled: () => {
+          void loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
         }
-      } catch {
-        failCount++;
+      });
+
+      if (job) {
+        submittedCount++;
       }
     }
 
-    ElMessage[successCount > 0 ? "success" : "warning"](
-      `批量上传请求已处理：已受理 ${successCount}，失败 ${failCount}。`
+    ElMessage[submittedCount > 0 ? "success" : "warning"](
+      `批量上传已提交 ${submittedCount}/${pendingItems.length} 个后台任务，可在进度卡片中逐个取消。`
     );
     await loadUploadStatus({ cancelPrevious: true, preserveScroll: true });
   } finally {

@@ -8,6 +8,7 @@ import MetricCard from "@/components/ui/MetricCard.vue";
 import PlatformMark from "@/components/ui/PlatformMark.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import StorageCapacity from "@/components/ui/StorageCapacity.vue";
+import { useJobSubmission } from "@/composables/useJobSubmission";
 import { useViewport } from "@/composables/useViewport";
 import type {
   RecoverableFinalization,
@@ -20,6 +21,7 @@ import type {
 import { autoStartDecisionLabelMap, formatAutoStartDecisionSummary, taskStatusLabelMap } from "@/types";
 import { RefreshRight, VideoCamera } from "@element-plus/icons-vue";
 
+const { submitJob } = useJobSubmission();
 const loading = ref(false);
 const retryAllLoading = ref(false);
 const resumeAllLoading = ref(false);
@@ -129,13 +131,12 @@ async function acceptRecordingArtifact(item: RecordingFailureItem) {
 async function repairRecordingArtifact(item: RecordingFailureItem) {
   runningKey.value = `repair:${item.recordTaskId}`;
   try {
-    const { data } = await apiClient.post<RecoveryActionResult>(
-      `/recovery/recording-failures/${item.recordTaskId}/repair`
-    );
-    showActionResult(data);
-    await loadRecordingFailures();
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "无法启动非破坏修复。"));
+    await submitJob(`/recovery/recording-failures/${item.recordTaskId}/repair`, undefined, {
+      successMessage: "非破坏修复已提交到后台，可在进度卡片中取消。",
+      onSettled: () => {
+        void loadRecordingFailures();
+      }
+    });
   } finally {
     runningKey.value = "";
   }
@@ -148,6 +149,8 @@ async function retryLiveRoom(liveRoomId: string) {
     const { data } = await apiClient.post<RecoveryActionResult>(`/recovery/live-rooms/${liveRoomId}/retry`);
     showActionResult(data);
     await loadOverview();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "重试开录失败，请稍后重试。"));
   } finally {
     runningKey.value = "";
   }
@@ -157,9 +160,12 @@ async function retryAllLiveRooms() {
   retryAllLoading.value = true;
 
   try {
-    const { data } = await apiClient.post<RecoveryActionResult>("/recovery/live-rooms/retry-all");
-    showActionResult(data);
-    await loadOverview();
+    await submitJob("/recovery/live-rooms/retry-all", undefined, {
+      successMessage: "批量重试开录已提交到后台，可在进度卡片中查看或取消。",
+      onSettled: () => {
+        void loadOverview();
+      }
+    });
   } finally {
     retryAllLoading.value = false;
   }
@@ -169,9 +175,12 @@ async function resumeFinalization(recordTaskId: string) {
   runningKey.value = `resume:${recordTaskId}`;
 
   try {
-    const { data } = await apiClient.post<RecoveryActionResult>(`/recovery/finalizations/${recordTaskId}/resume`);
-    showActionResult(data);
-    await loadOverview();
+    await submitJob(`/recovery/finalizations/${recordTaskId}/resume`, undefined, {
+      successMessage: "恢复转码已提交到后台。",
+      onSettled: () => {
+        void loadOverview();
+      }
+    });
   } finally {
     runningKey.value = "";
   }
@@ -181,9 +190,12 @@ async function resumeAllFinalizations() {
   resumeAllLoading.value = true;
 
   try {
-    const { data } = await apiClient.post<RecoveryActionResult>("/recovery/finalizations/resume-all");
-    showActionResult(data);
-    await loadOverview();
+    await submitJob("/recovery/finalizations/resume-all", undefined, {
+      successMessage: "批量恢复转码已提交到后台，可在进度卡片中查看或取消。",
+      onSettled: () => {
+        void loadOverview();
+      }
+    });
   } finally {
     resumeAllLoading.value = false;
   }

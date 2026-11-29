@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onMounted, reactive, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { ArrowRight, Lock, Monitor, Moon, Sunny, User, VideoCamera } from "@element-plus/icons-vue";
-import { getApiErrorMessage, isBackendUnavailableError } from "@/api/client";
+import apiClient, { getApiErrorMessage, isBackendUnavailableError } from "@/api/client";
 import { useBackendStatus } from "@/composables/useBackendStatus";
 import { useUiPreferences } from "@/composables/useUiPreferences";
 import { useAuthStore } from "@/stores/auth";
+import type { OAuthProviderInfo } from "@/types";
 
 const router = useRouter();
+const route = useRoute();
 const authStore = useAuthStore();
 const loading = ref(false);
+const ssoLoading = ref(false);
+const provider = ref<OAuthProviderInfo | null>(null);
 const { backendUnavailable, backendMessage } = useBackendStatus();
 const { themeMode } = useUiPreferences();
 
@@ -18,6 +22,13 @@ const form = reactive({
   username: "admin",
   password: "",
   rememberMe: false
+});
+
+const ssoEnabled = computed(() => Boolean(provider.value?.enabled));
+const localLoginEnabled = computed(() => provider.value?.allowLocalPasswordLogin ?? true);
+const returnUrl = computed(() => {
+  const value = route.query.returnUrl?.toString() ?? "";
+  return value.startsWith("/") ? value : "";
 });
 
 const currentThemeIcon = computed(() => {
@@ -32,18 +43,49 @@ const currentThemeIcon = computed(() => {
   return Monitor;
 });
 
+function buildSsoUrl() {
+  const params = new URLSearchParams();
+  if (returnUrl.value) {
+    params.set("returnUrl", returnUrl.value);
+  }
+
+  if (form.rememberMe) {
+    params.set("rememberMe", "true");
+  }
+
+  const query = params.toString();
+  return `/api/auth/oauth/start${query ? `?${query}` : ""}`;
+}
+
+function startSso() {
+  ssoLoading.value = true;
+  window.location.href = buildSsoUrl();
+}
+
+onMounted(async () => {
+  try {
+    const { data } = await apiClient.get<OAuthProviderInfo>("/auth/oauth/provider");
+    provider.value = data;
+    if (data.enabled && data.autoRedirect) {
+      startSso();
+    }
+  } catch {
+    provider.value = null;
+  }
+});
+
 async function handleLogin() {
   loading.value = true;
 
   try {
     await authStore.login(form.username, form.password, form.rememberMe);
     ElMessage.success("登录成功");
-    await router.push({ name: "dashboard" });
+    await router.push(returnUrl.value || { name: "dashboard" });
   } catch (error) {
     ElMessage.error(
       isBackendUnavailableError(error)
         ? getApiErrorMessage(error)
-        : "登录失败，请检查账号和密码"
+        : getApiErrorMessage(error, "登录失败，请检查账号和密码")
     );
   } finally {
     loading.value = false;
@@ -95,7 +137,32 @@ async function handleLogin() {
           :description="backendMessage"
         />
 
-        <el-form label-position="top" class="login-form" autocomplete="on" @submit.prevent="handleLogin">
+        <el-alert
+          v-if="provider?.misconfigured"
+          class="login-panel__alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="单点登录配置不完整"
+          :description="provider.misconfiguredReason ?? '请联系管理员检查单点登录设置。'"
+        />
+
+        <template v-if="ssoEnabled">
+          <el-button
+            class="login-form__submit"
+            type="primary"
+            plain
+            :loading="ssoLoading"
+            @click="startSso"
+          >
+            使用 {{ provider?.displayName || "单点登录" }} 登录
+          </el-button>
+          <div v-if="localLoginEnabled" class="login-panel__divider">
+            <span>或使用本地账号</span>
+          </div>
+        </template>
+
+        <el-form v-if="localLoginEnabled" label-position="top" class="login-form" autocomplete="on" @submit.prevent="handleLogin">
           <el-form-item label="用户名">
             <el-input
               v-model="form.username"
@@ -158,6 +225,9 @@ async function handleLogin() {
 .login-panel__theme-select { width: 122px; }
 .login-panel__alert { margin-bottom: 18px; }
 .login-form__submit { width: 100%; margin-top: 8px; }
+.login-panel__divider { display: flex; align-items: center; gap: 12px; margin: 18px 0 6px; color: var(--text-muted); font-size: 12px; }
+.login-panel__divider::before,
+.login-panel__divider::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
 :global(html[data-theme="dark"]) .login-brand { background: radial-gradient(circle at 12% 8%, rgba(58,112,220,.22), transparent 34%), radial-gradient(circle at 92% 88%, rgba(119,88,207,.19), transparent 36%), linear-gradient(145deg, #111d30, #172235 58%, #1c223b); }
 @media (max-width: 900px) {
   .login-screen { grid-template-columns: 1fr; min-height: 100dvh; }

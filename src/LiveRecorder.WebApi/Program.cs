@@ -4,6 +4,7 @@ using System.Security.Authentication;
 using LiveRecorder.Application.Abstractions.Auth;
 using LiveRecorder.Application.Abstractions.Logging;
 using LiveRecorder.Application.Abstractions.Notifications;
+using LiveRecorder.Application.Abstractions.Operations;
 using LiveRecorder.Application.Abstractions.Persistence;
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Application.Abstractions.Recording;
@@ -31,6 +32,9 @@ using LiveRecorder.Infrastructure.Platforms.Twitch;
 using LiveRecorder.Infrastructure.Platforms.Xiaohongshu;
 using LiveRecorder.Infrastructure.Platforms.YouTube;
 using LiveRecorder.Infrastructure.Services;
+using LiveRecorder.Infrastructure.Security;
+using LiveRecorder.Infrastructure.Services.Operations;
+using LiveRecorder.Infrastructure.Services.Operations.Handlers;
 using LiveRecorder.WebApi.Middleware;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -141,6 +145,23 @@ builder.Services.AddHttpClient("openlist", client =>
     UseCookies = false
 });
 
+// OIDC discovery / token / userinfo calls. Redirects are never followed automatically so a malicious
+// endpoint cannot turn the token exchange into an open redirect.
+builder.Services.AddHttpClient("oauth", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestVersion = HttpVersion.Version11;
+    client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+})
+.ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+{
+    AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    AllowAutoRedirect = false,
+    ConnectTimeout = TimeSpan.FromSeconds(10),
+    UseCookies = false
+});
+
 var defaultConnection = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is required.");
 
@@ -194,6 +215,8 @@ builder.Services.AddScoped<IEmailNotificationService, EmailNotificationService>(
 builder.Services.AddScoped<IWebhookNotificationService, WebhookNotificationService>();
 builder.Services.AddScoped<IEventScriptService, EventScriptService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IOAuthService, OAuthService>();
+builder.Services.AddSingleton<IOAuthStateStore, OAuthStateStore>();
 builder.Services.AddScoped<LiveRoomService>();
 builder.Services.AddScoped<LiveRoomStatusService>();
 builder.Services.AddScoped<LiveRoomRecordingSettingsResolver>();
@@ -221,6 +244,26 @@ builder.Services.AddScoped<IVideoMetadataService, FfmpegVideoMetadataService>();
 builder.Services.AddScoped<BandwidthStatisticsService>();
 builder.Services.AddScoped<DatabaseInitializer>();
 builder.Services.AddScoped<SqliteToPostgresMigrationService>();
+
+// ── Background operation jobs (cancellable, never block a request) ────
+builder.Services.AddSingleton<OperationCancellationRegistry>();
+builder.Services.AddSingleton<OperationJobBroadcaster>();
+builder.Services.AddScoped<OperationJobCoordinator>();
+builder.Services.AddScoped<DailyReviewPushService>();
+builder.Services.AddScoped<IOperationJobHandler, LiveRoomImportOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecordTaskDeleteOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecordTaskDeleteMissingFilesOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecordTaskTranscodeOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecordTaskEventScriptOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecoveryRetryLiveRoomsOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecoveryResumeFinalizationsOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecoveryResumeFinalizationOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecoveryRepairArtifactOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, MediaTranscodeOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, UploadSessionOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, UploadTaskOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, UploadRetryMatchingOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, DailyReportPushOperationHandler>();
 
 builder.Services.AddSingleton<BilibiliWbiSigner>();
 builder.Services.AddScoped<BilibiliHttpClient>();
@@ -252,6 +295,7 @@ builder.Services.AddSingleton<ILiveRoomPollingSignal>(provider => provider.GetRe
 builder.Services.AddHostedService<FfmpegShutdownHostedService>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<LiveRoomPollingBackgroundService>());
 builder.Services.AddHostedService<CleanupOperationBackgroundService>();
+builder.Services.AddHostedService<OperationJobBackgroundService>();
 builder.Services.AddHostedService<RetentionCleanupBackgroundService>();
 builder.Services.AddHostedService<OpenListUploadBackgroundService>();
 builder.Services.AddHostedService<OpenListAutomaticRecoveryBackgroundService>();

@@ -39,6 +39,7 @@ public sealed partial class FfmpegService : IFfmpegService
     private readonly ConcurrentDictionary<Guid, SessionTransitionRuntime> _sessionTransitions = new();
     private readonly ConcurrentDictionary<Guid, PostProcessRuntimeEntry> _postProcessStates = new();
     private readonly ConcurrentDictionary<Guid, Process> _postProcessProcesses = new();
+    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _postProcessCancellations = new();
     private readonly ConcurrentDictionary<Guid, RoomStartupFailureState> _roomStartupFailureStates = new();
     private readonly ConcurrentDictionary<Guid, RoomStartupFailureState> _roomRuntimeFailureStates = new();
     private readonly SemaphoreSlim _recoveryEncoderProbeGate = new(1, 1);
@@ -997,6 +998,37 @@ public sealed partial class FfmpegService : IFfmpegService
 
     public async Task<bool> StartManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
     {
+        if (!await TryPrepareManualFinalizeTaskAsync(recordTaskId, cancellationToken))
+        {
+            return false;
+        }
+
+        _ = Task.Run(
+            async () => await RunManualFinalizeTaskAsync(recordTaskId, _shutdownCts.Token),
+            CancellationToken.None);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Awaitable, cancellable manual MP4 finalization used by the operation job runner. Unlike
+    /// <see cref="StartManualFinalizeTaskAsync"/> it reports the real outcome and honours the supplied
+    /// token (a cancel kills the ffmpeg process and leaves the task retryable).
+    /// </summary>
+    public async Task<bool> ExecuteManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
+    {
+        if (!await TryPrepareManualFinalizeTaskAsync(recordTaskId, cancellationToken))
+        {
+            return false;
+        }
+
+        using var registration = RegisterPostProcessCancellation(recordTaskId, cancellationToken);
+        await RunManualFinalizeTaskAsync(recordTaskId, registration.Token);
+        return true;
+    }
+
+    private async Task<bool> TryPrepareManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken)
+    {
         if (_postProcessStates.ContainsKey(recordTaskId))
         {
             return false;
@@ -1039,16 +1071,102 @@ public sealed partial class FfmpegService : IFfmpegService
             null,
             $"Manual MP4 finalization queued for {Path.GetFileName(recordTask.OutputFilePath)}");
 
-        _ = Task.Run(
-            async () => await RunManualFinalizeTaskAsync(recordTask.Id),
-            CancellationToken.None);
-
         return true;
     }
 
     public async Task<TranscodeMediaFileResultDto> StartManualFinalizeFileAsync(
         string sourceFilePath,
         CancellationToken cancellationToken = default)
+    {
+        var validation = ValidateTranscodeFileRequest(sourceFilePath);
+        if (validation is not null)
+        {
+            return validation;
+        }
+
+        var absoluteSourcePath = NormalizeAbsolutePath(sourceFilePath);
+        var absoluteTargetPath = Path.ChangeExtension(absoluteSourcePath, ".mp4");
+
+        using var settingsScope = _serviceScopeFactory.CreateScope();
+        var settingsService = settingsScope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
+        var settings = await settingsService.GetAsync(cancellationToken);
+
+        var syntheticSessionId = Guid.NewGuid();
+        var syntheticTaskId = Guid.NewGuid();
+        SetPostProcessState(
+            syntheticSessionId,
+            syntheticTaskId,
+            "Queued",
+            null,
+            $"Manual file transcode queued for {Path.GetFileName(absoluteSourcePath)}");
+
+        _ = Task.Run(
+            async () => await RunManualFinalizeFileCoreAsync(
+                absoluteSourcePath,
+                absoluteTargetPath,
+                syntheticSessionId,
+                syntheticTaskId,
+                settings.FfmpegPath,
+                settings.MaxConcurrentFfmpegTranscodeTasks,
+                settings.Mp4FinalizeTimeoutMinutes,
+                onProgress: null,
+                _shutdownCts.Token),
+            CancellationToken.None);
+
+        return new TranscodeMediaFileResultDto
+        {
+            Success = true,
+            Message = "Manual file transcode started. Refresh later to verify the output file.",
+            SourcePath = absoluteSourcePath,
+            OutputPath = absoluteTargetPath
+        };
+    }
+
+    /// <summary>
+    /// Awaitable, cancellable version of <see cref="StartManualFinalizeFileAsync"/> for the operation
+    /// job runner: reports real progress and stops the ffmpeg process when cancelled.
+    /// </summary>
+    public async Task<TranscodeMediaFileResultDto> ExecuteManualFinalizeFileAsync(
+        string sourceFilePath,
+        Action<double?, string?>? onProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var validation = ValidateTranscodeFileRequest(sourceFilePath);
+        if (validation is not null)
+        {
+            return validation;
+        }
+
+        var absoluteSourcePath = NormalizeAbsolutePath(sourceFilePath);
+        var absoluteTargetPath = Path.ChangeExtension(absoluteSourcePath, ".mp4");
+
+        using var settingsScope = _serviceScopeFactory.CreateScope();
+        var settingsService = settingsScope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
+        var settings = await settingsService.GetAsync(cancellationToken);
+
+        var syntheticSessionId = Guid.NewGuid();
+        var syntheticTaskId = Guid.NewGuid();
+        SetPostProcessState(
+            syntheticSessionId,
+            syntheticTaskId,
+            "Queued",
+            null,
+            $"Manual file transcode queued for {Path.GetFileName(absoluteSourcePath)}");
+
+        using var registration = RegisterPostProcessCancellation(syntheticTaskId, cancellationToken);
+        return await RunManualFinalizeFileCoreAsync(
+            absoluteSourcePath,
+            absoluteTargetPath,
+            syntheticSessionId,
+            syntheticTaskId,
+            settings.FfmpegPath,
+            settings.MaxConcurrentFfmpegTranscodeTasks,
+            settings.Mp4FinalizeTimeoutMinutes,
+            onProgress,
+            registration.Token);
+    }
+
+    private TranscodeMediaFileResultDto? ValidateTranscodeFileRequest(string sourceFilePath)
     {
         if (string.IsNullOrWhiteSpace(sourceFilePath))
         {
@@ -1092,81 +1210,120 @@ public sealed partial class FfmpegService : IFfmpegService
             };
         }
 
-        using var settingsScope = _serviceScopeFactory.CreateScope();
-        var settingsService = settingsScope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
-        var settings = await settingsService.GetAsync(cancellationToken);
+        return null;
+    }
 
-        var syntheticSessionId = Guid.NewGuid();
-        var syntheticTaskId = Guid.NewGuid();
-        SetPostProcessState(
-            syntheticSessionId,
-            syntheticTaskId,
-            "Queued",
-            null,
-            $"Manual file transcode queued for {Path.GetFileName(absoluteSourcePath)}");
-
-        _ = Task.Run(async () =>
+    private async Task<TranscodeMediaFileResultDto> RunManualFinalizeFileCoreAsync(
+        string absoluteSourcePath,
+        string absoluteTargetPath,
+        Guid syntheticSessionId,
+        Guid syntheticTaskId,
+        string ffmpegPath,
+        int maxConcurrentTranscodeTasks,
+        int mp4FinalizeTimeoutMinutes,
+        Action<double?, string?>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        try
         {
-            try
-            {
-                var result = await TryFinalizeMp4Async(
-                    settings.FfmpegPath,
-                    settings.MaxConcurrentFfmpegTranscodeTasks,
-                    settings.Mp4FinalizeTimeoutMinutes,
-                    syntheticSessionId,
-                    syntheticTaskId,
-                    [absoluteSourcePath],
-                    absoluteTargetPath,
-                    expectedDurationSeconds: null,
-                    segmentsManifestPath: null,
-                    CancellationToken.None);
+            var result = await TryFinalizeMp4Async(
+                ffmpegPath,
+                maxConcurrentTranscodeTasks,
+                mp4FinalizeTimeoutMinutes,
+                syntheticSessionId,
+                syntheticTaskId,
+                [absoluteSourcePath],
+                absoluteTargetPath,
+                expectedDurationSeconds: null,
+                segmentsManifestPath: null,
+                cancellationToken,
+                onProgress);
 
-                using var scope = _serviceScopeFactory.CreateScope();
-                var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
+            using var scope = _serviceScopeFactory.CreateScope();
+            var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
 
-                if (string.IsNullOrWhiteSpace(result.ErrorMessage))
-                {
-                    await logService.WriteAsync(
-                        Domain.Enums.SystemLogLevel.Info,
-                        "FFmpeg",
-                        "Manual file transcode completed.",
-                        $"source={absoluteSourcePath}; output={result.OutputPath}",
-                        cancellationToken: CancellationToken.None);
-                }
-                else
-                {
-                    await logService.WriteAsync(
-                        Domain.Enums.SystemLogLevel.Warning,
-                        "FFmpeg",
-                        "Manual file transcode failed.",
-                        $"source={absoluteSourcePath}; output={result.OutputPath}; error={result.ErrorMessage}",
-                        cancellationToken: CancellationToken.None);
-                }
-            }
-            catch (Exception ex)
+            if (IsCancelledFinalizeError(result.ErrorMessage))
             {
-                using var scope = _serviceScopeFactory.CreateScope();
-                var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
                 await logService.WriteAsync(
-                    Domain.Enums.SystemLogLevel.Error,
+                    Domain.Enums.SystemLogLevel.Warning,
                     "FFmpeg",
-                    "Manual file transcode crashed.",
-                    $"source={absoluteSourcePath}; output={absoluteTargetPath}; error={ex}",
+                    "Manual file transcode was cancelled by the user.",
+                    $"source={absoluteSourcePath}; output={absoluteTargetPath}",
                     cancellationToken: CancellationToken.None);
+                return new TranscodeMediaFileResultDto
+                {
+                    Success = false,
+                    Cancelled = true,
+                    Message = "转码已取消。",
+                    SourcePath = absoluteSourcePath,
+                    OutputPath = absoluteTargetPath
+                };
             }
-            finally
-            {
-                ClearPostProcessState(syntheticTaskId);
-            }
-        }, CancellationToken.None);
 
-        return new TranscodeMediaFileResultDto
+            if (string.IsNullOrWhiteSpace(result.ErrorMessage))
+            {
+                await logService.WriteAsync(
+                    Domain.Enums.SystemLogLevel.Info,
+                    "FFmpeg",
+                    "Manual file transcode completed.",
+                    $"source={absoluteSourcePath}; output={result.OutputPath}",
+                    cancellationToken: CancellationToken.None);
+                return new TranscodeMediaFileResultDto
+                {
+                    Success = true,
+                    Message = "转码已完成。",
+                    SourcePath = absoluteSourcePath,
+                    OutputPath = result.OutputPath
+                };
+            }
+
+            await logService.WriteAsync(
+                Domain.Enums.SystemLogLevel.Warning,
+                "FFmpeg",
+                "Manual file transcode failed.",
+                $"source={absoluteSourcePath}; output={result.OutputPath}; error={result.ErrorMessage}",
+                cancellationToken: CancellationToken.None);
+            return new TranscodeMediaFileResultDto
+            {
+                Success = false,
+                Message = result.ErrorMessage,
+                SourcePath = absoluteSourcePath,
+                OutputPath = result.OutputPath
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Success = true,
-            Message = "Manual file transcode started. Refresh later to verify the output file.",
-            SourcePath = absoluteSourcePath,
-            OutputPath = absoluteTargetPath
-        };
+            return new TranscodeMediaFileResultDto
+            {
+                Success = false,
+                Cancelled = true,
+                Message = "转码已取消。",
+                SourcePath = absoluteSourcePath,
+                OutputPath = absoluteTargetPath
+            };
+        }
+        catch (Exception ex)
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
+            await logService.WriteAsync(
+                Domain.Enums.SystemLogLevel.Error,
+                "FFmpeg",
+                "Manual file transcode crashed.",
+                $"source={absoluteSourcePath}; output={absoluteTargetPath}; error={ex}",
+                cancellationToken: CancellationToken.None);
+            return new TranscodeMediaFileResultDto
+            {
+                Success = false,
+                Message = ex.Message,
+                SourcePath = absoluteSourcePath,
+                OutputPath = absoluteTargetPath
+            };
+        }
+        finally
+        {
+            ClearPostProcessState(syntheticTaskId);
+        }
     }
 
     public async Task<int> ResumePausedFinalizationsAsync(CancellationToken cancellationToken = default)
@@ -1315,6 +1472,36 @@ public sealed partial class FfmpegService : IFfmpegService
         Guid recordTaskId,
         CancellationToken cancellationToken = default)
     {
+        if (!await TryPrepareArtifactRepairAsync(recordTaskId, cancellationToken))
+        {
+            return false;
+        }
+
+        _ = Task.Run(
+            async () => await RunArtifactRepairAsync(recordTaskId, _shutdownCts.Token),
+            CancellationToken.None);
+        return true;
+    }
+
+    /// <summary>
+    /// Awaitable, cancellable artifact repair for the operation job runner. On cancel the task is put
+    /// back into the repairable state instead of being reported as a failure.
+    /// </summary>
+    public async Task<bool> ExecuteArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
+    {
+        if (!await TryPrepareArtifactRepairAsync(recordTaskId, cancellationToken))
+        {
+            return false;
+        }
+
+        using var registration = RegisterPostProcessCancellation(recordTaskId, cancellationToken);
+        await RunArtifactRepairAsync(recordTaskId, registration.Token);
+        return true;
+    }
+
+    /// <summary>Validates and claims an artifact repair, marking the task as Processing.</summary>
+    private async Task<bool> TryPrepareArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken)
+    {
         if (_postProcessStates.ContainsKey(recordTaskId))
         {
             return false;
@@ -1376,9 +1563,6 @@ public sealed partial class FfmpegService : IFfmpegService
             throw;
         }
 
-        _ = Task.Run(
-            async () => await RunArtifactRepairAsync(recordTaskId),
-            CancellationToken.None);
         return true;
     }
 
@@ -1408,7 +1592,7 @@ public sealed partial class FfmpegService : IFfmpegService
         return started;
     }
 
-    private async Task RunArtifactRepairAsync(Guid recordTaskId)
+    private async Task RunArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -1420,7 +1604,7 @@ public sealed partial class FfmpegService : IFfmpegService
                 .Include(static item => item.RecordSession)
                 .ThenInclude(static item => item!.RecordTasks)
                 .Include(static item => item.Result)
-                .FirstOrDefaultAsync(item => item.Id == recordTaskId);
+                .FirstOrDefaultAsync(item => item.Id == recordTaskId, cancellationToken);
             if (recordTask?.Result is null || recordTask.RecordSession is null)
             {
                 return;
@@ -1429,7 +1613,7 @@ public sealed partial class FfmpegService : IFfmpegService
             var sourcePath = NormalizeAbsolutePath(recordTask.Result.FilePath);
             var targetPath = BuildRecoveredArtifactPath(sourcePath, recordTaskId);
             var originalError = recordTask.ErrorMessage;
-            var settings = await settingsService.GetAsync();
+            var settings = await settingsService.GetAsync(cancellationToken);
             SetPostProcessState(
                 recordTask.RecordSessionId,
                 recordTask.Id,
@@ -1437,6 +1621,9 @@ public sealed partial class FfmpegService : IFfmpegService
                 null,
                 $"Repairing {Path.GetFileName(sourcePath)} without replacing the source");
 
+            using var repairLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                GetPostProcessCancellationToken(recordTaskId));
             var repair = await TryRepairArtifactFileAsync(
                 settings.FfmpegPath,
                 settings.MaxConcurrentFfmpegTranscodeTasks,
@@ -1444,9 +1631,15 @@ public sealed partial class FfmpegService : IFfmpegService
                 recordTask.Id,
                 sourcePath,
                 targetPath,
-                _shutdownCts.Token);
+                CancellationTokenSource.CreateLinkedTokenSource(repairLinkedCts.Token, _shutdownCts.Token).Token);
             if (_shutdownCts.IsCancellationRequested)
             {
+                return;
+            }
+
+            if (repairLinkedCts.IsCancellationRequested || IsCancelledFinalizeError(repair.ErrorMessage))
+            {
+                await RestoreCancelledArtifactRepairAsync(recordTask, targetPath, originalError);
                 return;
             }
 
@@ -1510,6 +1703,64 @@ public sealed partial class FfmpegService : IFfmpegService
         finally
         {
             ClearPostProcessState(recordTaskId);
+        }
+    }
+
+    /// <summary>
+    /// Puts a cancelled artifact repair back into the repairable state (the original failure message
+    /// and Failed status), so the user can simply retry it from the recovery page.
+    /// </summary>
+    private async Task RestoreCancelledArtifactRepairAsync(
+        RecordTask recordTask,
+        string targetPath,
+        string? originalError)
+    {
+        try
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
+            var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
+            var tracked = await dbContext.RecordTasks
+                .Include(static item => item.Result)
+                .FirstOrDefaultAsync(item => item.Id == recordTask.Id, CancellationToken.None);
+            if (tracked is null)
+            {
+                return;
+            }
+
+            tracked.MarkFailed(
+                string.IsNullOrWhiteSpace(originalError)
+                    ? "[cancelled] 修复已取消，可重新执行。"
+                    : originalError,
+                DateTimeOffset.UtcNow,
+                tracked.DurationSeconds);
+            await dbContext.SaveChangesAsync(CancellationToken.None);
+
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    File.Delete(targetPath);
+                }
+                catch (Exception deleteEx)
+                {
+                    _logger.LogWarning(deleteEx, "Failed to delete partially recovered artifact {TargetPath}", targetPath);
+                }
+            }
+
+            await logService.WriteAsync(
+                SystemLogLevel.Warning,
+                "Recovery",
+                "录制产物修复已被用户取消，原文件保持不变。",
+                $"source={recordTask.Result?.FilePath}; target={targetPath}",
+                tracked.LiveRoomId,
+                tracked.RecordSessionId,
+                tracked.Id,
+                CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to restore cancelled artifact repair state for task {RecordTaskId}", recordTask.Id);
         }
     }
 
@@ -1711,6 +1962,71 @@ public sealed partial class FfmpegService : IFfmpegService
 
     private bool IsTaskUnderPostProcessing(Guid recordTaskId) =>
         _postProcessStates.ContainsKey(recordTaskId);
+
+    /// <summary>
+    /// Registers the cancel source that a user issued cancel request will trigger for a manual
+    /// finalization / repair / file transcode of the given record task.
+    /// </summary>
+    private PostProcessCancellationRegistration RegisterPostProcessCancellation(
+        Guid recordTaskId,
+        CancellationToken cancellationToken)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var previous = _postProcessCancellations.TryGetValue(recordTaskId, out var existing) ? existing : null;
+        _postProcessCancellations[recordTaskId] = source;
+        previous?.Dispose();
+        return new PostProcessCancellationRegistration(this, recordTaskId, source);
+    }
+
+    private CancellationToken GetPostProcessCancellationToken(Guid recordTaskId) =>
+        _postProcessCancellations.TryGetValue(recordTaskId, out var source) ? source.Token : CancellationToken.None;
+
+    private void UnregisterPostProcessCancellation(Guid recordTaskId, CancellationTokenSource source)
+    {
+        if (_postProcessCancellations.TryGetValue(recordTaskId, out var current) && ReferenceEquals(current, source))
+        {
+            _postProcessCancellations.TryRemove(recordTaskId, out _);
+        }
+
+        try
+        {
+            source.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private sealed class PostProcessCancellationRegistration : IDisposable
+    {
+        private readonly FfmpegService _service;
+        private readonly Guid _recordTaskId;
+        private readonly CancellationTokenSource _source;
+        private bool _disposed;
+
+        public PostProcessCancellationRegistration(
+            FfmpegService service,
+            Guid recordTaskId,
+            CancellationTokenSource source)
+        {
+            _service = service;
+            _recordTaskId = recordTaskId;
+            _source = source;
+        }
+
+        public CancellationToken Token => _source.Token;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _service.UnregisterPostProcessCancellation(_recordTaskId, _source);
+        }
+    }
 
     private async Task<IDisposable> AcquireTranscodeSlotAsync(int maxConcurrentTasks, CancellationToken cancellationToken)
     {

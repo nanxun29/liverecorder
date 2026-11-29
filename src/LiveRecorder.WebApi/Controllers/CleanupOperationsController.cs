@@ -21,4 +21,12 @@ public sealed class CleanupOperationsController : ControllerBase
         var operation = await _cleanupOperationCoordinator.GetAsync(id, cancellationToken);
         return operation is null ? NotFound() : Ok(operation);
     }
+
+    /// <summary>Cancels a queued or running cleanup operation. Running operations stop at the next batch boundary.</summary>
+    [HttpPost("{id:guid}/cancel")]
+    public async Task<ActionResult<CleanupOperationDto>> Cancel(Guid id, CancellationToken cancellationToken)
+    {
+        var operation = await _cleanupOperationCoordinator.RequestCancelAsync(id, cancellationToken);
+        return operation is null ? NotFound() : Accepted(operation);
+    }
 }

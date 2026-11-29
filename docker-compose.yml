@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: ${POSTGRES_IMAGE:-docker.m.daocloud.io/library/postgres:16-alpine}
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-live_recorder}
@@ -16,13 +16,10 @@ services:
       start_period: 10s
 
   api:
+    image: ${APP_IMAGE:-ccr.ccs.tencentyun.com/nanxun111/live_recorder:latest}
     build:
       context: .
       dockerfile: src/LiveRecorder.WebApi/Dockerfile
-      network: host
-      args:
-        DOTNET_SDK_IMAGE: ${DOTNET_SDK_IMAGE:-mcr.m.daocloud.io/dotnet/sdk:8.0-bookworm-slim}
-        DOTNET_RUNTIME_IMAGE: ${DOTNET_RUNTIME_IMAGE:-mcr.m.daocloud.io/dotnet/aspnet:8.0-bookworm-slim}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -34,23 +31,14 @@ services:
     volumes:
       - ./data:/app/data
       - ./records:/app/records
-    expose:
-      - "8080"
-
-  nginx:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-      network: host
-      args:
-        NODE_IMAGE: ${NODE_IMAGE:-docker.m.daocloud.io/library/node:22-alpine}
-        NGINX_IMAGE: ${NGINX_IMAGE:-docker.m.daocloud.io/library/nginx:1.27-alpine}
-        VITE_API_BASE_URL: /api
-    restart: unless-stopped
-    depends_on:
-      - api
     ports:
-      - "${HTTP_PORT:-8080}:80"
+      - "${HTTP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
 volumes:
   postgres-data:

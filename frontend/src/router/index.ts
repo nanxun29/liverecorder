@@ -2,6 +2,8 @@ import { createRouter, createWebHistory } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 
 const LoginView = () => import("@/views/LoginView.vue");
+const AuthCallbackView = () => import("@/views/AuthCallbackView.vue");
+const AuthDeviceView = () => import("@/views/AuthDeviceView.vue");
 const MainLayout = () => import("@/components/layout/MainLayout.vue");
 const DashboardView = () => import("@/views/DashboardView.vue");
 const LiveRoomsView = () => import("@/views/LiveRoomsView.vue");
@@ -23,6 +25,20 @@ const router = createRouter({
       path: "/login",
       name: "login",
       component: LoginView,
+      meta: { anonymous: true }
+    },
+    {
+      // SSO callback: must stay anonymous so the guard does not bounce it to /login first.
+      path: "/auth/callback",
+      name: "auth-callback",
+      component: AuthCallbackView,
+      meta: { anonymous: true }
+    },
+    {
+      // Device flow verification page used by the mobile app.
+      path: "/auth/device",
+      name: "auth-device",
+      component: AuthDeviceView,
       meta: { anonymous: true }
     },
     {
@@ -100,7 +116,7 @@ router.beforeEach((to) => {
   const authStore = useAuthStore();
 
   if (!to.meta.anonymous && !authStore.isAuthenticated) {
-    return { name: "login" };
+    return { name: "login", query: { returnUrl: to.fullPath } };
   }
 
   if (to.name === "login" && authStore.isAuthenticated) {

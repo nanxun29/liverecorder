@@ -4,33 +4,32 @@ import 'package:live_recorder_mobile/app/app_bootstrap_controller.dart';
 import 'package:live_recorder_mobile/features/live_recorder/presentation/pages/backend_setup_page.dart';
 
 void main() {
-  testWidgets('prefills setup page with seed backend address', (WidgetTester tester) async {
+  testWidgets('prefills setup page with seed backend address', (
+    WidgetTester tester,
+  ) async {
     final handle = _FakeBackendConfigHandle(
       seedBaseUrl: 'https://seed.example.com/live-recorder',
       currentBackendBaseUrl: '',
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: BackendSetupPage(
-          bootstrapController: handle,
-        ),
-      ),
+      MaterialApp(home: BackendSetupPage(bootstrapController: handle)),
     );
 
     final textField = tester.widget<TextField>(find.byType(TextField));
-    expect(textField.controller?.text, 'https://seed.example.com/live-recorder');
+    expect(
+      textField.controller?.text,
+      'https://seed.example.com/live-recorder',
+    );
   });
 
-  testWidgets('shows validation error for invalid backend address', (WidgetTester tester) async {
+  testWidgets('shows validation error for invalid backend address', (
+    WidgetTester tester,
+  ) async {
     final handle = _FakeBackendConfigHandle();
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: BackendSetupPage(
-          bootstrapController: handle,
-        ),
-      ),
+      MaterialApp(home: BackendSetupPage(bootstrapController: handle)),
     );
 
     await tester.enterText(find.byType(TextField), 'ftp://example.com');
@@ -42,7 +41,8 @@ void main() {
   });
 }
 
-class _FakeBackendConfigHandle extends ChangeNotifier implements BackendConfigHandle {
+class _FakeBackendConfigHandle extends ChangeNotifier
+    implements BackendConfigHandle {
   _FakeBackendConfigHandle({
     this.seedBaseUrl = '',
     this.currentBackendBaseUrl = '',
@@ -55,7 +55,8 @@ class _FakeBackendConfigHandle extends ChangeNotifier implements BackendConfigHa
   final String seedBaseUrl;
 
   @override
-  String? get backendBaseUrl => currentBackendBaseUrl.isEmpty ? null : currentBackendBaseUrl;
+  String? get backendBaseUrl =>
+      currentBackendBaseUrl.isEmpty ? null : currentBackendBaseUrl;
 
   @override
   bool get hasConfiguredBackend => backendBaseUrl != null;

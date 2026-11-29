@@ -1,12 +1,4 @@
-enum StatusTone {
-  gray,
-  green,
-  blue,
-  yellow,
-  red,
-  orange,
-  indigo,
-}
+enum StatusTone { gray, green, blue, yellow, red, orange, indigo }
 
 const Map<int, String> availabilityLabelMap = <int, String>{
   0: '未知',
@@ -38,15 +30,9 @@ const Map<int, String> logLevelLabelMap = <int, String>{
   3: '错误',
 };
 
-const Map<int, String> outputFormatLabelMap = <int, String>{
-  0: 'MP4',
-  1: 'TS',
-};
+const Map<int, String> outputFormatLabelMap = <int, String>{0: 'MP4', 1: 'TS'};
 
-const Map<int, String> saveModeLabelMap = <int, String>{
-  0: '单文件',
-  1: '分段',
-};
+const Map<int, String> saveModeLabelMap = <int, String>{0: '单文件', 1: '分段'};
 
 const Map<int, String> recordingTemplateLabelMap = <int, String>{
   0: '直接封装',
@@ -106,18 +92,22 @@ String outputFormatLabel(int? value) => outputFormatLabelMap[value] ?? '--';
 
 String saveModeLabel(int? value) => saveModeLabelMap[value] ?? '--';
 
-String recordingTemplateLabel(int? value) => recordingTemplateLabelMap[value] ?? '--';
+String recordingTemplateLabel(int? value) =>
+    recordingTemplateLabelMap[value] ?? '--';
 
-String qualityLabel(String? value) => qualityLabelMap[value] ?? (value == null || value.isEmpty ? '--' : value);
+String qualityLabel(String? value) =>
+    qualityLabelMap[value] ?? (value == null || value.isEmpty ? '--' : value);
 
 String platformLabel(int? value) => platformLabelMap[value] ?? '未知';
 
 String uploadStatusLabel(int? value) => uploadStatusLabelMap[value] ?? '未知';
 
 String autoStartDecisionLabel(String? value) =>
-    autoStartDecisionLabelMap[value] ?? (value == null || value.isEmpty ? '暂无事件' : value);
+    autoStartDecisionLabelMap[value] ??
+    (value == null || value.isEmpty ? '暂无事件' : value);
 
-bool isTaskActive(int? value) => value == 1 || value == 2 || value == 3 || value == 7;
+bool isTaskActive(int? value) =>
+    value == 1 || value == 2 || value == 3 || value == 7;
 
 bool isTaskFailed(int? value) => value == 5;
 
@@ -166,7 +156,14 @@ StatusTone toneForStatus({String? keyword, int? value, String? context}) {
   }
 
   final normalized = keyword?.toLowerCase() ?? '';
-  if (<String>['live', 'online', 'living', '直播中', 'completed', 'archived'].any(normalized.contains)) {
+  if (<String>[
+    'live',
+    'online',
+    'living',
+    '直播中',
+    'completed',
+    'archived',
+  ].any(normalized.contains)) {
     return StatusTone.green;
   }
   if (<String>['recording', '录制中'].any(normalized.contains)) {

@@ -2,11 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:live_recorder_mobile/core/widgets/app_card.dart';
 
 class AppErrorCard extends StatelessWidget {
-  const AppErrorCard({
-    super.key,
-    required this.message,
-    required this.onRetry,
-  });
+  const AppErrorCard({super.key, required this.message, required this.onRetry});
 
   final String message;
   final VoidCallback onRetry;
@@ -33,10 +29,7 @@ class AppErrorCard extends StatelessWidget {
           const SizedBox(height: 12),
           Text(
             message,
-            style: const TextStyle(
-              color: Color(0xFF64748B),
-              height: 1.5,
-            ),
+            style: const TextStyle(color: Color(0xFF64748B), height: 1.5),
           ),
           const SizedBox(height: 16),
           FilledButton.tonalIcon(

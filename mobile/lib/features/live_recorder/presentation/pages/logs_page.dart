@@ -10,10 +10,7 @@ import 'package:live_recorder_mobile/features/live_recorder/data/models/live_rec
 import 'package:live_recorder_mobile/features/live_recorder/presentation/controllers/detail_controllers.dart';
 
 class LogsPage extends StatefulWidget {
-  const LogsPage({
-    super.key,
-    required this.controller,
-  });
+  const LogsPage({super.key, required this.controller});
 
   final LogsController controller;
 
@@ -22,7 +19,9 @@ class LogsPage extends StatefulWidget {
 }
 
 class _LogsPageState extends State<LogsPage> {
-  late final TextEditingController _searchController = TextEditingController(text: widget.controller.query);
+  late final TextEditingController _searchController = TextEditingController(
+    text: widget.controller.query,
+  );
 
   @override
   void initState() {
@@ -52,9 +51,7 @@ class _LogsPageState extends State<LogsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('操作日志'),
-      ),
+      appBar: AppBar(title: const Text('操作日志')),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (BuildContext context, _) {
@@ -100,7 +97,8 @@ class _LogsPageState extends State<LogsPage> {
                 const SizedBox(height: 12),
                 if (widget.controller.isLoading && !widget.controller.hasData)
                   const SkeletonCard(height: 180)
-                else if (widget.controller.errorMessage != null && !widget.controller.hasData)
+                else if (widget.controller.errorMessage != null &&
+                    !widget.controller.hasData)
                   AppErrorCard(
                     message: widget.controller.errorMessage!,
                     onRetry: () {
@@ -140,12 +138,25 @@ class _LogsPageState extends State<LogsPage> {
                               runSpacing: 8,
                               children: <Widget>[
                                 _InfoChip(label: '分类', value: log.category),
-                                _InfoChip(label: '时间', value: formatDateTime(log.createdAt)),
-                                if ((log.liveRoomId ?? '').isNotEmpty) _InfoChip(label: '房间', value: log.liveRoomId!),
-                                if ((log.recordTaskId ?? '').isNotEmpty) _InfoChip(label: '任务', value: log.recordTaskId!),
+                                _InfoChip(
+                                  label: '时间',
+                                  value: formatDateTime(log.createdAt),
+                                ),
+                                if ((log.liveRoomId ?? '').isNotEmpty)
+                                  _InfoChip(
+                                    label: '房间',
+                                    value: log.liveRoomId!,
+                                  ),
+                                if ((log.recordTaskId ?? '').isNotEmpty)
+                                  _InfoChip(
+                                    label: '任务',
+                                    value: log.recordTaskId!,
+                                  ),
                               ],
                             ),
-                            if ((log.detail ?? '').trim().isNotEmpty) ...<Widget>[
+                            if ((log.detail ?? '')
+                                .trim()
+                                .isNotEmpty) ...<Widget>[
                               const SizedBox(height: 10),
                               Text(
                                 log.detail!,
@@ -200,10 +211,7 @@ class _LogLevelBadge extends StatelessWidget {
 }
 
 class _InfoChip extends StatelessWidget {
-  const _InfoChip({
-    required this.label,
-    required this.value,
-  });
+  const _InfoChip({required this.label, required this.value});
 
   final String label;
   final String value;

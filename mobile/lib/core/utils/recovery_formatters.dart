@@ -26,8 +26,12 @@ String formatStorageUsageLabel(StorageGuardStatus? storage) {
   final hasAvailableBytes = storage.availableBytes > 0;
   final hasRequiredBytes = storage.requiredBytes > 0;
   if (hasAvailableBytes || hasRequiredBytes) {
-    final availableLabel = hasAvailableBytes ? formatBytes(storage.availableBytes) : '--';
-    final requiredLabel = hasRequiredBytes ? formatBytes(storage.requiredBytes) : '--';
+    final availableLabel = hasAvailableBytes
+        ? formatBytes(storage.availableBytes)
+        : '--';
+    final requiredLabel = hasRequiredBytes
+        ? formatBytes(storage.requiredBytes)
+        : '--';
     return '可用 $availableLabel / 需保留 $requiredLabel';
   }
 
@@ -40,7 +44,8 @@ String? _mapStorageMessage(String rawMessage) {
     return null;
   }
 
-  if (normalized == 'storage is available' || normalized.contains('enough space')) {
+  if (normalized == 'storage is available' ||
+      normalized.contains('enough space')) {
     return '空间充足';
   }
 

@@ -4,10 +4,7 @@ import 'package:live_recorder_mobile/core/utils/backend_base_url.dart';
 import 'package:live_recorder_mobile/features/live_recorder/presentation/widgets/backend_address_form_card.dart';
 
 class BackendSettingsPage extends StatefulWidget {
-  const BackendSettingsPage({
-    super.key,
-    required this.bootstrapController,
-  });
+  const BackendSettingsPage({super.key, required this.bootstrapController});
 
   final BackendConfigHandle bootstrapController;
 
@@ -17,7 +14,9 @@ class BackendSettingsPage extends StatefulWidget {
 
 class _BackendSettingsPageState extends State<BackendSettingsPage> {
   late final TextEditingController _controller = TextEditingController(
-    text: widget.bootstrapController.backendBaseUrl ?? widget.bootstrapController.seedBaseUrl,
+    text:
+        widget.bootstrapController.backendBaseUrl ??
+        widget.bootstrapController.seedBaseUrl,
   );
 
   bool _submitting = false;
@@ -45,14 +44,13 @@ class _BackendSettingsPageState extends State<BackendSettingsPage> {
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed =
+        await showDialog<bool>(
           context: context,
           builder: (BuildContext context) {
             return AlertDialog(
               title: const Text('切换后端地址'),
-              content: const Text(
-                '修改后端地址后，当前登录状态会被清空，并返回登录页重新连接。是否继续？',
-              ),
+              content: const Text('修改后端地址后，当前登录状态会被清空，并返回登录页重新连接。是否继续？'),
               actions: <Widget>[
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(false),
@@ -77,7 +75,9 @@ class _BackendSettingsPageState extends State<BackendSettingsPage> {
     });
 
     try {
-      final changed = await widget.bootstrapController.updateBackendBaseUrl(normalizedValue);
+      final changed = await widget.bootstrapController.updateBackendBaseUrl(
+        normalizedValue,
+      );
       if (!mounted) {
         return;
       }
@@ -107,9 +107,7 @@ class _BackendSettingsPageState extends State<BackendSettingsPage> {
   Widget build(BuildContext context) {
     final currentBaseUrl = widget.bootstrapController.backendBaseUrl ?? '--';
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('连接设置'),
-      ),
+      appBar: AppBar(title: const Text('连接设置')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
@@ -144,7 +142,8 @@ class _BackendSettingsPageState extends State<BackendSettingsPage> {
           const SizedBox(height: 12),
           BackendAddressFormCard(
             title: '修改后端地址',
-            description: '你可以在这里切换到新的 LiveRecorder 后端环境。地址保存成功后，应用会自动清空当前登录态并返回登录页。',
+            description:
+                '你可以在这里切换到新的 LiveRecorder 后端环境。地址保存成功后，应用会自动清空当前登录态并返回登录页。',
             note: '此操作不会修改后端接口，只会切换移动端请求的基础地址。',
             controller: _controller,
             actionLabel: '保存并切换',

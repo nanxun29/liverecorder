@@ -76,6 +76,8 @@ public sealed class DanmakuService : IDanmakuService
         var taskResponses = new List<DanmakuResponseDto>(tasks.Count);
         foreach (var task in tasks.OrderBy(static item => item.SegmentIndex).ThenBy(static item => item.CreatedAt))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var danmakuPath = ResolveDanmakuPath(task);
             if (string.IsNullOrWhiteSpace(danmakuPath) || !File.Exists(danmakuPath))
             {

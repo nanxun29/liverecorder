@@ -4,10 +4,7 @@ import 'package:live_recorder_mobile/core/utils/backend_base_url.dart';
 import 'package:live_recorder_mobile/features/live_recorder/presentation/widgets/backend_address_form_card.dart';
 
 class BackendSetupPage extends StatefulWidget {
-  const BackendSetupPage({
-    super.key,
-    required this.bootstrapController,
-  });
+  const BackendSetupPage({super.key, required this.bootstrapController});
 
   final BackendConfigHandle bootstrapController;
 
@@ -17,7 +14,9 @@ class BackendSetupPage extends StatefulWidget {
 
 class _BackendSetupPageState extends State<BackendSetupPage> {
   late final TextEditingController _controller = TextEditingController(
-    text: widget.bootstrapController.backendBaseUrl ?? widget.bootstrapController.seedBaseUrl,
+    text:
+        widget.bootstrapController.backendBaseUrl ??
+        widget.bootstrapController.seedBaseUrl,
   );
 
   bool _submitting = false;
@@ -45,7 +44,9 @@ class _BackendSetupPageState extends State<BackendSetupPage> {
     });
 
     try {
-      await widget.bootstrapController.saveInitialBackendBaseUrl(_controller.text);
+      await widget.bootstrapController.saveInitialBackendBaseUrl(
+        _controller.text,
+      );
     } on FormatException catch (error) {
       setState(() {
         _errorText = error.message;
@@ -77,10 +78,7 @@ class _BackendSetupPageState extends State<BackendSetupPage> {
                       children: <Widget>[
                         Expanded(child: _buildHero()),
                         const SizedBox(width: 32),
-                        SizedBox(
-                          width: 460,
-                          child: _buildForm(),
-                        ),
+                        SizedBox(width: 460, child: _buildForm()),
                       ],
                     )
                   : ListView(
@@ -123,10 +121,7 @@ class _BackendSetupPageState extends State<BackendSetupPage> {
         const SizedBox(height: 16),
         const Text(
           '配置完成后，应用会继续使用现有登录、Token 和真实接口。以后也可以在“我的 > 连接设置”里随时修改后端地址。',
-          style: TextStyle(
-            color: Color(0xFF64748B),
-            height: 1.6,
-          ),
+          style: TextStyle(color: Color(0xFF64748B), height: 1.6),
         ),
         const SizedBox(height: 24),
         Wrap(
@@ -160,9 +155,7 @@ class _BackendSetupPageState extends State<BackendSetupPage> {
 }
 
 class _HeroChip extends StatelessWidget {
-  const _HeroChip({
-    required this.label,
-  });
+  const _HeroChip({required this.label});
 
   final String label;
 

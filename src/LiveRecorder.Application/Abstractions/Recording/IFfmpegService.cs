@@ -47,6 +47,25 @@ public interface IFfmpegService
         string sourceFilePath,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Awaitable manual MP4 finalization used by the operation job runner: reports the real outcome
+    /// and cancels the underlying ffmpeg process when the token is cancelled.
+    /// </summary>
+    Task<bool> ExecuteManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Awaitable manual .ts → .mp4 transcode used by the operation job runner, with progress and cancel.
+    /// </summary>
+    Task<LiveRecorder.Application.Models.Media.TranscodeMediaFileResultDto> ExecuteManualFinalizeFileAsync(
+        string sourceFilePath,
+        Action<double?, string?>? onProgress = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Awaitable artifact repair used by the operation job runner; cancelling restores the repairable state.
+    /// </summary>
+    Task<bool> ExecuteArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default);
+
     Task<int> ResumePausedFinalizationsAsync(CancellationToken cancellationToken = default);
 
     Task<bool> StartArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default);

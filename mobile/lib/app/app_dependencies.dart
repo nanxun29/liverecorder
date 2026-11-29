@@ -4,10 +4,13 @@ import 'package:live_recorder_mobile/features/live_recorder/data/repositories/au
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/live_rooms_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/logs_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/media_repository.dart';
+import 'package:live_recorder_mobile/features/live_recorder/data/repositories/oauth_repository.dart';
+import 'package:live_recorder_mobile/features/live_recorder/data/repositories/operations_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/recovery_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/recordings_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/settings_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/presentation/controllers/app_session_controller.dart';
+import 'package:live_recorder_mobile/features/live_recorder/presentation/controllers/operations_controller.dart';
 
 abstract interface class AppDependencyBundle {
   SessionControllerHandle get sessionController;
@@ -26,12 +29,13 @@ class AppDependencies implements AppDependencyBundle {
     required this.settingsRepository,
     required this.logsRepository,
     required this.mediaRepository,
+    required this.operationsRepository,
+    required this.operationsController,
+    required this.oauthRepository,
     required this.sessionController,
   });
 
-  factory AppDependencies.create({
-    required String baseUrl,
-  }) {
+  factory AppDependencies.create({required String baseUrl}) {
     late AppSessionController sessionController;
     final sessionStorage = SessionStorage();
     final apiClient = ApiClient(
@@ -40,10 +44,13 @@ class AppDependencies implements AppDependencyBundle {
       onUnauthorized: () async => sessionController.handleUnauthorized(),
     );
     final authRepository = AuthRepository(apiClient);
+    final oauthRepository = OAuthRepository(apiClient: apiClient);
     sessionController = AppSessionController(
       authRepository: authRepository,
       sessionStorage: sessionStorage,
+      oauthRepository: oauthRepository,
     );
+    final operationsRepository = OperationsRepository(apiClient);
 
     return AppDependencies._(
       backendBaseUrl: baseUrl,
@@ -56,6 +63,11 @@ class AppDependencies implements AppDependencyBundle {
       settingsRepository: SettingsRepository(apiClient),
       logsRepository: LogsRepository(apiClient),
       mediaRepository: MediaRepository(apiClient),
+      operationsRepository: operationsRepository,
+      operationsController: OperationsController(
+        operationsRepository: operationsRepository,
+      ),
+      oauthRepository: oauthRepository,
       sessionController: sessionController,
     );
   }
@@ -70,11 +82,15 @@ class AppDependencies implements AppDependencyBundle {
   final SettingsRepository settingsRepository;
   final LogsRepository logsRepository;
   final MediaRepository mediaRepository;
+  final OperationsRepository operationsRepository;
+  final OperationsController operationsController;
+  final OAuthRepository oauthRepository;
   @override
   final AppSessionController sessionController;
 
   @override
   void dispose() {
+    operationsController.dispose();
     apiClient.dispose();
     sessionController.dispose();
   }

@@ -62,6 +62,10 @@ public class CleanupOperation
 
     public string? ErrorMessage { get; private set; }
 
+    public DateTimeOffset? CancelRequestedAt { get; private set; }
+
+    public bool IsTerminal => Status is CleanupOperationStatus.Completed or CleanupOperationStatus.Failed or CleanupOperationStatus.Cancelled;
+
     public void MarkRunning(DateTimeOffset startedAt)
     {
         Status = CleanupOperationStatus.Running;
@@ -93,6 +97,23 @@ public class CleanupOperation
         ErrorMessage = string.IsNullOrWhiteSpace(errorMessage)
             ? "Cleanup operation failed."
             : errorMessage.Trim();
+    }
+
+    public void MarkCancelled(DateTimeOffset completedAt)
+    {
+        Status = CleanupOperationStatus.Cancelled;
+        CompletedAt = completedAt;
+        ErrorMessage = null;
+    }
+
+    public void RequestCancel(DateTimeOffset requestedAt)
+    {
+        if (IsTerminal)
+        {
+            return;
+        }
+
+        CancelRequestedAt ??= requestedAt;
     }
 
     public void Requeue(string warning)

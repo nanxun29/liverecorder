@@ -19,15 +19,12 @@ public sealed class BandwidthStatisticsService
 
     public async Task<BandwidthTimelineDto?> GetSessionTimelineAsync(Guid recordSessionId, CancellationToken cancellationToken = default)
     {
-        // Query all bandwidth sample log entries for this session
-        // Since there's no dedicated method, we use ListAsync with category filter
-        var allLogs = await _systemLogRepository.ListAllAsync(cancellationToken);
-        var bandwidthLogs = allLogs
-            .Where(item => item.Category == BandwidthCategory
-                           && item.Message == SampleMessage
-                           && item.RecordSessionId == recordSessionId)
-            .OrderBy(item => item.CreatedAt)
-            .ToList();
+        var bandwidthLogs = await _systemLogRepository.ListByWindowAsync(
+            category: BandwidthCategory,
+            message: SampleMessage,
+            recordSessionId: recordSessionId,
+            limit: 20000,
+            cancellationToken: cancellationToken);
 
         if (bandwidthLogs.Count == 0)
         {
@@ -79,14 +76,13 @@ public sealed class BandwidthStatisticsService
         var windowStartUtc = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.FromMinutes(utcOffsetMinutes));
         var windowEndUtc = new DateTimeOffset(date.ToDateTime(TimeOnly.MaxValue), TimeSpan.FromMinutes(utcOffsetMinutes));
 
-        var allLogs = await _systemLogRepository.ListAllAsync(cancellationToken);
-        var bandwidthLogs = allLogs
-            .Where(item => item.Category == BandwidthCategory
-                           && item.Message == SampleMessage
-                           && item.CreatedAt >= windowStartUtc
-                           && item.CreatedAt <= windowEndUtc)
-            .OrderBy(item => item.CreatedAt)
-            .ToList();
+        var bandwidthLogs = await _systemLogRepository.ListByWindowAsync(
+            fromUtc: windowStartUtc,
+            toUtcExclusive: windowEndUtc.AddTicks(1),
+            category: BandwidthCategory,
+            message: SampleMessage,
+            limit: 50000,
+            cancellationToken: cancellationToken);
 
         if (bandwidthLogs.Count == 0)
         {

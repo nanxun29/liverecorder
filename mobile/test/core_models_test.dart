@@ -60,10 +60,7 @@ void main() {
       );
 
       expect(formatStorageHealthLabel(storage), '空间不足');
-      expect(
-        formatStorageUsageLabel(storage),
-        '可用 1.00 GB / 需保留 512.00 MB',
-      );
+      expect(formatStorageUsageLabel(storage), '可用 1.00 GB / 需保留 512.00 MB');
     });
   });
 }

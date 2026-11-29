@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -17,6 +17,7 @@ public sealed partial class FfmpegService
 {
     private const string LowStoragePauseErrorPrefix = "MP4 finalization paused because there is not enough temporary disk space.";
     private const string ShutdownFinalizationPauseErrorPrefix = "MP4 finalization paused because the application is shutting down.";
+    internal const string CancelledFinalizeError = "MP4 finalization was cancelled by the user.";
     private const string RecorderSegmentsManifestSuffix = ".segments.json";
     private static readonly TimeSpan Mp4FinalizeInactivityTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Mp4FinalizePollInterval = TimeSpan.FromSeconds(1);
@@ -31,9 +32,13 @@ public sealed partial class FfmpegService
         string targetPath,
         double? expectedDurationSeconds,
         string? segmentsManifestPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<double?, string?>? onProgress = null)
     {
-        using var shutdownLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        using var postProcessLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            GetPostProcessCancellationToken(recordTaskId));
+        using var shutdownLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(postProcessLinkedCts.Token, _shutdownCts.Token);
         cancellationToken = shutdownLinkedCts.Token;
         var normalizedSourcePaths = sourcePaths
             .Where(static path => !string.IsNullOrWhiteSpace(path))
@@ -152,6 +157,7 @@ public sealed partial class FfmpegService
                     effectiveStage,
                     normalizedProgressPercent,
                     effectiveDetail);
+                onProgress?.Invoke(normalizedProgressPercent, effectiveDetail);
             }
         }
 
@@ -319,6 +325,23 @@ public sealed partial class FfmpegService
                 }
 
                 return ShutdownFinalizationPauseErrorPrefix;
+            }
+            catch (OperationCanceledException)
+            {
+                // Explicit cancel (client requested): kill the encoder and clean up the partial output.
+                try
+                {
+                    if (!finalizeProcess.HasExited)
+                    {
+                        finalizeProcess.Kill(true);
+                    }
+                }
+                catch (Exception killEx)
+                {
+                    _logger.LogWarning(killEx, "Cancelled MP4 finalization process could not be killed for task {RecordTaskId}", recordTaskId);
+                }
+
+                return CancelledFinalizeError;
             }
             catch (Exception ex)
             {
@@ -869,6 +892,10 @@ public sealed partial class FfmpegService
     private static bool IsShutdownFinalizationPauseError(string? errorDetail) =>
         !string.IsNullOrWhiteSpace(errorDetail) &&
         errorDetail.Contains(ShutdownFinalizationPauseErrorPrefix, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsCancelledFinalizeError(string? errorDetail) =>
+        !string.IsNullOrWhiteSpace(errorDetail) &&
+        errorDetail.Contains(CancelledFinalizeError, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsNoSpaceLeftError(string? errorDetail) =>
         !string.IsNullOrWhiteSpace(errorDetail) &&

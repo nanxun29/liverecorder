@@ -49,9 +49,7 @@ class _MonitorPageState extends State<MonitorPage> {
           title: const Text('添加监控'),
           content: TextField(
             controller: controller,
-            decoration: const InputDecoration(
-              labelText: '直播间链接 / Room ID',
-            ),
+            decoration: const InputDecoration(labelText: '直播间链接 / Room ID'),
           ),
           actions: <Widget>[
             TextButton(
@@ -89,17 +87,12 @@ class _MonitorPageState extends State<MonitorPage> {
     final messenger = ScaffoldMessenger.of(context);
     final uri = resolveLiveRoomWatchUri(room);
     if (uri == null) {
-      messenger.showSnackBar(
-        const SnackBar(content: Text('当前直播间暂无可打开的真实链接')),
-      );
+      messenger.showSnackBar(const SnackBar(content: Text('当前直播间暂无可打开的真实链接')));
       return;
     }
 
     try {
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.inAppBrowserView,
-      );
+      final launched = await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
       if (!launched && mounted) {
         messenger.showSnackBar(
           const SnackBar(content: Text('当前直播间暂无可打开的真实链接')),
@@ -109,9 +102,7 @@ class _MonitorPageState extends State<MonitorPage> {
       if (!mounted) {
         return;
       }
-      messenger.showSnackBar(
-        const SnackBar(content: Text('当前直播间暂无可打开的真实链接')),
-      );
+      messenger.showSnackBar(const SnackBar(content: Text('当前直播间暂无可打开的真实链接')));
     }
   }
 
@@ -189,8 +180,7 @@ class _MonitorPageState extends State<MonitorPage> {
                       physics: const NeverScrollableScrollPhysics(),
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       itemCount: rooms.length,
-                      gridDelegate:
-                          SliverGridDelegateWithFixedCrossAxisCount(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: isTablet ? 2 : 1,
                         crossAxisSpacing: 12,
                         mainAxisSpacing: 12,
@@ -201,7 +191,9 @@ class _MonitorPageState extends State<MonitorPage> {
                         return RoomPreviewCard(
                           room: room,
                           session: widget.controller.sessionForRoom(room.id),
-                          recentEvent: widget.controller.recentEventForRoom(room),
+                          recentEvent: widget.controller.recentEventForRoom(
+                            room,
+                          ),
                           onWatchLive: () => _openLiveRoom(room),
                           onTap: () {
                             final dependencies = AppScope.of(context);

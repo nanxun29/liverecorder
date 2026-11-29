@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { FolderOpened, VideoPlay, Document, RefreshRight } from "@element-plus/icons-vue";
 import apiClient, { buildApiUrl, getApiErrorMessage } from "@/api/client";
 import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
-import type { MediaBrowserItem, MediaBrowserResponse, TranscodeMediaFileResult } from "@/types";
+import { useJobSubmission } from "@/composables/useJobSubmission";
+import type { MediaBrowserItem, MediaBrowserResponse } from "@/types";
+
+const { submitJob } = useJobSubmission();
+let directoryRequest: AbortController | null = null;
 
 const loading = ref(false);
 const transcodePath = ref<string | null>(null);
@@ -44,10 +48,13 @@ async function loadDirectory(path = "") {
   loadError.value = "";
   mediaSearch.value = "";
   mediaType.value = "all";
+  directoryRequest?.abort();
+  directoryRequest = new AbortController();
 
   try {
     const { data } = await apiClient.get<MediaBrowserResponse>("/media/browser", {
-      params: { path }
+      params: { path },
+      signal: directoryRequest.signal
     });
     browser.value = data;
   } catch (error) {
@@ -58,22 +65,29 @@ async function loadDirectory(path = "") {
 }
 
 function openDirectory(path: string) {
-  loadDirectory(path);
+  void loadDirectory(path);
 }
 
 function refreshCurrentDirectory() {
-  loadDirectory(browser.value?.currentPath ?? "");
+  void loadDirectory(browser.value?.currentPath ?? "");
 }
 
 async function transcodeFile(item: MediaBrowserItem) {
   transcodePath.value = item.relativePath;
   try {
-    const { data } = await apiClient.post<TranscodeMediaFileResult>("/media/transcode-file", {
-      relativePath: item.relativePath
-    });
-    ElMessage[data.success ? "success" : "warning"](data.message);
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "目录转码启动失败。"));
+    // ffmpeg runs in the background: the page stays responsive and the job can be cancelled.
+    await submitJob(
+      "/media/transcode-file",
+      { relativePath: item.relativePath },
+      {
+        successMessage: "转码已提交到后台，可在进度卡片中查看进度或取消。",
+        onSettled: (job) => {
+          if (job.status === "succeeded") {
+            void loadDirectory(browser.value?.currentPath ?? "");
+          }
+        }
+      }
+    );
   } finally {
     transcodePath.value = null;
   }
@@ -145,6 +159,10 @@ function typeLabel(type: string) {
 
 onMounted(() => {
   loadDirectory();
+});
+
+onBeforeUnmount(() => {
+  directoryRequest?.abort();
 });
 </script>
 

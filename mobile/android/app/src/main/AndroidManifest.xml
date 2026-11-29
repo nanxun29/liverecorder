@@ -1,8 +1,15 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Required by every build type: the console talks to the backend over the
+         network. This permission previously existed only in the debug and
+         profile manifests, so release builds could not reach the backend. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="LiveRecorder"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
+        tools:targetApi="28">
         <activity
             android:name=".MainActivity"
             android:exported="true"

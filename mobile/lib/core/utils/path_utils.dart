@@ -17,7 +17,9 @@ String? deriveRelativeMediaPath({
     return normalizedPath;
   }
 
-  final normalizedRoot = root.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+  final normalizedRoot = root
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'/+$'), '');
   final normalizedPathLower = normalizedPath.toLowerCase();
   final normalizedRootLower = normalizedRoot.toLowerCase();
 
@@ -40,4 +42,3 @@ String? deriveRelativeMediaPath({
 bool _containsUnsafeTraversal(String value) {
   return value.split('/').any((segment) => segment == '..');
 }
-

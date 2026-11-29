@@ -28,17 +28,19 @@ ThemeData buildLiveRecorderTheme() {
     ),
     navigationBarTheme: NavigationBarThemeData(
       height: 72,
-      labelTextStyle: WidgetStateProperty.resolveWith<TextStyle?>(
-        (Set<WidgetState> states) {
-          final color = states.contains(WidgetState.selected)
-              ? const Color(0xFF2563EB)
-              : const Color(0xFF64748B);
-          return TextStyle(
-            color: color,
-            fontWeight: states.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
-          );
-        },
-      ),
+      labelTextStyle: WidgetStateProperty.resolveWith<TextStyle?>((
+        Set<WidgetState> states,
+      ) {
+        final color = states.contains(WidgetState.selected)
+            ? const Color(0xFF2563EB)
+            : const Color(0xFF64748B);
+        return TextStyle(
+          color: color,
+          fontWeight: states.contains(WidgetState.selected)
+              ? FontWeight.w700
+              : FontWeight.w500,
+        );
+      }),
       indicatorColor: const Color(0xFFE0ECFF),
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
@@ -78,4 +80,3 @@ ThemeData buildLiveRecorderTheme() {
     ),
   );
 }
-

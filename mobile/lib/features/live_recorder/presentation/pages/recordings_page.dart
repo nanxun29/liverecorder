@@ -30,7 +30,9 @@ class RecordingsPage extends StatefulWidget {
 }
 
 class _RecordingsPageState extends State<RecordingsPage> {
-  late final TextEditingController _searchController = TextEditingController(text: widget.controller.query);
+  late final TextEditingController _searchController = TextEditingController(
+    text: widget.controller.query,
+  );
 
   @override
   void initState() {
@@ -52,9 +54,9 @@ class _RecordingsPageState extends State<RecordingsPage> {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前录像文件无法映射到下载接口。')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('当前录像文件无法映射到下载接口。')));
       return;
     }
     await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -93,7 +95,8 @@ class _RecordingsPageState extends State<RecordingsPage> {
                   padding: EdgeInsets.symmetric(horizontal: 16),
                   child: SkeletonCard(height: 160),
                 )
-              else if (widget.controller.errorMessage != null && !widget.controller.hasData)
+              else if (widget.controller.errorMessage != null &&
+                  !widget.controller.hasData)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: AppErrorCard(
@@ -115,7 +118,8 @@ class _RecordingsPageState extends State<RecordingsPage> {
                     child: RecordingFileCard(
                       task: task,
                       detail: widget.controller.cachedDetail(task.id),
-                      onVisible: () => widget.controller.ensureDetailLoaded(task.id),
+                      onVisible: () =>
+                          widget.controller.ensureDetailLoaded(task.id),
                       onTap: () {
                         final dependencies = AppScope.of(context);
                         Navigator.of(context).push(

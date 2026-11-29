@@ -59,15 +59,62 @@ export function isBackendUnavailableError(error: unknown) {
     return false;
   }
 
+  // A client side abort or timeout is not a backend outage: the request never completed.
+  if (isRequestCancelled(error) || isRequestTimeout(error)) {
+    return false;
+  }
+
   const status = error.response?.status;
   return (
     !error.response ||
     error.code === "ERR_NETWORK" ||
-    error.code === "ECONNABORTED" ||
     status === 502 ||
     status === 503 ||
     status === 504
   );
+}
+
+/** True when the caller aborted the request (navigation, cancel button, superseded request). */
+export function isRequestCancelled(error: unknown) {
+  if (!axios.isAxiosError(error)) {
+    return false;
+  }
+
+  return axios.isCancel(error) || error.code === "ERR_CANCELED";
+}
+
+/** True when the request hit the client side timeout. */
+export function isRequestTimeout(error: unknown) {
+  return axios.isAxiosError(error) && error.code === "ECONNABORTED";
+}
+
+export function getCancelledMessage() {
+  return "操作已取消。";
+}
+
+export function getTimeoutMessage() {
+  return "请求超时：后端可能在处理耗时较长，请稍后重试或改用后台任务。";
+}
+
+export interface RequestExtras {
+  /** Abort signal so leaving a page or pressing cancel really stops the request. */
+  signal?: AbortSignal;
+  /** Per request override of the global 30s timeout. */
+  timeoutMs?: number;
+}
+
+/** Builds axios config for the optional cancel/timeout extras. */
+export function requestOptions(extras?: RequestExtras): { signal?: AbortSignal; timeout?: number } {
+  const config: { signal?: AbortSignal; timeout?: number } = {};
+  if (extras?.signal) {
+    config.signal = extras.signal;
+  }
+
+  if (extras?.timeoutMs !== undefined) {
+    config.timeout = extras.timeoutMs;
+  }
+
+  return config;
 }
 
 export function getBackendUnavailableMessage() {
@@ -94,6 +141,14 @@ export function buildApiUrl(
 }
 
 export function getApiErrorMessage(error: unknown, fallback = "请求失败，请稍后重试。") {
+  if (isRequestCancelled(error)) {
+    return getCancelledMessage();
+  }
+
+  if (isRequestTimeout(error)) {
+    return getTimeoutMessage();
+  }
+
   if (isBackendUnavailableError(error)) {
     return getBackendUnavailableMessage();
   }
@@ -168,6 +223,15 @@ apiClient.interceptors.response.use(
     return response;
   },
   (error) => {
+    // Cancelled / timed out requests must not be reported as a backend outage.
+    if (isRequestCancelled(error) || isRequestTimeout(error)) {
+      if (error.response) {
+        markBackendAvailable();
+      }
+
+      return Promise.reject(error);
+    }
+
     if (error.response?.status === 401) {
       markBackendAvailable();
       localStorage.removeItem("live-recorder-token");
@@ -175,8 +239,12 @@ apiClient.interceptors.response.use(
       sessionStorage.removeItem("live-recorder-token");
       sessionStorage.removeItem("live-recorder-user");
 
-      if (window.location.pathname !== "/login") {
-        window.location.href = "/login";
+      const currentPath = `${window.location.pathname}${window.location.search}`;
+      const isAnonymousPage =
+        window.location.pathname === "/login" || window.location.pathname.startsWith("/auth/");
+      if (!isAnonymousPage) {
+        const returnUrl = encodeURIComponent(currentPath);
+        window.location.href = `/login?returnUrl=${returnUrl}`;
       }
     }
 

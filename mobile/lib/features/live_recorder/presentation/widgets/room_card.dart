@@ -46,9 +46,7 @@ class RoomCard extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       '${room.platformName.isEmpty ? '--' : room.platformName} · ${room.roomId.isEmpty ? '--' : room.roomId}',
-                      style: const TextStyle(
-                        color: Color(0xFF64748B),
-                      ),
+                      style: const TextStyle(color: Color(0xFF64748B)),
                     ),
                   ],
                 ),
@@ -71,8 +69,12 @@ class RoomCard extends StatelessWidget {
                 context: 'recording',
                 label: recordingStateLabel(room.currentRecordingState),
               ),
-              if (room.isPinned) ...const <Widget>[StatusBadge(status: 'completed', label: '置顶')],
-              if (room.isPriority) ...const <Widget>[StatusBadge(status: 'retrying', label: '重点')],
+              if (room.isPinned) ...const <Widget>[
+                StatusBadge(status: 'completed', label: '置顶'),
+              ],
+              if (room.isPriority) ...const <Widget>[
+                StatusBadge(status: 'retrying', label: '重点'),
+              ],
             ],
           ),
           const SizedBox(height: 14),
@@ -82,17 +84,17 @@ class RoomCard extends StatelessWidget {
             children: <Widget>[
               _Fact(label: '在线人数', value: '--'),
               _Fact(label: '码率', value: '--'),
-              _Fact(label: '录制时长', value: formatDurationSeconds(_recordingDurationSeconds)),
+              _Fact(
+                label: '录制时长',
+                value: formatDurationSeconds(_recordingDurationSeconds),
+              ),
               _Fact(label: '采集账号', value: '--'),
             ],
           ),
           const SizedBox(height: 14),
           Text(
             '最近事件 · $recentEvent',
-            style: const TextStyle(
-              color: Color(0xFF64748B),
-              height: 1.45,
-            ),
+            style: const TextStyle(color: Color(0xFF64748B), height: 1.45),
           ),
         ],
       ),
@@ -102,17 +104,16 @@ class RoomCard extends StatelessWidget {
   num? get _recordingDurationSeconds {
     final startedAt = DateTime.tryParse(session?.startedAt ?? '');
     if (startedAt == null) {
-      return session?.tasks.isNotEmpty == true ? session?.tasks.last.durationSeconds : null;
+      return session?.tasks.isNotEmpty == true
+          ? session?.tasks.last.durationSeconds
+          : null;
     }
     return DateTime.now().difference(startedAt.toLocal()).inSeconds;
   }
 }
 
 class _Fact extends StatelessWidget {
-  const _Fact({
-    required this.label,
-    required this.value,
-  });
+  const _Fact({required this.label, required this.value});
 
   final String label;
   final String value;

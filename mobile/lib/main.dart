@@ -4,10 +4,5 @@ import 'package:live_recorder_mobile/core/config/api_config.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(
-    LiveRecorderBootstrap(
-      config: ApiConfig.fromEnvironment(),
-    ),
-  );
+  runApp(LiveRecorderBootstrap(config: ApiConfig.fromEnvironment()));
 }
-

@@ -27,7 +27,9 @@ internal static class CleanupOperationSupport
         DeletedFileCount = operation.DeletedFileCount,
         DeletedDanmakuFileCount = operation.DeletedDanmakuFileCount,
         Warnings = operation.GetWarnings(),
-        ErrorMessage = operation.ErrorMessage
+        ErrorMessage = operation.ErrorMessage,
+        CancelRequestedAt = operation.CancelRequestedAt,
+        CanCancel = operation.Status is CleanupOperationStatus.Queued or CleanupOperationStatus.Running
     };
 
     internal static string MapKind(CleanupOperationKind kind) =>
@@ -45,6 +47,7 @@ internal static class CleanupOperationSupport
             CleanupOperationStatus.Running => CleanupOperationStatuses.Running,
             CleanupOperationStatus.Completed => CleanupOperationStatuses.Completed,
             CleanupOperationStatus.Failed => CleanupOperationStatuses.Failed,
+            CleanupOperationStatus.Cancelled => CleanupOperationStatuses.Cancelled,
             _ => CleanupOperationStatuses.Queued
         };
 

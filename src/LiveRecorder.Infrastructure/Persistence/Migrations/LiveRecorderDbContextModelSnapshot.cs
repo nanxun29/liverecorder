@@ -54,6 +54,9 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("CancelRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -192,11 +195,6 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
-                    b.Property<bool>("IsHiddenArtifactSource")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("boolean")
-                        .HasDefaultValue(false);
-
                     b.Property<string>("LastAutoStartDecisionSummary")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -269,6 +267,80 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.ToTable("LiveRooms", (string)null);
                 });
 
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.OperationJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CancelRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConcurrencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Message")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<double>("ProgressCurrent")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("ProgressTotal")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("ProgressUnit")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("RequestedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Stage")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WarningsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConcurrencyKey", "Status");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("OperationJobs", (string)null);
+                });
+
             modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordCompletionDispatch", b =>
                 {
                     b.Property<Guid>("Id")
@@ -305,23 +377,12 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CompletedAt", "NextAttemptAt", "CreatedAt");
-
                     b.HasIndex("RecordTaskId")
                         .IsUnique();
 
+                    b.HasIndex("CompletedAt", "NextAttemptAt", "CreatedAt");
+
                     b.ToTable("RecordCompletionDispatches", (string)null);
-                });
-
-            modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordCompletionDispatch", b =>
-                {
-                    b.HasOne("LiveRecorder.Domain.Entities.RecordTask", "RecordTask")
-                        .WithOne()
-                        .HasForeignKey("LiveRecorder.Domain.Entities.RecordCompletionDispatch", "RecordTaskId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("RecordTask");
                 });
 
             modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordResult", b =>
@@ -416,9 +477,6 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("LiveRoomId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid?>("MergedIntoRecordTaskId")
-                        .HasColumnType("uuid");
-
                     b.Property<int>("OutputFormat")
                         .HasColumnType("integer");
 
@@ -481,7 +539,15 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
+                    b.Property<bool>("IsHiddenArtifactSource")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<Guid>("LiveRoomId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("MergedIntoRecordTaskId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("OutputFilePath")
@@ -539,12 +605,12 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.Property<int>("AttemptCount")
                         .HasColumnType("integer");
 
-                    b.Property<DateTimeOffset?>("CompletedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<string>("CleanupErrorMessage")
                         .HasMaxLength(4096)
                         .HasColumnType("character varying(4096)");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("CurrentArtifact")
                         .HasColumnType("integer");
@@ -705,11 +771,29 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<string>("Email")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ExternalIssuer")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ExternalProvider")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ExternalSubject")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("LastLoginAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PasswordHash")
-                        .IsRequired()
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
@@ -720,8 +804,12 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Email");
+
                     b.HasIndex("Username")
                         .IsUnique();
+
+                    b.HasIndex("ExternalProvider", "ExternalSubject");
 
                     b.ToTable("UserAccounts", (string)null);
                 });
@@ -757,6 +845,17 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
                     b.HasIndex("UserAccountId");
 
                     b.ToTable("UserSessions", (string)null);
+                });
+
+            modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordCompletionDispatch", b =>
+                {
+                    b.HasOne("LiveRecorder.Domain.Entities.RecordTask", "RecordTask")
+                        .WithOne()
+                        .HasForeignKey("LiveRecorder.Domain.Entities.RecordCompletionDispatch", "RecordTaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("RecordTask");
                 });
 
             modelBuilder.Entity("LiveRecorder.Domain.Entities.RecordResult", b =>

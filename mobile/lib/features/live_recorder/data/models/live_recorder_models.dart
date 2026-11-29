@@ -1,3 +1,7 @@
+import 'operation_job.dart';
+
+export 'operation_job.dart';
+
 class AuthenticatedUser {
   const AuthenticatedUser({
     required this.userId,
@@ -112,16 +116,22 @@ class LiveRoom {
       isPinned: json['isPinned'] as bool? ?? false,
       alias: json['alias']?.toString(),
       isPriority: json['isPriority'] as bool? ?? false,
-      pollingIntervalSecondsOverride: _asNullableInt(json['pollingIntervalSecondsOverride']),
+      pollingIntervalSecondsOverride: _asNullableInt(
+        json['pollingIntervalSecondsOverride'],
+      ),
       originalLiveRoomUrl: json['originalLiveRoomUrl']?.toString() ?? '',
       overrides: LiveRoomSettingsOverrides.fromJson(_asMap(json['overrides'])),
-      effectiveSettings: LiveRoomEffectiveSettings.fromJson(_asMap(json['effectiveSettings'])),
+      effectiveSettings: LiveRoomEffectiveSettings.fromJson(
+        _asMap(json['effectiveSettings']),
+      ),
       isEnabled: json['isEnabled'] as bool? ?? false,
       availabilityStatus: _asInt(json['availabilityStatus']),
       currentRecordingState: _asInt(json['currentRecordingState']),
       lastAutoStartDecisionCode: json['lastAutoStartDecisionCode']?.toString(),
-      lastAutoStartDecisionSummary: json['lastAutoStartDecisionSummary']?.toString(),
-      lastAutoStartDecisionDetail: json['lastAutoStartDecisionDetail']?.toString(),
+      lastAutoStartDecisionSummary: json['lastAutoStartDecisionSummary']
+          ?.toString(),
+      lastAutoStartDecisionDetail: json['lastAutoStartDecisionDetail']
+          ?.toString(),
       lastAutoStartDecisionAt: json['lastAutoStartDecisionAt']?.toString(),
       lastCheckedAt: json['lastCheckedAt']?.toString(),
       createdAt: json['createdAt']?.toString() ?? '',
@@ -184,12 +194,20 @@ class LiveRoomSettingsOverrides {
       recordingTemplate: _asNullableInt(json['recordingTemplate']),
       segmentDurationMinutes: _asNullableInt(json['segmentDurationMinutes']),
       enableAutoReconnect: json['enableAutoReconnect'] as bool?,
-      reconnectDelayMaxSeconds: _asNullableInt(json['reconnectDelayMaxSeconds']),
-      readWriteTimeoutMilliseconds: _asNullableInt(json['readWriteTimeoutMilliseconds']),
+      reconnectDelayMaxSeconds: _asNullableInt(
+        json['reconnectDelayMaxSeconds'],
+      ),
+      readWriteTimeoutMilliseconds: _asNullableInt(
+        json['readWriteTimeoutMilliseconds'],
+      ),
       enableDanmakuRecording: json['enableDanmakuRecording'] as bool?,
       danmakuIncludeNonChatEvents: json['danmakuIncludeNonChatEvents'] as bool?,
-      danmakuMinPollIntervalMilliseconds: _asNullableInt(json['danmakuMinPollIntervalMilliseconds']),
-      danmakuRetryDelayMaxSeconds: _asNullableInt(json['danmakuRetryDelayMaxSeconds']),
+      danmakuMinPollIntervalMilliseconds: _asNullableInt(
+        json['danmakuMinPollIntervalMilliseconds'],
+      ),
+      danmakuRetryDelayMaxSeconds: _asNullableInt(
+        json['danmakuRetryDelayMaxSeconds'],
+      ),
     );
   }
 
@@ -232,10 +250,15 @@ class LiveRoomEffectiveSettings {
       segmentDurationMinutes: _asInt(json['segmentDurationMinutes']),
       enableAutoReconnect: json['enableAutoReconnect'] as bool? ?? false,
       reconnectDelayMaxSeconds: _asInt(json['reconnectDelayMaxSeconds']),
-      readWriteTimeoutMilliseconds: _asInt(json['readWriteTimeoutMilliseconds']),
+      readWriteTimeoutMilliseconds: _asInt(
+        json['readWriteTimeoutMilliseconds'],
+      ),
       enableDanmakuRecording: json['enableDanmakuRecording'] as bool? ?? false,
-      danmakuIncludeNonChatEvents: json['danmakuIncludeNonChatEvents'] as bool? ?? false,
-      danmakuMinPollIntervalMilliseconds: _asInt(json['danmakuMinPollIntervalMilliseconds']),
+      danmakuIncludeNonChatEvents:
+          json['danmakuIncludeNonChatEvents'] as bool? ?? false,
+      danmakuMinPollIntervalMilliseconds: _asInt(
+        json['danmakuMinPollIntervalMilliseconds'],
+      ),
       danmakuRetryDelayMaxSeconds: _asInt(json['danmakuRetryDelayMaxSeconds']),
     );
   }
@@ -300,7 +323,9 @@ class RecordTask {
       endedAt: json['endedAt']?.toString(),
       durationSeconds: _asNullableNum(json['durationSeconds']),
       postProcessStage: json['postProcessStage']?.toString(),
-      postProcessProgressPercent: _asNullableNum(json['postProcessProgressPercent']),
+      postProcessProgressPercent: _asNullableNum(
+        json['postProcessProgressPercent'],
+      ),
       postProcessDetail: json['postProcessDetail']?.toString(),
     );
   }
@@ -364,7 +389,8 @@ class RecordResult {
       remoteDanmakuPath: json['remoteDanmakuPath']?.toString(),
       lastUploadedAt: json['lastUploadedAt']?.toString(),
       uploadErrorMessage: json['uploadErrorMessage']?.toString(),
-      deletedLocalFilesAfterUpload: json['deletedLocalFilesAfterUpload'] as bool? ?? false,
+      deletedLocalFilesAfterUpload:
+          json['deletedLocalFilesAfterUpload'] as bool? ?? false,
       createdAt: json['createdAt']?.toString() ?? '',
     );
   }
@@ -435,8 +461,12 @@ class RecordTaskDetail {
   factory RecordTaskDetail.fromJson(Map<String, dynamic> json) {
     return RecordTaskDetail(
       task: RecordTask.fromJson(_asMap(json['task'])),
-      result: json['result'] == null ? null : RecordResult.fromJson(_asMap(json['result'])),
-      logs: _asList(json['logs']).map(SystemLog.fromJson).toList(growable: false),
+      result: json['result'] == null
+          ? null
+          : RecordResult.fromJson(_asMap(json['result'])),
+      logs: _asList(
+        json['logs'],
+      ).map(SystemLog.fromJson).toList(growable: false),
     );
   }
 
@@ -488,7 +518,9 @@ class RecordSession {
       endedAt: json['endedAt']?.toString(),
       totalFileSizeBytes: _asNum(json['totalFileSizeBytes']),
       totalDanmakuMessageCount: _asInt(json['totalDanmakuMessageCount']),
-      tasks: _asList(json['tasks']).map(RecordTask.fromJson).toList(growable: false),
+      tasks: _asList(
+        json['tasks'],
+      ).map(RecordTask.fromJson).toList(growable: false),
     );
   }
 
@@ -631,9 +663,15 @@ class RecordSessionTimeline {
     return RecordSessionTimeline(
       anchorAt: json['anchorAt']?.toString() ?? '',
       totalDurationSeconds: _asNum(json['totalDurationSeconds']),
-      segments: _asList(json['segments']).map(RecordSessionTimelineSegment.fromJson).toList(growable: false),
-      events: _asList(json['events']).map(RecordSessionTimelineEvent.fromJson).toList(growable: false),
-      heatBuckets: _asList(json['heatBuckets']).map(RecordSessionHeatBucket.fromJson).toList(growable: false),
+      segments: _asList(
+        json['segments'],
+      ).map(RecordSessionTimelineSegment.fromJson).toList(growable: false),
+      events: _asList(
+        json['events'],
+      ).map(RecordSessionTimelineEvent.fromJson).toList(growable: false),
+      heatBuckets: _asList(
+        json['heatBuckets'],
+      ).map(RecordSessionHeatBucket.fromJson).toList(growable: false),
     );
   }
 
@@ -655,7 +693,9 @@ class RecordSessionDetail {
     return RecordSessionDetail(
       session: RecordSession.fromJson(_asMap(json['session'])),
       timeline: RecordSessionTimeline.fromJson(_asMap(json['timeline'])),
-      logs: _asList(json['logs']).map(SystemLog.fromJson).toList(growable: false),
+      logs: _asList(
+        json['logs'],
+      ).map(SystemLog.fromJson).toList(growable: false),
     );
   }
 
@@ -674,8 +714,12 @@ class RecoveryOverview {
   factory RecoveryOverview.fromJson(Map<String, dynamic> json) {
     return RecoveryOverview(
       storage: StorageGuardStatus.fromJson(_asMap(json['storage'])),
-      liveRooms: _asList(json['liveRooms']).map(RecoverableLiveRoom.fromJson).toList(growable: false),
-      finalizations: _asList(json['finalizations']).map(RecoverableFinalization.fromJson).toList(growable: false),
+      liveRooms: _asList(
+        json['liveRooms'],
+      ).map(RecoverableLiveRoom.fromJson).toList(growable: false),
+      finalizations: _asList(
+        json['finalizations'],
+      ).map(RecoverableFinalization.fromJson).toList(growable: false),
     );
   }
 
@@ -735,8 +779,10 @@ class RecoverableLiveRoom {
       title: json['title']?.toString(),
       anchorName: json['anchorName']?.toString(),
       lastAutoStartDecisionCode: json['lastAutoStartDecisionCode']?.toString(),
-      lastAutoStartDecisionSummary: json['lastAutoStartDecisionSummary']?.toString(),
-      lastAutoStartDecisionDetail: json['lastAutoStartDecisionDetail']?.toString(),
+      lastAutoStartDecisionSummary: json['lastAutoStartDecisionSummary']
+          ?.toString(),
+      lastAutoStartDecisionDetail: json['lastAutoStartDecisionDetail']
+          ?.toString(),
       lastAutoStartDecisionAt: json['lastAutoStartDecisionAt']?.toString(),
       lastCheckedAt: json['lastCheckedAt']?.toString(),
     );
@@ -831,6 +877,8 @@ class CleanupOperation {
     required this.status,
     required this.errorMessage,
     required this.warnings,
+    this.cancelRequestedAt,
+    this.canCancel = false,
   });
 
   factory CleanupOperation.fromJson(Map<String, dynamic> json) {
@@ -840,6 +888,8 @@ class CleanupOperation {
       status: json['status']?.toString() ?? '',
       errorMessage: json['errorMessage']?.toString(),
       warnings: _asStringList(json['warnings']),
+      cancelRequestedAt: json['cancelRequestedAt']?.toString(),
+      canCancel: json['canCancel'] as bool? ?? false,
     );
   }
 
@@ -848,6 +898,32 @@ class CleanupOperation {
   final String status;
   final String? errorMessage;
   final List<String> warnings;
+  final String? cancelRequestedAt;
+  final bool canCancel;
+
+  OperationJobStatus get statusKind => OperationJobStatus.parse(status);
+
+  bool get isTerminal => statusKind.isTerminal;
+
+  bool get isCancellationRequested =>
+      cancelRequestedAt != null && cancelRequestedAt!.trim().isNotEmpty;
+
+  bool get canRequestCancel =>
+      canCancel && !isTerminal && !isCancellationRequested;
+
+  /// Projects the cleanup queue shape onto the shared operation shape so both
+  /// kinds of background work can be tracked by the same controller.
+  OperationJob toOperationJob() {
+    return OperationJob(
+      id: id,
+      kind: kind,
+      status: status,
+      warnings: warnings,
+      errorMessage: errorMessage,
+      cancelRequestedAt: cancelRequestedAt,
+      canCancel: canCancel,
+    );
+  }
 }
 
 class MediaBrowserResponse {
@@ -862,8 +938,12 @@ class MediaBrowserResponse {
     return MediaBrowserResponse(
       currentPath: json['currentPath']?.toString() ?? '',
       parentPath: json['parentPath']?.toString(),
-      breadcrumbs: _asList(json['breadcrumbs']).map(MediaBrowserBreadcrumb.fromJson).toList(growable: false),
-      items: _asList(json['items']).map(MediaBrowserItem.fromJson).toList(growable: false),
+      breadcrumbs: _asList(
+        json['breadcrumbs'],
+      ).map(MediaBrowserBreadcrumb.fromJson).toList(growable: false),
+      items: _asList(
+        json['items'],
+      ).map(MediaBrowserItem.fromJson).toList(growable: false),
     );
   }
 
@@ -922,11 +1002,44 @@ class MediaBrowserItem {
   final bool canPreview;
 }
 
-class RecordPreviewTicket {
-  const RecordPreviewTicket({
-    required this.url,
-    required this.expiresAt,
+class MediaFileMetadata {
+  const MediaFileMetadata({
+    required this.relativePath,
+    required this.name,
+    required this.type,
+    required this.sizeBytes,
+    required this.modifiedAt,
+    required this.durationSeconds,
+    required this.canTranscode,
+    required this.canPreview,
   });
+
+  factory MediaFileMetadata.fromJson(Map<String, dynamic> json) {
+    return MediaFileMetadata(
+      relativePath:
+          json['relativePath']?.toString() ?? json['path']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      type: json['type']?.toString() ?? 'other',
+      sizeBytes: _asNullableNum(json['sizeBytes']),
+      modifiedAt: json['modifiedAt']?.toString(),
+      durationSeconds: _asNullableNum(json['durationSeconds']),
+      canTranscode: json['canTranscode'] as bool? ?? false,
+      canPreview: json['canPreview'] as bool? ?? false,
+    );
+  }
+
+  final String relativePath;
+  final String name;
+  final String type;
+  final num? sizeBytes;
+  final String? modifiedAt;
+  final num? durationSeconds;
+  final bool canTranscode;
+  final bool canPreview;
+}
+
+class RecordPreviewTicket {
+  const RecordPreviewTicket({required this.url, required this.expiresAt});
 
   factory RecordPreviewTicket.fromJson(Map<String, dynamic> json) {
     return RecordPreviewTicket(
@@ -954,25 +1067,36 @@ class SystemSettings {
 
   String get outputRoot => _raw['outputRoot']?.toString() ?? '';
   bool get enableStorageGuard => _raw['enableStorageGuard'] as bool? ?? false;
-  int get pauseRecordingWhenFreeSpaceBelowMegabytes => _asInt(_raw['pauseRecordingWhenFreeSpaceBelowMegabytes']);
-  int get resumeRecordingWhenFreeSpaceAboveMegabytes => _asInt(_raw['resumeRecordingWhenFreeSpaceAboveMegabytes']);
-  bool get enableRetentionCleanup => _raw['enableRetentionCleanup'] as bool? ?? false;
+  int get pauseRecordingWhenFreeSpaceBelowMegabytes =>
+      _asInt(_raw['pauseRecordingWhenFreeSpaceBelowMegabytes']);
+  int get resumeRecordingWhenFreeSpaceAboveMegabytes =>
+      _asInt(_raw['resumeRecordingWhenFreeSpaceAboveMegabytes']);
+  bool get enableRetentionCleanup =>
+      _raw['enableRetentionCleanup'] as bool? ?? false;
   int get retentionDays => _asInt(_raw['retentionDays']);
-  bool get retentionDeleteFiles => _raw['retentionDeleteFiles'] as bool? ?? false;
-  String get retentionVideoFileCondition => _raw['retentionVideoFileCondition']?.toString() ?? 'any';
-  List<int> get retentionTaskStatuses =>
-      _asDynamicList(_raw['retentionTaskStatuses']).map(_asInt).toList(growable: false);
-  bool get enableEmailNotification => _raw['enableEmailNotification'] as bool? ?? false;
+  bool get retentionDeleteFiles =>
+      _raw['retentionDeleteFiles'] as bool? ?? false;
+  String get retentionVideoFileCondition =>
+      _raw['retentionVideoFileCondition']?.toString() ?? 'any';
+  List<int> get retentionTaskStatuses => _asDynamicList(
+    _raw['retentionTaskStatuses'],
+  ).map(_asInt).toList(growable: false);
+  bool get enableEmailNotification =>
+      _raw['enableEmailNotification'] as bool? ?? false;
   String get emailToAddresses => _raw['emailToAddresses']?.toString() ?? '';
   bool get notifyOnLiveStarted => _raw['notifyOnLiveStarted'] as bool? ?? false;
   bool get notifyOnException => _raw['notifyOnException'] as bool? ?? false;
-  bool get enableWebhookNotification => _raw['enableWebhookNotification'] as bool? ?? false;
+  bool get enableWebhookNotification =>
+      _raw['enableWebhookNotification'] as bool? ?? false;
   String get webhookUrl => _raw['webhookUrl']?.toString() ?? '';
   int get webhookTimeoutSeconds => _asInt(_raw['webhookTimeoutSeconds']);
-  bool get notifyWebhookOnLiveStarted => _raw['notifyWebhookOnLiveStarted'] as bool? ?? false;
-  bool get notifyWebhookOnException => _raw['notifyWebhookOnException'] as bool? ?? false;
+  bool get notifyWebhookOnLiveStarted =>
+      _raw['notifyWebhookOnLiveStarted'] as bool? ?? false;
+  bool get notifyWebhookOnException =>
+      _raw['notifyWebhookOnException'] as bool? ?? false;
   int get pollingIntervalSeconds => _asInt(_raw['pollingIntervalSeconds']);
-  bool get autoStartRecordingOnLive => _raw['autoStartRecordingOnLive'] as bool? ?? false;
+  bool get autoStartRecordingOnLive =>
+      _raw['autoStartRecordingOnLive'] as bool? ?? false;
 
   void updateNotificationSettings({
     required bool enableEmailNotification,
@@ -1002,7 +1126,9 @@ Map<String, dynamic> _asMap(dynamic value) {
     return value;
   }
   if (value is Map) {
-    return value.map((Object? key, Object? item) => MapEntry(key.toString(), item));
+    return value.map(
+      (Object? key, Object? item) => MapEntry(key.toString(), item),
+    );
   }
   return <String, dynamic>{};
 }

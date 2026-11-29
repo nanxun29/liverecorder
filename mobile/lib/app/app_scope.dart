@@ -18,7 +18,10 @@ class AppScope extends InheritedWidget {
     final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
     assert(scope != null, 'AppScope is not available in this context.');
     final dependencies = scope!.dependencies;
-    assert(dependencies != null, 'AppDependencies are not available in this context.');
+    assert(
+      dependencies != null,
+      'AppDependencies are not available in this context.',
+    );
     return dependencies!;
   }
 
@@ -30,6 +33,7 @@ class AppScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(AppScope oldWidget) {
-    return dependencies != oldWidget.dependencies || backendConfig != oldWidget.backendConfig;
+    return dependencies != oldWidget.dependencies ||
+        backendConfig != oldWidget.backendConfig;
   }
 }

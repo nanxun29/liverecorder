@@ -229,7 +229,7 @@ public sealed class RecordUploadService
             {
                 try
                 {
-                    deletedLocalFiles = TryDeleteUploadedArtifacts(absoluteVideoPath, hasVideoArtifact, absoluteDanmakuPath, hasDanmakuArtifact);
+                    deletedLocalFiles = TryDeleteUploadedArtifacts(absoluteVideoPath, hasVideoArtifact, absoluteDanmakuPath, hasDanmakuArtifact, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -319,18 +319,21 @@ public sealed class RecordUploadService
         string? absoluteVideoPath,
         bool hasVideoArtifact,
         string? absoluteDanmakuPath,
-        bool hasDanmakuArtifact)
+        bool hasDanmakuArtifact,
+        CancellationToken cancellationToken = default)
     {
         var deletedAny = false;
 
         if (hasVideoArtifact && !string.IsNullOrWhiteSpace(absoluteVideoPath) && File.Exists(absoluteVideoPath))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             File.Delete(absoluteVideoPath);
             deletedAny = true;
         }
 
         if (hasDanmakuArtifact && !string.IsNullOrWhiteSpace(absoluteDanmakuPath) && File.Exists(absoluteDanmakuPath))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             File.Delete(absoluteDanmakuPath);
             deletedAny = true;
         }

@@ -33,7 +33,8 @@ class SessionStorage {
 
   Future<File> _sessionFile() async {
     final directory = await getApplicationSupportDirectory();
-    return File('${directory.path}${Platform.pathSeparator}live_recorder_session.json');
+    return File(
+      '${directory.path}${Platform.pathSeparator}live_recorder_session.json',
+    );
   }
 }
-

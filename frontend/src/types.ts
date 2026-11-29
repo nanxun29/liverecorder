@@ -12,6 +12,55 @@ export interface LoginResponse {
   user: AuthenticatedUser;
 }
 
+/** Public SSO information (never contains secrets). */
+export interface OAuthProviderInfo {
+  enabled: boolean;
+  displayName: string;
+  misconfigured: boolean;
+  misconfiguredReason?: string | null;
+  allowLocalPasswordLogin: boolean;
+  deviceFlowEnabled: boolean;
+  autoRedirect: boolean;
+}
+
+export interface OAuthSettings {
+  enabled: boolean;
+  displayName: string;
+  authority: string;
+  clientId: string;
+  clientSecret: string;
+  scopes: string;
+  authorizeUrl: string;
+  tokenUrl: string;
+  userInfoUrl: string;
+  endSessionUrl: string;
+  externalBaseUrl: string;
+  groupsClaim: string;
+  allowedGroups: string[];
+  subjectClaim: string;
+  usernameClaim: string;
+  displayNameClaim: string;
+  emailClaim: string;
+  autoProvisionUsers: boolean;
+  allowLocalPasswordLogin: boolean;
+  deviceFlowEnabled: boolean;
+  autoRedirect: boolean;
+  clockSkewSeconds: number;
+}
+
+export interface OAuthTestResult {
+  success: boolean;
+  message: string;
+  issuer?: string | null;
+  authorizeEndpoint?: string | null;
+  tokenEndpoint?: string | null;
+  userInfoEndpoint?: string | null;
+  deviceAuthorizationEndpoint?: string | null;
+  supportsIdToken: boolean;
+  redirectUri?: string | null;
+  warnings: string[];
+}
+
 export interface LiveRoom {
   id: string;
   platform: number;
@@ -235,7 +284,7 @@ export interface DeleteCompletedRecordTasksResult {
 
 export type CleanupOperationKind = "selected" | "conditional" | "empty" | "retention";
 
-export type CleanupOperationStatus = "queued" | "running" | "completed" | "failed";
+export type CleanupOperationStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 export type CleanupVideoFileCondition = "any" | "allMissing" | "allPresent";
 
@@ -257,6 +306,8 @@ export interface CleanupOperation {
   deletedDanmakuFileCount: number;
   warnings: string[];
   errorMessage?: string;
+  cancelRequestedAt?: string | null;
+  canCancel?: boolean;
 }
 
 export interface DeleteConditionalSessionsRequest {

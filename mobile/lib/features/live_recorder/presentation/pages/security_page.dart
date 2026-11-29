@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:live_recorder_mobile/core/network/api_exception.dart';
+import 'package:live_recorder_mobile/core/network/cancel_token.dart';
 import 'package:live_recorder_mobile/features/live_recorder/presentation/controllers/app_session_controller.dart';
 
 class SecurityPage extends StatefulWidget {
-  const SecurityPage({
-    super.key,
-    required this.sessionController,
-  });
+  const SecurityPage({super.key, required this.sessionController});
 
   final AppSessionController sessionController;
 
@@ -15,14 +13,18 @@ class SecurityPage extends StatefulWidget {
 }
 
 class _SecurityPageState extends State<SecurityPage> {
-  final TextEditingController _currentPasswordController = TextEditingController();
+  final TextEditingController _currentPasswordController =
+      TextEditingController();
   final TextEditingController _newPasswordController = TextEditingController();
-  final TextEditingController _confirmPasswordController = TextEditingController();
+  final TextEditingController _confirmPasswordController =
+      TextEditingController();
   bool _submitting = false;
   String? _errorMessage;
+  CancelToken? _token;
 
   @override
   void dispose() {
+    _token?.cancel();
     _currentPasswordController.dispose();
     _newPasswordController.dispose();
     _confirmPasswordController.dispose();
@@ -38,6 +40,10 @@ class _SecurityPageState extends State<SecurityPage> {
       return;
     }
 
+    final CancelToken token = CancelToken();
+    _token?.cancel();
+    _token = token;
+
     setState(() {
       _submitting = true;
       _errorMessage = null;
@@ -47,31 +53,44 @@ class _SecurityPageState extends State<SecurityPage> {
       await widget.sessionController.changePassword(
         currentPassword: _currentPasswordController.text,
         newPassword: _newPasswordController.text,
+        cancelToken: token,
       );
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('密码修改成功。')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('密码修改成功。')));
       _currentPasswordController.clear();
       _newPasswordController.clear();
       _confirmPasswordController.clear();
-    } on ApiException catch (error) {
-      setState(() {
-        _errorMessage = error.message;
-      });
+    } on ApiCancelledException {
+      _setError('修改密码已取消。');
     } catch (error) {
-      setState(() {
-        _errorMessage = error.toString();
-      });
+      _setError(apiErrorMessage(error));
     } finally {
-      if (mounted) {
-        setState(() {
-          _submitting = false;
-        });
+      if (identical(_token, token)) {
+        _token = null;
+        if (mounted) {
+          setState(() {
+            _submitting = false;
+          });
+        }
       }
     }
+  }
+
+  void _cancelSubmit() {
+    _token?.cancel();
+  }
+
+  void _setError(String message) {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _errorMessage = message;
+    });
   }
 
   @override
@@ -143,6 +162,15 @@ class _SecurityPageState extends State<SecurityPage> {
                           : const Text('提交修改'),
                     ),
                   ),
+                  if (_submitting)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: _cancelSubmit,
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        label: const Text('取消'),
+                      ),
+                    ),
                 ],
               ),
             ),

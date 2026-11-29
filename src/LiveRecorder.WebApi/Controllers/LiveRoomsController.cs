@@ -1,6 +1,8 @@
 using System.Text;
 using LiveRecorder.Application.Models.LiveRooms;
+using LiveRecorder.Application.Models.Operations;
 using LiveRecorder.Application.Services;
+using LiveRecorder.Infrastructure.Services.Operations;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LiveRecorder.WebApi.Controllers;
@@ -10,10 +12,12 @@ namespace LiveRecorder.WebApi.Controllers;
 public sealed class LiveRoomsController : ControllerBase
 {
     private readonly LiveRoomService _liveRoomService;
+    private readonly OperationJobCoordinator _operationJobCoordinator;
 
-    public LiveRoomsController(LiveRoomService liveRoomService)
+    public LiveRoomsController(LiveRoomService liveRoomService, OperationJobCoordinator operationJobCoordinator)
     {
         _liveRoomService = liveRoomService;
+        _operationJobCoordinator = operationJobCoordinator;
     }
 
     [HttpGet]
@@ -42,11 +46,23 @@ public sealed class LiveRoomsController : ControllerBase
     public async Task<ActionResult<LiveRoomDto>> Create([FromBody] CreateLiveRoomRequest request, CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.CreateAsync(request, cancellationToken));
 
+    /// <summary>
+    /// Imports live rooms as a background operation: every line may hit the platform (and even start a
+    /// recording), so the client gets a job handle immediately and can watch or cancel it.
+    /// </summary>
     [HttpPost("import")]
-    public async Task<ActionResult<ImportLiveRoomsResultDto>> Import(
+    public async Task<ActionResult<OperationJobDto>> Import(
         [FromBody] ImportLiveRoomsRequest request,
-        CancellationToken cancellationToken) =>
-        Ok(await _liveRoomService.ImportAsync(request, cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        var job = await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.LiveRoomImport,
+            request,
+            concurrencyKey: "liveRooms.import",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken);
+        return Accepted(job);
+    }
 
     [HttpPost("{id:guid}/refresh")]
     public async Task<ActionResult<LiveRoomDto>> Refresh(Guid id, CancellationToken cancellationToken) =>
@@ -91,4 +107,9 @@ public sealed class LiveRoomsController : ControllerBase
         await _liveRoomService.DeleteAsync(id, cancellationToken);
         return NoContent();
     }
+
+    private Guid? CurrentUserId() =>
+        HttpContext.Items["CurrentUser"] is LiveRecorder.Application.Models.Auth.AuthenticatedUser user
+            ? user.UserId
+            : null;
 }

@@ -3,14 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:live_recorder_mobile/core/widgets/status_badge.dart';
 
 void main() {
-  testWidgets('uses green palette for live status', (WidgetTester tester) async {
+  testWidgets('uses green palette for live status', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
-          body: StatusBadge(
-            status: 'live',
-            label: '直播中',
-          ),
+          body: StatusBadge(status: 'live', label: '直播中'),
         ),
       ),
     );
@@ -27,14 +26,13 @@ void main() {
     expect(find.text('直播中'), findsOneWidget);
   });
 
-  testWidgets('falls back to gray palette for unknown status', (WidgetTester tester) async {
+  testWidgets('falls back to gray palette for unknown status', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
-          body: StatusBadge(
-            status: 'mystery',
-            label: '未知',
-          ),
+          body: StatusBadge(status: 'mystery', label: '未知'),
         ),
       ),
     );

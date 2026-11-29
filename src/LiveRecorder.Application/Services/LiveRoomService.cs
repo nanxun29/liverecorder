@@ -108,7 +108,8 @@ public sealed class LiveRoomService
 
     public async Task<ImportLiveRoomsResultDto> ImportAsync(
         ImportLiveRoomsRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<int>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -124,6 +125,7 @@ public sealed class LiveRoomService
             .Where(item => !string.IsNullOrWhiteSpace(item.RawLine))
             .ToArray();
 
+        var processedCount = 0;
         foreach (var line in lines)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -140,6 +142,8 @@ public sealed class LiveRoomService
                     Created = false,
                     ErrorMessage = parseError
                 });
+                processedCount++;
+                progress?.Report(processedCount);
                 continue;
             }
 
@@ -180,6 +184,9 @@ public sealed class LiveRoomService
                     ErrorMessage = ex.Message
                 });
             }
+
+            processedCount++;
+            progress?.Report(processedCount);
         }
 
         var successCount = results.Count(static item => item.Success);

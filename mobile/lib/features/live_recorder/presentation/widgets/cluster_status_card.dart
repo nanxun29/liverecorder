@@ -40,21 +40,21 @@ class ClusterStatusCard extends StatelessWidget {
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final isTwoColumn = constraints.maxWidth >= 320;
-              final itemWidth =
-                  isTwoColumn ? (constraints.maxWidth - 12) / 2 : constraints.maxWidth;
+              final itemWidth = isTwoColumn
+                  ? (constraints.maxWidth - 12) / 2
+                  : constraints.maxWidth;
 
               return Wrap(
                 spacing: 12,
                 runSpacing: 12,
-                children: items.map((({String label, String value}) item) {
-                  return SizedBox(
-                    width: itemWidth,
-                    child: _FactCard(
-                      label: item.label,
-                      value: item.value,
-                    ),
-                  );
-                }).toList(growable: false),
+                children: items
+                    .map((({String label, String value}) item) {
+                      return SizedBox(
+                        width: itemWidth,
+                        child: _FactCard(label: item.label, value: item.value),
+                      );
+                    })
+                    .toList(growable: false),
               );
             },
           ),
@@ -65,10 +65,7 @@ class ClusterStatusCard extends StatelessWidget {
 }
 
 class _FactCard extends StatelessWidget {
-  const _FactCard({
-    required this.label,
-    required this.value,
-  });
+  const _FactCard({required this.label, required this.value});
 
   final String label;
   final String value;

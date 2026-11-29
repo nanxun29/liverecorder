@@ -109,16 +109,47 @@ LIVE_RECORDER_DURATION_SECONDS   # 分片时长（仅 segment_completed）
 - 日志关联直播间、录制会话、录制任务
 - 可在前端日志页面实时查看
 
+### 可中断的后台操作（统一作业队列）
+
+所有耗时操作都不再占用前台请求：提交即返回作业句柄，前端与移动端显示进度并支持**取消**
+（取消会真正中止后端工作，转码/修复会同时结束 ffmpeg 进程）。
+
+- 统一接口：`GET /api/operations`（活跃作业）、`GET /api/operations/{id}`（进度）、
+  `POST /api/operations/{id}/cancel`（取消）、`GET /api/operations/stream`（SSE 实时推送）
+- 作业字段：`status`（queued/running/succeeded/failed/cancelled）、`stage`、`message`、
+  `progressCurrent/progressTotal/progressPercent`、`warnings`、`errorMessage`、`result`、`canCancel`
+- 已作业化的端点：直播间批量导入、录制任务批量删除/删除无文件分片、手动转码、分片完成事件脚本、
+  会话与分片上传、单条/批量恢复转码、产物修复、文件浏览器转码、日报推送
+- 会话/条件/空会话清理（`/api/record-sessions/delete*`）沿用原有清理队列，并新增
+  `POST /api/cleanup-operations/{id}/cancel` 支持取消
+- 请求断连（`RequestAborted`）不会半途中断已入队的作业；作业在后台以自己的取消信号运行
+- 客户端断开导致的取消不再被记录为 500/Error（按 499/静默处理）
+- 边界说明：OpenList 目标的上传只做入队，实际传输由上传队列后台服务负责（暂停/恢复见
+  `POST /api/upload-queue/openlist/resume`，并有 60 分钟无进展与 24 小时总超时的自动取消），
+  作业取消作用于 WebDAV/S3 等同步上传、转码、修复、删除与统计类作业
+- 长时间读取已优化：媒体目录列表不再在内联 ffprobe（改为按需 `GET /api/media/metadata`）、
+  恢复总览与日志统计改为有界查询、系统设置保存改为单次批量写入
+
+### 单点登录（OAuth2 / OIDC）
+
+- 支持通用 OIDC 提供方：Keycloak、Authentik、Entra ID、Casdoor 等（`authority` 自动发现 + `id_token` 校验）
+- **仅允许指定组名的用户登录**，未配置组时 fail-closed（任何人都无法通过 SSO 进入）
+- Web 端走授权码 + PKCE，移动端走设备码（RFC 8628）或浏览器授权回退
+- 本地账号密码登录可保留（可关闭），`admin` 始终作为救急入口
+- 详细配置与排障见 [docs/oauth2.md](docs/oauth2.md)
+
 ### 前端界面
 
-- 登录页
+- 登录页（支持本地账号与单点登录）
+- 单点登录回调页与设备码验证页
 - 直播间管理（添加、编辑、删除、状态查看、快速录制）
 - 录制任务列表与详情
 - 录制会话列表与详情
 - 日志查看器
 - 每日回顾
 - 异常恢复页面
-- 系统设置（录制、通知、弹幕、事件脚本、保留策略、平台配置）
+- 系统设置（录制、通知、弹幕、事件脚本、保留策略、平台配置、单点登录）
+- 全局后台任务进度卡片（每个页面可见，支持取消）
 - 路由懒加载，Vite vendor chunk 拆分
 
 ## 适配器架构
@@ -243,21 +274,45 @@ npm run dev
 ### Docker 部署
 
 ```powershell
-docker compose up -d
+docker compose pull
+docker compose up -d --remove-orphans
 ```
 
-- API 服务运行在容器内 `:8080`
-- Nginx 反向代理将 `/api` 转发到 API，其余请求由前端 SPA 处理
+- 镜像：`ccr.ccs.tencentyun.com/nanxun111/live_recorder:latest`；可通过 `APP_IMAGE` 固定到 `:1.2.20` 等版本
+- 前端与 API 由同一个 .NET 容器提供，容器端口为 `8080`，PostgreSQL 独立部署
+- 从旧 Compose 升级时，`--remove-orphans` 会停止并移除已不需要的 Nginx 容器，保留数据库卷
 - 默认暴露端口 `HTTP_PORT`（默认 8080）
 - 数据目录 `./data` 与录制目录 `./records` 映射到宿主机
 - 支持多架构构建（`linux/amd64`, `linux/arm64`）
+- 本地构建可执行 `docker compose up -d --build --remove-orphans`
+
+### GitHub Actions 发布
+
+- `Validate` 在 `main` 推送及 PR 时执行前端构建、.NET 测试、Shell 语法检查、Flutter 分析和测试
+- `Release` 在推送 `vX.Y.Z` 标签时发布，标签必须与 `fnos/manifest` 版本一致，且对应提交已进入 `main`
+- 手动运行 `Release` 时填写已存在的版本标签；重跑使用原标签对应提交
+- Docker 正式标签为 `X.Y.Z` 和 `latest`，均包含 amd64、arm64，两个架构均经过连接 PostgreSQL 的启动检查
+- FPK 仅构建 amd64，包名为 `liverecorder-X.Y.Z-x86_64.fpk`，附带 `.sha256`
+- FPK 同时发布到当前 GitHub 仓库 Releases，以及 `https://openlist.nxsir.cn/yidongpan/构建产物/liverecorder/X.Y.Z/`
+- Repository secrets：`CCR_USERNAME`、`CCR_PASSWORD`、`OPENLIST_USERNAME`、`OPENLIST_PASSWORD`；Release 使用内置 `GITHUB_TOKEN`
+- 发布先创建草稿 Release，再上传 OpenList 和 Release 附件、更新镜像标签，最后公开 Release；失败可重跑失败任务，已公开版本禁止覆盖
+- 发布跨腾讯云、GitHub、OpenList，无法实现跨服务事务；中断时可能留下候选镜像或草稿，按同一运行重跑完成发布
+- Jenkins 配置保留，GitHub Actions 不依赖 Jenkins 主机环境
+
+发布示例（先更新 manifest 并提交到 main）：
+
+```bash
+git push github main
+git tag v1.2.20
+git push github v1.2.20
+```
 
 ### fnOS 原生 FPK
 
 ```bash
 ./scripts/build-fnos-package.sh
 ./scripts/smoke-fnos-package.sh \
-  artifacts/fnos/liverecorder-1.2.19-x86_64.fpk \
+  artifacts/fnos/liverecorder-1.2.20-x86_64.fpk \
   /path/to/nxsir-postgresql-15.1.1-x86_64.fpk
 ```
 
@@ -283,8 +338,12 @@ docker compose up -d
 ## 验证
 
 - `dotnet build LiveRecorder.sln --no-restore -m:1`
+- `dotnet test tests/LiveRecorder.Tests/LiveRecorder.Tests.csproj`
+  - 若运行环境禁止测试宿主访问父进程句柄（例如受限沙箱），可改用 xunit 控制台运行：
+    `dotnet exec --runtimeconfig tests/LiveRecorder.Tests/bin/Debug/net8.0/LiveRecorder.Tests.runtimeconfig.json --depsfile tests/LiveRecorder.Tests/bin/Debug/net8.0/LiveRecorder.Tests.deps.json <xunit.console.dll> tests/LiveRecorder.Tests/bin/Debug/net8.0/LiveRecorder.Tests.dll`
 - `npm run build`（frontend 目录）
 - `npm run test:e2e`（frontend 目录，覆盖 1920 / 1552 / 1366 / 1024 / 768 / 390）
+- `flutter analyze && flutter test`（mobile 目录）
 - Docker Compose 完整部署验证通过
 
 ## 后续规划
@@ -292,6 +351,11 @@ docker compose up -d
 1. 完善 Bilibili 全功能适配，新增虎牙、斗鱼、快手适配器
 2. 按直播间独立配置录制参数
 3. 日志全文搜索与时间范围过滤
-4. 基于 JWT 或外部 SSO 替换轻量 Token 会话
+4. 细粒度角色与权限（当前 SSO 用户与本地管理员同权）
 5. 弹幕回放播放器集成
 6. 录制文件自动上传至 S3/OSS 等对象存储
+
+## 相关文档
+
+- [OAuth2 / OIDC 单点登录接入](docs/oauth2.md)
+- [PostgreSQL 迁移与 fnOS 部署](docs/postgresql-migration.md)

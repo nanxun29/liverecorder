@@ -36,14 +36,36 @@ public sealed class AuthService : IAuthService
         var user = await _userAccountRepository.GetByUsernameAsync(username, cancellationToken)
             ?? throw new InvalidOperationException("用户名或密码错误。");
 
-        if (!user.IsActive || !PasswordHasher.Verify(request.Password, user.PasswordHash))
+        if (!user.HasPassword)
+        {
+            throw new InvalidOperationException("该账号没有本地密码，请使用单点登录。");
+        }
+
+        if (!user.IsActive || !PasswordHasher.Verify(request.Password, user.PasswordHash!))
         {
             throw new InvalidOperationException("用户名或密码错误。");
         }
 
+        user.RecordLogin(DateTimeOffset.UtcNow);
+        _userAccountRepository.Update(user);
+
+        return await CreateSessionAsync(user, request.RememberMe, cancellationToken);
+    }
+
+    /// <summary>
+    /// Mints a session for an already authenticated user. Shared by the password login and the OAuth2 /
+    /// OIDC callback so both return exactly the same client contract.
+    /// </summary>
+    public async Task<LoginResponse> CreateSessionAsync(
+        UserAccount user,
+        bool rememberMe,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
         var now = DateTimeOffset.UtcNow;
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        var expiresAt = request.RememberMe ? now.AddDays(30) : now.AddHours(12);
+        var expiresAt = rememberMe ? now.AddDays(30) : now.AddHours(12);
         var session = new UserSession(user.Id, token, expiresAt, now);
 
         await _userSessionRepository.AddAsync(session, cancellationToken);
@@ -130,7 +152,7 @@ public sealed class AuthService : IAuthService
         var user = await _userAccountRepository.GetByIdAsync(userId, cancellationToken)
             ?? throw new InvalidOperationException("用户不存在。");
 
-        if (!PasswordHasher.Verify(request.CurrentPassword, user.PasswordHash))
+        if (!PasswordHasher.Verify(request.CurrentPassword, user.PasswordHash ?? string.Empty))
         {
             throw new InvalidOperationException("当前密码不正确。");
         }

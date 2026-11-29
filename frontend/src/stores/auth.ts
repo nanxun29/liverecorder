@@ -54,6 +54,49 @@ export const useAuthStore = defineStore("auth", () => {
     return data;
   }
 
+  /** Stores a session minted by the SSO callback (token + expiry arrive in the url fragment). */
+  async function completeOAuthLogin(accessToken: string, expiresAt: string, rememberMe: boolean) {
+    // Persist first: the request interceptor reads the token from storage, so /auth/me needs it there.
+    clearStoredSession();
+    const storage = rememberMe ? localStorage : sessionStorage;
+    storage.setItem(TOKEN_STORAGE_KEY, accessToken);
+    token.value = accessToken;
+
+    const profile = await fetchCurrentUser();
+    const session: LoginResponse = {
+      token: accessToken,
+      expiresAt,
+      user: profile
+    };
+    persistSession(session, rememberMe);
+    return session;
+  }
+
+  /** Resolves the profile of the current token (also validates it on app start). */
+  async function fetchCurrentUser(): Promise<AuthenticatedUser> {
+    const { data } = await apiClient.get<AuthenticatedUser>("/auth/me");
+    user.value = data;
+    return data;
+  }
+
+  function restoreWhileOffline() {
+    const storedToken = readStoredValue(TOKEN_STORAGE_KEY) ?? "";
+    const rawUser = readStoredValue(USER_STORAGE_KEY);
+    token.value = storedToken;
+    if (!rawUser) {
+      return;
+    }
+
+    try {
+      user.value = JSON.parse(rawUser) as AuthenticatedUser;
+    } catch {
+      // Corrupted storage must not break app start.
+      clearStoredSession();
+      token.value = "";
+      user.value = null;
+    }
+  }
+
   async function logout() {
     try {
       await apiClient.post("/auth/logout");
@@ -77,6 +120,9 @@ export const useAuthStore = defineStore("auth", () => {
     login,
     logout,
     changePassword,
+    completeOAuthLogin,
+    fetchCurrentUser,
+    restoreWhileOffline,
     clearSession
   };
 });

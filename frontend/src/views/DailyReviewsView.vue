@@ -7,9 +7,9 @@ import apiClient, { getApiErrorMessage } from "@/api/client";
 import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
 import PlatformMark from "@/components/ui/PlatformMark.vue";
+import { useJobSubmission } from "@/composables/useJobSubmission";
 import { useViewport } from "@/composables/useViewport";
 import type {
-  DailyReviewPushResult,
   DailyReviewReport,
   PushDailyReviewRequest
 } from "@/types";
@@ -17,6 +17,7 @@ import { Bell, Calendar, Clock, DataAnalysis, VideoCamera } from "@element-plus/
 
 const router = useRouter();
 const { isMobile } = useViewport();
+const { submitJob } = useJobSubmission();
 
 const loading = ref(false);
 const pushing = ref(false);
@@ -73,21 +74,31 @@ async function pushReport() {
       utcOffsetMinutes: getLocalUtcOffsetMinutes(),
       channels
     };
-    const { data } = await apiClient.post<DailyReviewPushResult>("/reports/daily/push", payload);
-    const successCount = data.results.filter((item) => item.success).length;
-    const summary = data.results.map((item) => `${item.channel}: ${item.message}`).join(" | ");
+    // Webhook/SMTP sends can take minutes: they run in the background with progress and cancel.
+    await submitJob("/reports/daily/push", payload, {
+      successMessage: "日报推送已提交到后台，可在进度卡片中查看或取消。",
+      onSettled: (job) => {
+        const result = job.result as
+          | { results?: Array<{ channel: string; success: boolean; message: string }> }
+          | undefined;
+        const results = result?.results ?? [];
+        if (results.length === 0) {
+          return;
+        }
 
-    if (successCount === data.results.length) {
-      ElMessage.success(summary);
-    } else if (successCount > 0) {
-      ElMessage.warning(summary);
-    } else {
-      ElMessage.error(summary);
-    }
+        const summary = results.map((item) => `${item.channel}: ${item.message}`).join(" | ");
+        const successCount = results.filter((item) => item.success).length;
+        if (successCount === results.length) {
+          ElMessage.success(summary);
+        } else if (successCount > 0) {
+          ElMessage.warning(summary);
+        } else {
+          ElMessage.error(summary);
+        }
+      }
+    });
 
     pushDialogVisible.value = false;
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "日报推送失败。"));
   } finally {
     pushing.value = false;
   }

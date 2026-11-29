@@ -28,7 +28,11 @@ class AppEmptyState extends StatelessWidget {
               color: const Color(0xFFEFF6FF),
               borderRadius: BorderRadius.circular(18),
             ),
-            child: const Icon(Icons.inbox_rounded, color: Color(0xFF2563EB), size: 28),
+            child: const Icon(
+              Icons.inbox_rounded,
+              color: Color(0xFF2563EB),
+              size: 28,
+            ),
           ),
           const SizedBox(height: 16),
           Text(
@@ -43,17 +47,11 @@ class AppEmptyState extends StatelessWidget {
           Text(
             description,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Color(0xFF64748B),
-              height: 1.5,
-            ),
+            style: const TextStyle(color: Color(0xFF64748B), height: 1.5),
           ),
           if (actionLabel != null && onAction != null) ...<Widget>[
             const SizedBox(height: 16),
-            FilledButton.tonal(
-              onPressed: onAction,
-              child: Text(actionLabel!),
-            ),
+            FilledButton.tonal(onPressed: onAction, child: Text(actionLabel!)),
           ],
         ],
       ),

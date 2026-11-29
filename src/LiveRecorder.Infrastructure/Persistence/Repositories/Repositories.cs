@@ -677,6 +677,53 @@ public sealed class SystemLogRepository : ISystemLogRepository
     public async Task<IReadOnlyList<SystemLogEntry>> ListAllAsync(CancellationToken cancellationToken = default) =>
         await _dbContext.SystemLogEntries.AsNoTracking().ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<SystemLogEntry>> ListByWindowAsync(
+        DateTimeOffset? fromUtc = null,
+        DateTimeOffset? toUtcExclusive = null,
+        string? category = null,
+        string? message = null,
+        Guid? recordSessionId = null,
+        Guid? liveRoomId = null,
+        int limit = 200000,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.SystemLogEntries.AsNoTracking();
+        if (fromUtc.HasValue)
+        {
+            query = query.Where(item => item.CreatedAt >= fromUtc.Value);
+        }
+
+        if (toUtcExclusive.HasValue)
+        {
+            query = query.Where(item => item.CreatedAt < toUtcExclusive.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            query = query.Where(item => item.Category == category);
+        }
+
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            query = query.Where(item => item.Message == message);
+        }
+
+        if (recordSessionId.HasValue)
+        {
+            query = query.Where(item => item.RecordSessionId == recordSessionId.Value);
+        }
+
+        if (liveRoomId.HasValue)
+        {
+            query = query.Where(item => item.LiveRoomId == liveRoomId.Value);
+        }
+
+        return await query
+            .OrderBy(static item => item.CreatedAt)
+            .Take(Math.Clamp(limit, 1, 500000))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<SystemLogEntry>> ListByRecordTaskIdsAsync(
         IReadOnlyCollection<Guid> recordTaskIds,
         CancellationToken cancellationToken = default)
@@ -783,6 +830,20 @@ public sealed class UserAccountRepository : IUserAccountRepository
 
     public Task<UserAccount?> GetByUsernameAsync(string username, CancellationToken cancellationToken = default) =>
         _dbContext.UserAccounts.FirstOrDefaultAsync(item => item.Username == username, cancellationToken);
+
+    public Task<UserAccount?> GetByExternalIdentityAsync(
+        string provider,
+        string subject,
+        CancellationToken cancellationToken = default) =>
+        _dbContext.UserAccounts.FirstOrDefaultAsync(
+            item => item.ExternalProvider == provider && item.ExternalSubject == subject,
+            cancellationToken);
+
+    public Task<UserAccount?> GetByEmailAsync(string email, CancellationToken cancellationToken = default) =>
+        _dbContext.UserAccounts.FirstOrDefaultAsync(item => item.Email == email, cancellationToken);
+
+    public Task<bool> UsernameExistsAsync(string username, CancellationToken cancellationToken = default) =>
+        _dbContext.UserAccounts.AnyAsync(item => item.Username == username, cancellationToken);
 
     public Task AddAsync(UserAccount userAccount, CancellationToken cancellationToken = default) =>
         _dbContext.UserAccounts.AddAsync(userAccount, cancellationToken).AsTask();

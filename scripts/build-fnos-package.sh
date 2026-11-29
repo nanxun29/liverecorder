@@ -75,7 +75,7 @@ npm run build --prefix "$ROOT_DIR/frontend"
 
 printf 'Publishing self-contained .NET application...\n'
 export NUGET_PACKAGES DOTNET_CLI_HOME
-RESTORE_SOURCES=(--source "https://mirrors.huaweicloud.com/repository/nuget/v3/index.json")
+RESTORE_SOURCES=(--source "https://api.nuget.org/v3/index.json")
 if [ -d "$NUGET_FEED" ]; then
     RESTORE_SOURCES=(--source "$NUGET_FEED" "${RESTORE_SOURCES[@]}")
 fi
@@ -105,7 +105,7 @@ mkdir -p \
     "$APT_ROOT/var/lib/apt/lists/partial" \
     "$APT_ROOT/var/lib/dpkg" \
     "$APT_ROOT/var/cache/apt/archives/partial"
-cp "$ROOT_DIR/scripts/fnos-bookworm.sources.list" "$APT_ROOT/etc/apt/sources.list"
+cp "${FNOS_APT_SOURCES:-$ROOT_DIR/scripts/fnos-bookworm.sources.list}" "$APT_ROOT/etc/apt/sources.list"
 touch "$APT_ROOT/var/lib/dpkg/status"
 
 APT_OPTIONS=(

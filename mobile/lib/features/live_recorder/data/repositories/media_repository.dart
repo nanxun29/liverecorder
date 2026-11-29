@@ -6,20 +6,40 @@ class MediaRepository {
 
   final ApiClient _apiClient;
 
-  Future<MediaBrowserResponse> browse({String? path}) async {
-    final response = await _apiClient.getJson(
-      '/api/media/browser',
-      queryParameters: <String, String>{
-        if (path != null && path.isNotEmpty) 'path': path,
-      },
-    ) as Map<String, dynamic>;
+  /// Directory listing only. `GET /api/media/browser` no longer returns file
+  /// metadata, so the request deliberately carries no metadata flag; call
+  /// [getMetadata] per file when the details are actually needed.
+  Future<MediaBrowserResponse> browse({
+    String? path,
+    ApiRequestOptions? options,
+  }) async {
+    final response =
+        await _apiClient.getJson(
+              '/api/media/browser',
+              queryParameters: <String, String>{
+                if (path != null && path.isNotEmpty) 'path': path,
+              },
+              options: options,
+            )
+            as Map<String, dynamic>;
     return MediaBrowserResponse.fromJson(response);
   }
 
-  Uri buildFileUri({
-    required String relativePath,
-    bool download = false,
-  }) {
+  Future<MediaFileMetadata> getMetadata(
+    String relativePath, {
+    ApiRequestOptions? options,
+  }) async {
+    final response =
+        await _apiClient.getJson(
+              '/api/media/metadata',
+              queryParameters: <String, String>{'path': relativePath},
+              options: options,
+            )
+            as Map<String, dynamic>;
+    return MediaFileMetadata.fromJson(response);
+  }
+
+  Uri buildFileUri({required String relativePath, bool download = false}) {
     return _apiClient.buildUri(
       '/api/media/file',
       queryParameters: <String, String>{
@@ -29,11 +49,18 @@ class MediaRepository {
     );
   }
 
-  Future<String> transcodeFile(String relativePath) async {
-    final response = await _apiClient.postJson(
-      '/api/media/transcode-file',
-      body: <String, dynamic>{'relativePath': relativePath},
-    ) as Map<String, dynamic>;
-    return response['message']?.toString() ?? '转码任务已提交';
+  /// Now a cancellable background job instead of an inline ffmpeg run.
+  Future<OperationJob> transcodeFile(
+    String relativePath, {
+    ApiRequestOptions? options,
+  }) async {
+    final response =
+        await _apiClient.postJson(
+              '/api/media/transcode-file',
+              body: <String, dynamic>{'relativePath': relativePath},
+              options: options,
+            )
+            as Map<String, dynamic>;
+    return OperationJob.fromJson(response);
   }
 }

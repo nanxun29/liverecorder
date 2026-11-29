@@ -2285,7 +2285,7 @@ public sealed partial class FfmpegService
             startedAt);
     }
 
-    private async Task RunManualFinalizeTaskAsync(Guid recordTaskId)
+    private async Task RunManualFinalizeTaskAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -2299,7 +2299,7 @@ public sealed partial class FfmpegService
                 .ThenInclude(item => item!.RecordTasks)
                 .Include(item => item.LiveRoom)
                 .Include(item => item.Result)
-                .FirstOrDefaultAsync(item => item.Id == recordTaskId);
+                .FirstOrDefaultAsync(item => item.Id == recordTaskId, cancellationToken);
 
             if (recordTask?.RecordSession is null)
             {
@@ -2332,10 +2332,10 @@ public sealed partial class FfmpegService
 
             foreach (var recorderOutputPath in recorderOutputPaths)
             {
-                await WaitForFileToStabilizeAsync(recorderOutputPath, CancellationToken.None);
+                await WaitForFileToStabilizeAsync(recorderOutputPath, cancellationToken);
             }
 
-            var settings = await settingsService.GetAsync();
+            var settings = await settingsService.GetAsync(cancellationToken);
             var endedAt = recordTask.EndedAt ?? DateTimeOffset.UtcNow;
             var durationSeconds = recordTask.DurationSeconds ?? recordTask.Result?.DurationSeconds;
             var finalizationResult = await TryFinalizeTaskOutputAsync(
@@ -2345,15 +2345,36 @@ public sealed partial class FfmpegService
                 session,
                 recordTask,
                 durationSeconds,
-                recorderOutputPaths);
+                recorderOutputPaths,
+                cancellationToken);
 
             var effectiveOutputPath = finalizationResult.OutputPath;
             var finalizationError = finalizationResult.ErrorMessage;
+
+            if (IsCancelledFinalizeError(finalizationError))
+            {
+                // User cancelled: keep the task retryable instead of marking it failed.
+                recordTask.MarkProcessing(
+                    "[cancelled] 手动转码已取消，可稍后重试。",
+                    endedAt);
+                await dbContext.SaveChangesAsync(CancellationToken.None);
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "FFmpeg",
+                    "Manual MP4 finalization was cancelled by the user.",
+                    effectiveOutputPath,
+                    recordTask.LiveRoomId,
+                    recordTask.RecordSessionId,
+                    recordTask.Id,
+                    CancellationToken.None);
+                return;
+            }
+
             var fileSize = CalculateFileSize(effectiveOutputPath);
             var mediaValidation = await ValidateMediaArtifactAsync(
                 effectiveOutputPath,
                 session.OutputFormat,
-                CancellationToken.None);
+                cancellationToken);
             durationSeconds = mediaValidation.DurationSeconds;
             var danmakuPath = recordTask.Result?.DanmakuFilePath ?? GuessDanmakuPath(recordTask.OutputFilePath);
             var danmakuMessageCount = recordTask.Result?.DanmakuMessageCount ?? CountDanmakuMessages(danmakuPath);
@@ -2405,13 +2426,13 @@ public sealed partial class FfmpegService
                 session.MarkCompleted(endedAt);
             }
 
-            await dbContext.SaveChangesAsync();
+            await dbContext.SaveChangesAsync(cancellationToken);
 
             if ((recordTask.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped) &&
                 HasUsableOutput(effectiveOutputPath, fileSize))
             {
                 var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
-                await completionDispatchService.TryDispatchTaskAsync(recordTask.Id, CancellationToken.None);
+                await completionDispatchService.TryDispatchTaskAsync(recordTask.Id, cancellationToken);
             }
 
             await logService.WriteAsync(
@@ -2425,7 +2446,13 @@ public sealed partial class FfmpegService
                     : $"{effectiveOutputPath}; {finalizationError}",
                 recordTask.LiveRoomId,
                 recordTask.RecordSessionId,
-                recordTask.Id);
+                recordTask.Id,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Manual MP4 finalization was cancelled for task {RecordTaskId}", recordTaskId);
+            await MarkManualFinalizeCancelledAsync(recordTaskId);
         }
         catch (Exception ex)
         {
@@ -2450,6 +2477,39 @@ public sealed partial class FfmpegService
         finally
         {
             ClearPostProcessState(recordTaskId);
+        }
+    }
+
+    /// <summary>Keeps a cancelled manual finalization retryable instead of recording a failure.</summary>
+    private async Task MarkManualFinalizeCancelledAsync(Guid recordTaskId)
+    {
+        try
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
+            var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
+            var recordTask = await dbContext.RecordTasks
+                .FirstOrDefaultAsync(item => item.Id == recordTaskId, CancellationToken.None);
+            if (recordTask is null)
+            {
+                return;
+            }
+
+            recordTask.MarkProcessing("[cancelled] 手动转码已取消，可稍后重试。", recordTask.EndedAt ?? DateTimeOffset.UtcNow);
+            await dbContext.SaveChangesAsync(CancellationToken.None);
+            await logService.WriteAsync(
+                SystemLogLevel.Warning,
+                "FFmpeg",
+                "Manual MP4 finalization was cancelled by the user.",
+                recordTask.OutputFilePath ?? string.Empty,
+                recordTask.LiveRoomId,
+                recordTask.RecordSessionId,
+                recordTask.Id,
+                CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to record cancellation for task {RecordTaskId}", recordTaskId);
         }
     }
 

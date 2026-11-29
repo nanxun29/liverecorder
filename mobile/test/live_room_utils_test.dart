@@ -53,27 +53,32 @@ void main() {
         currentRecordingState: 2,
       );
 
-      final rooms = <LiveRoom>[offlineRoom, liveRoom]..sort(compareMonitorRooms);
+      final rooms = <LiveRoom>[offlineRoom, liveRoom]
+        ..sort(compareMonitorRooms);
 
       expect(rooms.first.id, 'live');
     });
 
-    test('sorts recording rooms before non-recording rooms inside same live group', () {
-      final recordingRoom = _buildRoom(
-        id: 'recording',
-        availabilityStatus: 2,
-        currentRecordingState: 2,
-      );
-      final idleRoom = _buildRoom(
-        id: 'idle',
-        availabilityStatus: 2,
-        currentRecordingState: 1,
-      );
+    test(
+      'sorts recording rooms before non-recording rooms inside same live group',
+      () {
+        final recordingRoom = _buildRoom(
+          id: 'recording',
+          availabilityStatus: 2,
+          currentRecordingState: 2,
+        );
+        final idleRoom = _buildRoom(
+          id: 'idle',
+          availabilityStatus: 2,
+          currentRecordingState: 1,
+        );
 
-      final rooms = <LiveRoom>[idleRoom, recordingRoom]..sort(compareMonitorRooms);
+        final rooms = <LiveRoom>[idleRoom, recordingRoom]
+          ..sort(compareMonitorRooms);
 
-      expect(rooms.first.id, 'recording');
-    });
+        expect(rooms.first.id, 'recording');
+      },
+    );
   });
 }
 
@@ -107,7 +112,9 @@ LiveRoom _buildRoom({
     pollingIntervalSecondsOverride: null,
     originalLiveRoomUrl: originalLiveRoomUrl,
     overrides: LiveRoomSettingsOverrides.fromJson(const <String, dynamic>{}),
-    effectiveSettings: LiveRoomEffectiveSettings.fromJson(const <String, dynamic>{}),
+    effectiveSettings: LiveRoomEffectiveSettings.fromJson(
+      const <String, dynamic>{},
+    ),
     isEnabled: true,
     availabilityStatus: availabilityStatus,
     currentRecordingState: currentRecordingState,

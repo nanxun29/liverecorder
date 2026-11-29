@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import apiClient, { getApiErrorMessage } from "@/api/client";
@@ -6,6 +6,8 @@ import type {
   CleanupOperation,
   CleanupVideoFileCondition,
   EventScriptTestResult,
+  OAuthSettings,
+  OAuthTestResult,
   OpenListConnectionTestResult,
   OpenListDirectoryItem,
   OpenListDirectoryListResult,
@@ -48,6 +50,94 @@ const { isMobile } = useViewport();
 const { themeMode, density, sidebarCollapsed } = useUiPreferences();
 
 const loading = ref(false);
+const loadedOnce = ref(false);
+const ssoLoading = ref(false);
+const ssoSaving = ref(false);
+const ssoTesting = ref(false);
+const ssoError = ref("");
+const ssoNewGroup = ref("");
+const ssoSettings = reactive<OAuthSettings>({
+  enabled: false,
+  displayName: "单点登录",
+  authority: "",
+  clientId: "",
+  clientSecret: "",
+  scopes: "openid profile email",
+  authorizeUrl: "",
+  tokenUrl: "",
+  userInfoUrl: "",
+  endSessionUrl: "",
+  externalBaseUrl: "",
+  groupsClaim: "groups,roles,realm_access.roles",
+  allowedGroups: [],
+  subjectClaim: "sub",
+  usernameClaim: "preferred_username",
+  displayNameClaim: "name",
+  emailClaim: "email",
+  autoProvisionUsers: true,
+  allowLocalPasswordLogin: true,
+  deviceFlowEnabled: true,
+  autoRedirect: false,
+  clockSkewSeconds: 300
+});
+const ssoTestResult = ref<OAuthTestResult | null>(null);
+
+async function loadSsoSettings() {
+  ssoLoading.value = true;
+  ssoError.value = "";
+  try {
+    const { data } = await apiClient.get<OAuthSettings>("/auth/oauth/settings");
+    Object.assign(ssoSettings, data);
+    ssoSettings.allowedGroups = [...(data.allowedGroups ?? [])];
+  } catch (error) {
+    ssoError.value = getApiErrorMessage(error, "单点登录设置加载失败。");
+  } finally {
+    ssoLoading.value = false;
+  }
+}
+
+function addSsoGroup() {
+  const value = ssoNewGroup.value.trim();
+  if (!value || ssoSettings.allowedGroups.some((item) => item.toLowerCase() === value.toLowerCase())) {
+    ssoNewGroup.value = "";
+    return;
+  }
+
+  ssoSettings.allowedGroups = [...ssoSettings.allowedGroups, value];
+  ssoNewGroup.value = "";
+}
+
+function removeSsoGroup(group: string) {
+  ssoSettings.allowedGroups = ssoSettings.allowedGroups.filter((item) => item !== group);
+}
+
+async function saveSsoSettings() {
+  ssoSaving.value = true;
+  try {
+    const { data } = await apiClient.put<OAuthSettings>("/auth/oauth/settings", ssoSettings);
+    Object.assign(ssoSettings, data);
+    ssoSettings.allowedGroups = [...(data.allowedGroups ?? [])];
+    ElMessage.success("单点登录设置已保存");
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "单点登录设置保存失败"));
+  } finally {
+    ssoSaving.value = false;
+  }
+}
+
+async function testSsoSettings() {
+  ssoTesting.value = true;
+  ssoTestResult.value = null;
+  try {
+    const { data } = await apiClient.post<OAuthTestResult>("/auth/oauth/test", { settings: ssoSettings });
+    ssoTestResult.value = data;
+    ElMessage[data.success ? "success" : "warning"](data.message);
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "连接测试失败"));
+  } finally {
+    ssoTesting.value = false;
+  }
+}
 const saving = ref(false);
 const changingPassword = ref(false);
 const testingEmail = ref(false);
@@ -77,7 +167,7 @@ const scriptTestResults = reactive<Record<ScriptEventType, EventScriptTestResult
 const webhookTestResult = ref<WebhookTestResult | null>(null);
 const retentionCleanupOperation = ref<CleanupOperation | null>(null);
 const loadError = ref("");
-const settingSections = ["recording", "upload", "automation", "notifications", "platform", "account"] as const;
+const settingSections = ["recording", "upload", "automation", "notifications", "platform", "account", "sso"] as const;
 type SettingSection = typeof settingSections[number];
 
 function normalizeSettingSection(value: unknown): SettingSection {
@@ -458,7 +548,8 @@ const retentionCleanupStatusLabelMap: Record<CleanupOperation["status"], string>
   queued: "等待执行",
   running: "执行中",
   completed: "已完成",
-  failed: "失败"
+  failed: "失败",
+  cancelled: "已取消"
 };
 const retentionCleanupStatusLabel = computed(() =>
   retentionCleanupOperation.value ? retentionCleanupStatusLabelMap[retentionCleanupOperation.value.status] : ""
@@ -653,6 +744,7 @@ async function loadSettings() {
     form.platformRequestSettings = normalizePlatformRequestSettings(data.platformRequestSettings);
     syncLegacyPlatformAliasesFromMap();
     markSettingsSaved();
+    loadedOnce.value = true;
   } catch (error) {
     loadError.value = getApiErrorMessage(error, "系统设置加载失败，请稍后重试。");
   } finally {
@@ -810,6 +902,16 @@ async function runRetentionCleanup() {
     ElMessage.error(getApiErrorMessage(error, "保留清理执行失败"));
   } finally {
     runningRetentionCleanup.value = false;
+  }
+}
+
+async function cancelRetentionCleanup(id: string) {
+  try {
+    const { data } = await apiClient.post<CleanupOperation>(`/cleanup-operations/${id}/cancel`);
+    retentionCleanupOperation.value = data;
+    ElMessage.info("已发送取消请求，清理任务会在当前批次结束时停止。");
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "取消失败，请稍后重试。"));
   }
 }
 
@@ -1024,6 +1126,10 @@ async function syncSettingsHash(hash = route.hash) {
     activeSettingTab.value = "account";
   }
 
+  if (hash === "#sso") {
+    activeSettingTab.value = "sso";
+  }
+
   await nextTick();
   document.querySelector(hash)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -1033,6 +1139,7 @@ onMounted(async () => {
     await router.replace({ name: "settings", params: { section: activeSettingTab.value }, hash: route.hash });
   }
   await loadSettings();
+  await loadSsoSettings();
   await restoreRetentionCleanupTracking();
   await syncSettingsHash();
 });
@@ -1142,7 +1249,7 @@ onBeforeRouteLeave(async () => {
       </label>
     </section>
 
-    <div class="settings-grid" v-loading="loading">
+    <div class="settings-grid" v-loading="loading && !loadedOnce">
       <el-tabs
         v-model="activeSettingTab"
         type="border-card"
@@ -1394,9 +1501,20 @@ onBeforeRouteLeave(async () => {
             <li v-for="warning in retentionCleanupWarningsPreview" :key="warning">{{ warning }}</li>
           </ul>
           <div class="action-strip">
-            <div class="helper-text">刷新页面后仍会继续跟踪该任务，直到完成或失败。</div>
+            <div class="helper-text">刷新页面后仍会继续跟踪该任务，直到完成、被取消或失败。</div>
             <el-button v-if="retentionCleanupFinished" text @click="clearTrackedRetentionCleanup">关闭</el-button>
-            <el-tag v-else :type="retentionCleanupTagType">{{ retentionCleanupStatusLabel }}</el-tag>
+            <template v-else>
+              <el-button
+                v-if="retentionCleanupOperation.canCancel"
+                type="danger"
+                plain
+                size="small"
+                @click="cancelRetentionCleanup(retentionCleanupOperation.id)"
+              >
+                取消清理
+              </el-button>
+              <el-tag :type="retentionCleanupTagType">{{ retentionCleanupStatusLabel }}</el-tag>
+            </template>
           </div>
         </div>
       </el-card>
@@ -2300,6 +2418,159 @@ onBeforeRouteLeave(async () => {
       </el-card>
 
         </el-tab-pane>
+        <el-tab-pane label="单点登录" name="sso">
+          <el-card id="sso" class="surface-card settings-card settings-grid__full" shadow="never" v-loading="ssoLoading">
+            <h3 class="section-title">OAuth2 / OIDC 单点登录</h3>
+            <p class="section-subtitle">
+              使用统一身份（Keycloak、Authentik、Entra ID、Casdoor 等）登录。仅允许组成员进入：未配置组或不在组内的用户一律拒绝。
+            </p>
+
+            <el-alert
+              v-if="ssoError"
+              class="settings-alert"
+              type="error"
+              :closable="false"
+              show-icon
+              :title="ssoError"
+            />
+
+            <el-alert
+              v-if="ssoSettings.enabled && ssoSettings.allowedGroups.length === 0"
+              class="settings-alert"
+              type="warning"
+              :closable="false"
+              show-icon
+              title="尚未配置允许的用户组"
+              description="当前配置下任何人都无法通过单点登录进入（fail-closed）。请至少添加一个组名。"
+            />
+
+            <el-form label-position="top" class="settings-form">
+              <el-form-item label="启用单点登录">
+                <el-switch v-model="ssoSettings.enabled" />
+              </el-form-item>
+
+              <el-form-item label="登录按钮名称">
+                <el-input v-model="ssoSettings.displayName" placeholder="例如 Keycloak / 企业 SSO" />
+              </el-form-item>
+
+              <el-form-item label="Authority（OIDC 发行方）">
+                <el-input v-model="ssoSettings.authority" placeholder="https://sso.example.com/realms/main" />
+              </el-form-item>
+
+              <el-form-item label="Client ID">
+                <el-input v-model="ssoSettings.clientId" />
+              </el-form-item>
+
+              <el-form-item label="Client Secret">
+                <el-input v-model="ssoSettings.clientSecret" type="password" show-password placeholder="留空或保持 ******** 表示不修改" />
+              </el-form-item>
+
+              <el-form-item label="Scopes">
+                <el-input v-model="ssoSettings.scopes" placeholder="openid profile email" />
+              </el-form-item>
+
+              <el-form-item label="组声明（多个用逗号分隔，支持点号嵌套）">
+                <el-input v-model="ssoSettings.groupsClaim" placeholder="groups,roles,realm_access.roles" />
+              </el-form-item>
+
+              <el-form-item label="允许登录的组名">
+                <div class="sso-groups">
+                  <el-tag
+                    v-for="group in ssoSettings.allowedGroups"
+                    :key="group"
+                    closable
+                    @close="removeSsoGroup(group)"
+                  >
+                    {{ group }}
+                  </el-tag>
+                  <el-input
+                    v-model="ssoNewGroup"
+                    class="sso-groups__input"
+                    placeholder="输入组名后回车"
+                    @keyup.enter="addSsoGroup"
+                  />
+                  <el-button text @click="addSsoGroup">添加</el-button>
+                </div>
+              </el-form-item>
+
+              <el-form-item label="外部访问地址（反向代理后的地址，用于生成回调地址）">
+                <el-input v-model="ssoSettings.externalBaseUrl" placeholder="https://recorder.example.com" />
+              </el-form-item>
+
+              <el-form-item label="自动创建本地账号">
+                <el-switch v-model="ssoSettings.autoProvisionUsers" />
+              </el-form-item>
+
+              <el-form-item label="保留本地账号密码登录">
+                <el-switch v-model="ssoSettings.allowLocalPasswordLogin" />
+              </el-form-item>
+
+              <el-form-item label="启用设备码登录（移动端）">
+                <el-switch v-model="ssoSettings.deviceFlowEnabled" />
+              </el-form-item>
+
+              <el-form-item label="登录页自动跳转">
+                <el-switch v-model="ssoSettings.autoRedirect" />
+              </el-form-item>
+
+              <el-form-item label="时钟偏移容忍（秒）">
+                <el-input-number v-model="ssoSettings.clockSkewSeconds" :min="0" :max="3600" :step="30" />
+              </el-form-item>
+
+              <el-divider content-position="left">手动端点（非标准 OIDC 提供方）</el-divider>
+
+              <el-form-item label="Authorize URL">
+                <el-input v-model="ssoSettings.authorizeUrl" />
+              </el-form-item>
+              <el-form-item label="Token URL">
+                <el-input v-model="ssoSettings.tokenUrl" />
+              </el-form-item>
+              <el-form-item label="UserInfo URL">
+                <el-input v-model="ssoSettings.userInfoUrl" />
+              </el-form-item>
+              <el-form-item label="End Session URL">
+                <el-input v-model="ssoSettings.endSessionUrl" />
+              </el-form-item>
+
+              <el-form-item label="声明映射">
+                <div class="sso-claims">
+                  <el-input v-model="ssoSettings.subjectClaim" placeholder="sub" />
+                  <el-input v-model="ssoSettings.usernameClaim" placeholder="preferred_username" />
+                  <el-input v-model="ssoSettings.displayNameClaim" placeholder="name" />
+                  <el-input v-model="ssoSettings.emailClaim" placeholder="email" />
+                </div>
+              </el-form-item>
+            </el-form>
+
+            <div class="action-strip">
+              <div class="helper-text">
+                保存后，允许名单内的用户在本系统内拥有完整管理权限；请务必只添加可信的组。
+              </div>
+              <el-button :loading="ssoTesting" @click="testSsoSettings">测试连接</el-button>
+              <el-button type="primary" :loading="ssoSaving" @click="saveSsoSettings">保存设置</el-button>
+            </div>
+
+            <el-alert
+              v-if="ssoTestResult"
+              class="settings-alert"
+              :type="ssoTestResult.success ? 'success' : 'warning'"
+              :closable="false"
+              show-icon
+              :title="ssoTestResult.message"
+            >
+              <div class="test-result__meta">
+                <div>Issuer：{{ ssoTestResult.issuer || "-" }}</div>
+                <div>Authorize：{{ ssoTestResult.authorizeEndpoint || "-" }}</div>
+                <div>Token：{{ ssoTestResult.tokenEndpoint || "-" }}</div>
+                <div>UserInfo：{{ ssoTestResult.userInfoEndpoint || "-" }}</div>
+                <div>回调地址：{{ ssoTestResult.redirectUri || "-" }}</div>
+              </div>
+              <ul v-if="ssoTestResult.warnings.length" class="test-result__list">
+                <li v-for="warning in ssoTestResult.warnings" :key="warning">{{ warning }}</li>
+              </ul>
+            </el-alert>
+          </el-card>
+        </el-tab-pane>
         <el-tab-pane label="平台请求" name="platform">
 
       <el-card class="surface-card settings-card settings-grid__full" shadow="never">
@@ -2537,6 +2808,10 @@ onBeforeRouteLeave(async () => {
   align-items: start;
   gap: 18px;
 }
+
+.sso-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sso-groups__input { width: 220px; }
+.sso-claims { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; width: 100%; }
 
 .settings-quickbar {
   display: flex;

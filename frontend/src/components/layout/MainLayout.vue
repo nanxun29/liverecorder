@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
+import { useOperationsStore } from "@/stores/operations";
+import OperationProgressCard from "@/components/operation/OperationProgressCard.vue";
 import { useBackendStatus } from "@/composables/useBackendStatus";
 import { useUiPreferences } from "@/composables/useUiPreferences";
 import { Bell, Collection, DataAnalysis, Menu, Moon, Setting, Sunny, Tickets, VideoCamera } from "@element-plus/icons-vue";
@@ -9,8 +11,19 @@ import { Bell, Collection, DataAnalysis, Menu, Moon, Setting, Sunny, Tickets, Vi
 const router = useRouter();
 const route = useRoute();
 const authStore = useAuthStore();
+const operationsStore = useOperationsStore();
 const { backendUnavailable, backendMessage, backendLastChangedAt } = useBackendStatus();
 const { resolvedTheme, sidebarCollapsed, cycleThemeMode, toggleSidebarCollapsed } = useUiPreferences();
+
+onMounted(async () => {
+  await operationsStore.resumeTracked();
+  operationsStore.connectStream(authStore.token);
+});
+
+onBeforeUnmount(() => {
+  operationsStore.disconnectStream();
+  operationsStore.stopFollowing();
+});
 
 const navigationGroups = [
   {
@@ -220,6 +233,14 @@ async function handleLogout() {
           type="error" :closable="false" show-icon
           title="后端服务暂时不可用" :description="backendMessage"
         />
+        <div v-if="operationsStore.activeJobs.length > 0" class="global-operation-jobs" aria-label="后台任务进度">
+          <OperationProgressCard
+            v-for="job in operationsStore.activeJobs"
+            :key="job.id"
+            :job="job"
+            @cancel="operationsStore.cancel"
+          />
+        </div>
         <router-view v-slot="{ Component, route: viewRoute }">
           <transition name="page-swap" mode="out-in">
             <component
@@ -347,6 +368,7 @@ html[data-theme="dark"] .app-topbar { border-bottom-color: rgba(255,255,255,.06)
     var(--bg-base);
 }
 .backend-alert { width: min(100%, var(--page-max)); margin: 0 auto 18px; border-radius: var(--radius-md); }
+.global-operation-jobs { width: min(100%, var(--page-max)); margin: 0 auto 18px; display: flex; flex-direction: column; gap: 10px; }
 .workspace-tabs { display: flex; align-items: center; gap: 4px; width: min(100%, var(--page-max)); margin: 0 auto 16px; padding: 4px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface); }
 .workspace-tabs button { min-height: 33px; padding: 0 13px; border: 0; border-radius: 7px; color: var(--text-muted); background: transparent; font-size: 11px; font-weight: 700; }
 .workspace-tabs button:hover { color: var(--text-primary); background: var(--surface-muted); }

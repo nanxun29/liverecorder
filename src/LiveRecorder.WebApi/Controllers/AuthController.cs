@@ -8,11 +8,16 @@ namespace LiveRecorder.WebApi.Controllers;
 [Route("api/auth")]
 public sealed class AuthController : ControllerBase
 {
-    private readonly IAuthService _authService;
+    /// <summary>Placeholder returned instead of the stored client secret.</summary>
+    private const string SecretPlaceholder = "********";
 
-    public AuthController(IAuthService authService)
+    private readonly IAuthService _authService;
+    private readonly IOAuthService _oauthService;
+
+    public AuthController(IAuthService authService, IOAuthService oauthService)
     {
         _authService = authService;
+        _oauthService = oauthService;
     }
 
     [HttpPost("login")]
@@ -37,10 +42,192 @@ public sealed class AuthController : ControllerBase
     [HttpPost("change-password")]
     public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken cancellationToken)
     {
-        var currentUser = HttpContext.Items["CurrentUser"] as AuthenticatedUser
-            ?? throw new InvalidOperationException("未登录。");
-
+        var currentUser = CurrentUser();
         await _authService.ChangePasswordAsync(currentUser.UserId, request, cancellationToken);
         return NoContent();
+    }
+
+    /// <summary>Returns the authenticated profile (used by the SSO callback to hydrate the session).</summary>
+    [HttpGet("me")]
+    public ActionResult<AuthenticatedUser> Me() => Ok(CurrentUser());
+
+    // ── SSO / OIDC ───────────────────────────────────────────────────────────
+
+    /// <summary>Public provider information for the login page (no secrets).</summary>
+    [HttpGet("oauth/provider")]
+    public async Task<ActionResult<OAuthProviderInfoDto>> GetProvider(CancellationToken cancellationToken) =>
+        Ok(await _oauthService.GetProviderInfoAsync(cancellationToken));
+
+    /// <summary>Starts the authorization code flow and redirects to the identity provider.</summary>
+    [HttpGet("oauth/start")]
+    public async Task<IActionResult> Start(
+        [FromQuery] string? returnUrl,
+        [FromQuery] bool rememberMe = false,
+        [FromQuery] string? flow = null,
+        [FromQuery] string? userCode = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = new BeginOAuthRequest
+        {
+            ReturnUrl = returnUrl,
+            RememberMe = rememberMe,
+            Flow = flow,
+            UserCode = userCode
+        };
+
+        var result = await _oauthService.BeginAuthorizationAsync(request, BuildRedirectUri(), cancellationToken);
+        return Redirect(result.RedirectUrl);
+    }
+
+    /// <summary>Authorization code callback. Redirects back to the SPA with the session in the fragment.</summary>
+    [HttpGet("oauth/callback")]
+    public async Task<IActionResult> Callback(
+        [FromQuery] string? code,
+        [FromQuery] string? state,
+        [FromQuery] string? error,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var result = await _oauthService.HandleCallbackAsync(
+                code ?? string.Empty,
+                state ?? string.Empty,
+                error,
+                BuildRedirectUri(),
+                cancellationToken);
+
+            if (result.DeviceAuthorized)
+            {
+                return Content(BuildDeviceAuthorizedHtml(result.DeviceUserCode), "text/html; charset=utf-8");
+            }
+
+            var baseUrl = ResolveExternalBaseUrl();
+            var fragment = new List<string>
+            {
+                $"token={Uri.EscapeDataString(result.Session.Token)}",
+                $"expiresAt={Uri.EscapeDataString(result.Session.ExpiresAt.ToString("O"))}"
+            };
+            if (result.RememberMe)
+            {
+                fragment.Add("rememberMe=1");
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.ReturnUrl))
+            {
+                fragment.Add($"returnUrl={Uri.EscapeDataString(result.ReturnUrl)}");
+            }
+
+            return Redirect($"{baseUrl}/auth/callback#{string.Join('&', fragment)}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException)
+        {
+            var baseUrl = ResolveExternalBaseUrl();
+            return Redirect($"{baseUrl}/auth/callback#error={Uri.EscapeDataString(ex.Message)}");
+        }
+    }
+
+    /// <summary>Device flow (RFC 8628) start — used by the mobile app.</summary>
+    [HttpPost("oauth/device/start")]
+    public async Task<ActionResult<OAuthDeviceStartResultDto>> DeviceStart(CancellationToken cancellationToken) =>
+        Ok(await _oauthService.BeginDeviceAuthorizationAsync(ResolveExternalBaseUrl(), cancellationToken));
+
+    [HttpPost("oauth/device/poll")]
+    public async Task<ActionResult<OAuthDevicePollResultDto>> DevicePoll(
+        [FromBody] OAuthDevicePollRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _oauthService.PollDeviceAuthorizationAsync(request.UserCode, cancellationToken));
+
+    /// <summary>Authenticated: current SSO configuration (client secret masked).</summary>
+    [HttpGet("oauth/settings")]
+    public async Task<ActionResult<OAuthSettingsDto>> GetSettings(CancellationToken cancellationToken)
+    {
+        EnsureAuthenticated();
+        var settings = await _oauthService.GetSettingsAsync(cancellationToken);
+        return Ok(Mask(settings));
+    }
+
+    /// <summary>Authenticated: saves the SSO configuration. A masked secret keeps the stored one.</summary>
+    [HttpPut("oauth/settings")]
+    public async Task<ActionResult<OAuthSettingsDto>> UpdateSettings(
+        [FromBody] OAuthSettingsDto request,
+        CancellationToken cancellationToken)
+    {
+        EnsureAuthenticated();
+        if (request is null)
+        {
+            return BadRequest("设置内容不能为空。");
+        }
+
+        if (string.Equals(request.ClientSecret, SecretPlaceholder, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(request.ClientSecret))
+        {
+            var existing = await _oauthService.GetSettingsAsync(cancellationToken);
+            request.ClientSecret = existing.ClientSecret;
+        }
+
+        var saved = await _oauthService.UpdateSettingsAsync(request, cancellationToken);
+        return Ok(Mask(saved));
+    }
+
+    /// <summary>Authenticated: validates the (draft) SSO configuration against the provider.</summary>
+    [HttpPost("oauth/test")]
+    public async Task<ActionResult<OAuthTestResultDto>> Test(
+        [FromBody] OAuthTestRequest? request,
+        CancellationToken cancellationToken)
+    {
+        EnsureAuthenticated();
+        var draft = request?.Settings;
+        if (draft is not null &&
+            (string.Equals(draft.ClientSecret, SecretPlaceholder, StringComparison.Ordinal) ||
+             string.IsNullOrWhiteSpace(draft.ClientSecret)))
+        {
+            var existing = await _oauthService.GetSettingsAsync(cancellationToken);
+            draft.ClientSecret = existing.ClientSecret;
+        }
+
+        return Ok(await _oauthService.TestConnectionAsync(draft, BuildRedirectUri(), cancellationToken));
+    }
+
+    private static OAuthSettingsDto Mask(OAuthSettingsDto settings)
+    {
+        var clone = settings.Clone();
+        clone.ClientSecret = string.IsNullOrWhiteSpace(settings.ClientSecret) ? string.Empty : SecretPlaceholder;
+        return clone;
+    }
+
+    private AuthenticatedUser CurrentUser() =>
+        HttpContext.Items["CurrentUser"] as AuthenticatedUser
+        ?? throw new InvalidOperationException("未登录。");
+
+    private void EnsureAuthenticated() => _ = CurrentUser();
+
+    /// <summary>Redirect uri registered at the identity provider (this API origin).</summary>
+    private string BuildRedirectUri() => $"{ResolveExternalBaseUrl()}/api/auth/oauth/callback";
+
+    private string ResolveExternalBaseUrl()
+    {
+        var forwardedProto = Request.Headers["X-Forwarded-Proto"].ToString();
+        var forwardedHost = Request.Headers["X-Forwarded-Host"].ToString();
+        var scheme = string.IsNullOrWhiteSpace(forwardedProto) ? Request.Scheme : forwardedProto.Split(',')[0].Trim();
+        var host = !string.IsNullOrWhiteSpace(forwardedHost)
+            ? forwardedHost.Split(',')[0].Trim()
+            : Request.Host.Value;
+        return $"{scheme}://{host}".TrimEnd('/');
+    }
+
+    private static string BuildDeviceAuthorizedHtml(string? userCode)
+    {
+        const string style =
+            "body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:grid;place-items:center;" +
+            "min-height:100vh;margin:0;background:#f6f7fb;color:#1f2937}" +
+            ".card{background:#fff;padding:32px 40px;border-radius:16px;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,.08)}" +
+            ".code{font-size:22px;font-weight:700;letter-spacing:.12em;margin:12px 0}";
+
+        return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\" />" +
+               "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />" +
+               "<title>授权成功</title><style>" + style + "</style></head><body><div class=\"card\">" +
+               "<h1>授权成功</h1><p>请返回 Live Recorder App 继续登录。</p>" +
+               "<p class=\"code\">" + System.Net.WebUtility.HtmlEncode(userCode ?? string.Empty) + "</p>" +
+               "</div></body></html>";
     }
 }

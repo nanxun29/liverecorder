@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import apiClient, { getApiErrorMessage } from "@/api/client";
+import { useJobSubmission } from "@/composables/useJobSubmission";
 import { useViewport } from "@/composables/useViewport";
 import { useDanmakuPlayer } from "@/composables/useDanmakuPlayer";
 import DanmakuPlayer from "@/components/player/DanmakuPlayer.vue";
@@ -37,6 +38,7 @@ const previewUrl = ref("");
 const previewExpiresAt = ref("");
 const previewMessage = ref("");
 const { isMobile } = useViewport();
+const { submitJob } = useJobSubmission();
 
 // Danmaku replay state
 const { danmakuEvents, loading: danmakuLoading, error: danmakuError, loadTaskDanmaku, clear: clearDanmaku } = useDanmakuPlayer();
@@ -157,12 +159,13 @@ async function startManualTranscode() {
   manualTranscodeLoading.value = true;
 
   try {
-    const { data } = await apiClient.post<RecordTaskDetail>(`/record-tasks/${props.id}/transcode`);
-    detail.value = data;
+    await submitJob(`/record-tasks/${props.id}/transcode`, undefined, {
+      successMessage: "手动转码已提交到后台，可在进度卡片中查看进度或取消。",
+      onSettled: () => {
+        void loadDetailAndPreview();
+      }
+    });
     await loadPreview();
-    ElMessage.success("已开始手动转码，请稍后刷新查看进度。");
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "手动转码启动失败，请稍后重试。"));
   } finally {
     manualTranscodeLoading.value = false;
   }
@@ -172,11 +175,12 @@ async function uploadTaskArtifacts() {
   uploadLoading.value = true;
 
   try {
-    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${props.id}/upload`);
-    ElMessage[data.success ? "success" : "warning"](data.message);
-    await loadDetailAndPreview();
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "上传任务文件失败，请稍后重试。"));
+    await submitJob(`/record-tasks/${props.id}/upload`, undefined, {
+      successMessage: "上传已提交到后台，可在进度卡片中查看或取消。",
+      onSettled: () => {
+        void loadDetailAndPreview();
+      }
+    });
   } finally {
     uploadLoading.value = false;
   }
@@ -186,13 +190,12 @@ async function triggerSegmentCompleted() {
   triggerEventLoading.value = true;
 
   try {
-    const { data } = await apiClient.post<ManualSegmentCompletedTriggerResult>(
-      `/record-tasks/${props.id}/trigger-segment-completed`
-    );
-    ElMessage[data.success ? "success" : "warning"](data.message);
-    await loadDetailAndPreview();
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, "手动触发分片完成事件失败，请稍后重试。"));
+    await submitJob(`/record-tasks/${props.id}/trigger-segment-completed`, undefined, {
+      successMessage: "事件脚本已在后台执行。",
+      onSettled: () => {
+        void loadDetailAndPreview();
+      }
+    });
   } finally {
     triggerEventLoading.value = false;
   }

@@ -49,10 +49,7 @@ class MetricCard extends StatelessWidget {
               description,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Color(0xFF64748B),
-                height: 1.45,
-              ),
+              style: const TextStyle(color: Color(0xFF64748B), height: 1.45),
             ),
           ),
           const SizedBox(height: 14),

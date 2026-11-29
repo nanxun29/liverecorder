@@ -3,13 +3,16 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus";
 import { useRoute } from "vue-router";
 import apiClient, { getApiErrorMessage } from "@/api/client";
+import type { OperationJob } from "@/api/operations";
 import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
 import PlatformMark from "@/components/ui/PlatformMark.vue";
 import RightDrawer from "@/components/ui/RightDrawer.vue";
 import SafeAvatar from "@/components/ui/SafeAvatar.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
+import OperationProgressCard from "@/components/operation/OperationProgressCard.vue";
 import { useViewport } from "@/composables/useViewport";
+import { useOperationsStore } from "@/stores/operations";
 import type { BatchLiveRoomsResult, ImportLiveRoomsRequest, ImportLiveRoomsResult, LiveRoom, RecordTask } from "@/types";
 import {
   autoStartDecisionLabelMap,
@@ -37,6 +40,8 @@ const batchActionLoading = ref(false);
 const startLoading = ref(false);
 const settingsLoading = ref(false);
 const togglingRoomId = ref("");
+const refreshingRoomId = ref<string | null>(null);
+const operationsStore = useOperationsStore();
 const createDialogVisible = ref(false);
 const importDialogVisible = ref(false);
 const recordDialogVisible = ref(false);
@@ -293,13 +298,30 @@ async function importRooms() {
       detectLiveStatus: importForm.detectLiveStatus
     };
 
-    const { data } = await apiClient.post<ImportLiveRoomsResult>("/live-rooms/import", payload);
+    // Importing hits the platform once per line; it runs in the background so the page never blocks.
+    const { data } = await apiClient.post<OperationJob>("/live-rooms/import", payload);
+    operationsStore.track(data, (job) => {
+      const result = job.result as
+        | { successCount?: number; failedCount?: number; createdCount?: number; updatedCount?: number }
+        | undefined;
+      if (job.status === "succeeded") {
+        importResult.value = {
+          totalCount: (result?.successCount ?? 0) + (result?.failedCount ?? 0),
+          successCount: result?.successCount ?? 0,
+          failedCount: result?.failedCount ?? 0,
+          createdCount: result?.createdCount ?? 0,
+          updatedCount: result?.updatedCount ?? 0,
+          items: []
+        };
+        importDialogVisible.value = false;
+        ElMessage.success(
+          `导入完成：成功 ${result?.successCount ?? 0} 条，失败 ${result?.failedCount ?? 0} 条。`
+        );
+      }
 
-    importResult.value = data;
-    ElMessage.success(`导入完成：成功 ${data.successCount} 条，失败 ${data.failedCount} 条。`);
-    if (data.successCount > 0) {
-      await loadRooms();
-    }
+      void loadRooms();
+    });
+    ElMessage.success("导入已提交到后台，可在任务进度卡片中查看或取消。");
   } finally {
     importLoading.value = false;
   }
@@ -364,9 +386,20 @@ function openBatchDeleteDialog() {
 }
 
 async function refreshRoom(room: LiveRoom) {
-  await apiClient.post(`/live-rooms/${room.id}/refresh`);
-  ElMessage.success("状态已刷新。");
-  await loadRooms();
+  if (refreshingRoomId.value === room.id) {
+    return;
+  }
+
+  refreshingRoomId.value = room.id;
+  try {
+    await apiClient.post(`/live-rooms/${room.id}/refresh`);
+    ElMessage.success("状态已刷新。");
+    await loadRooms();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "刷新状态失败，请稍后重试。"));
+  } finally {
+    refreshingRoomId.value = null;
+  }
 }
 
 function openRecordDialog(room: LiveRoom) {
@@ -690,6 +723,7 @@ function nullableStringFromSelect(value: string | number) {
 
 onMounted(async () => {
   await loadRooms();
+  await operationsStore.resumeTracked();
   if (route.query.action === "create") openCreateDialog();
   startAutoRefresh();
   document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -722,6 +756,17 @@ onBeforeUnmount(() => {
 
     <el-alert v-if="loadError" class="page-error-alert" type="error" :closable="false" show-icon :title="loadError" />
 
+    <div v-if="operationsStore.recentTrackedJobs.length > 0" class="operation-jobs-stack">
+      <OperationProgressCard
+        v-for="job in operationsStore.recentTrackedJobs"
+        :key="job.id"
+        :job="job"
+        dismissible
+        @cancel="operationsStore.cancel"
+        @dismiss="operationsStore.dismiss"
+      />
+    </div>
+
     <div class="live-console-grid">
       <div class="stats-grid">
         <MetricCard label="在线直播间" :value="liveRooms" description="基于最近一次巡检识别为开播中的房间" :icon="House" />
@@ -732,7 +777,7 @@ onBeforeUnmount(() => {
 
     </div>
 
-    <el-card class="surface-card table-card" shadow="never" v-loading="loading">
+    <el-card class="surface-card table-card" shadow="never" v-loading="loading && rooms.length === 0">
       <div class="toolbar-row">
         <div>
           <h3 class="section-title">直播间列表</h3>
@@ -1461,6 +1506,12 @@ onBeforeUnmount(() => {
 .page-stack {
   display: grid;
   gap: 24px;
+}
+
+.operation-jobs-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .live-console-grid {

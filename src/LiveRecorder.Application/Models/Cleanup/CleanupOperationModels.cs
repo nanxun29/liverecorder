@@ -20,6 +20,8 @@ public static class CleanupOperationStatuses
     public const string Completed = "completed";
 
     public const string Failed = "failed";
+
+    public const string Cancelled = "cancelled";
 }
 
 public static class CleanupVideoFileConditions
@@ -66,4 +68,8 @@ public sealed class CleanupOperationDto
     public required IReadOnlyList<string> Warnings { get; init; }
 
     public string? ErrorMessage { get; init; }
+
+    public DateTimeOffset? CancelRequestedAt { get; init; }
+
+    public bool CanCancel { get; init; }
 }

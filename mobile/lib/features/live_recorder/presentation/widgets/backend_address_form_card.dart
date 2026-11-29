@@ -44,10 +44,7 @@ class BackendAddressFormCard extends StatelessWidget {
           const SizedBox(height: 10),
           Text(
             description,
-            style: const TextStyle(
-              color: Color(0xFF64748B),
-              height: 1.6,
-            ),
+            style: const TextStyle(color: Color(0xFF64748B), height: 1.6),
           ),
           if (note != null) ...<Widget>[
             const SizedBox(height: 18),
@@ -79,7 +76,8 @@ class BackendAddressFormCard extends StatelessWidget {
             decoration: const InputDecoration(
               labelText: '后端地址',
               hintText: 'https://api.example.com',
-              helperText: '支持 http/https，可保留子路径，例如 https://example.com/live-recorder',
+              helperText:
+                  '支持 http/https，可保留子路径，例如 https://example.com/live-recorder',
               prefixIcon: Icon(Icons.link_rounded),
             ),
           ),
@@ -87,10 +85,7 @@ class BackendAddressFormCard extends StatelessWidget {
             const SizedBox(height: 14),
             Text(
               errorText!,
-              style: const TextStyle(
-                color: Color(0xFFDC2626),
-                height: 1.5,
-              ),
+              style: const TextStyle(color: Color(0xFFDC2626), height: 1.5),
             ),
           ],
           const SizedBox(height: 20),

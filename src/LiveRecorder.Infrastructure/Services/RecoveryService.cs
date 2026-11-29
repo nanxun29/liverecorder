@@ -82,8 +82,10 @@ public sealed class RecoveryService
             .Include(item => item.Result)
             .Where(item => item.IsHiddenArtifactSource)
             .OrderByDescending(item => item.UpdatedAt)
-            .Take(100)
+            .Take(50)
             .ToListAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
         var targetIds = sources.Where(item => item.MergedIntoRecordTaskId.HasValue)
             .Select(item => item.MergedIntoRecordTaskId!.Value)
             .Distinct()
@@ -94,13 +96,15 @@ public sealed class RecoveryService
             .Where(item => targetIds.Contains(item.Id))
             .ToDictionaryAsync(item => item.Id, cancellationToken);
 
-        return sources.Select(source =>
+        var results = new List<MergedArtifactRecordDto>(sources.Count);
+        foreach (var source in sources)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var sourcePath = source.Result?.FilePath ?? source.OutputFilePath;
             var parent = string.IsNullOrWhiteSpace(sourcePath) ? null : Path.GetDirectoryName(Path.GetFullPath(sourcePath));
             var recoveryBase = parent is null ? null : Path.Combine(parent, ".liverecorder-recovery", source.RecordSessionId.ToString("N"));
             var manifest = FindRecoveryManifest(recoveryBase, source.Id);
-            return new MergedArtifactRecordDto
+            results.Add(new MergedArtifactRecordDto
             {
                 SourceRecordTaskId = source.Id,
                 RecordSessionId = source.RecordSessionId,
@@ -113,23 +117,48 @@ public sealed class RecoveryService
                 ManifestPath = manifest,
                 SourceDurationSeconds = source.Result?.DurationSeconds ?? source.DurationSeconds,
                 CreatedAt = source.UpdatedAt
-            };
-        }).ToList();
+            });
+        }
+
+        return results;
     }
 
+    /// <summary>
+    /// Bounded manifest lookup. The previous recursive enumeration over every recovery directory could
+    /// stall a request for minutes on a large record tree; the top level scan covers the real layout.
+    /// </summary>
     private static string? FindRecoveryManifest(string? recoveryBase, Guid recordTaskId)
     {
-        if (string.IsNullOrWhiteSpace(recoveryBase) || !Directory.Exists(recoveryBase)) return null;
+        if (string.IsNullOrWhiteSpace(recoveryBase) || !Directory.Exists(recoveryBase))
+        {
+            return null;
+        }
+
         try
         {
-            foreach (var path in Directory.EnumerateFiles(recoveryBase, "manifest.json", SearchOption.AllDirectories).Take(100))
+            foreach (var path in Directory.EnumerateFiles(recoveryBase, "manifest.json", SearchOption.TopDirectoryOnly).Take(20))
             {
-                if (File.ReadAllText(path).Contains(recordTaskId.ToString(), StringComparison.OrdinalIgnoreCase)) return path;
+                if (File.ReadAllText(path).Contains(recordTaskId.ToString(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return path;
+                }
+            }
+
+            foreach (var directory in Directory.EnumerateDirectories(recoveryBase, "*", SearchOption.TopDirectoryOnly).Take(20))
+            {
+                foreach (var path in Directory.EnumerateFiles(directory, "manifest.json", SearchOption.TopDirectoryOnly).Take(20))
+                {
+                    if (File.ReadAllText(path).Contains(recordTaskId.ToString(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return path;
+                    }
+                }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
         {
         }
+
         return null;
     }
 
@@ -537,32 +566,43 @@ public sealed class RecoveryService
 
     private async Task<IReadOnlyList<RecoverableFinalizationDto>> ListRecoverableFinalizationsAsync(CancellationToken cancellationToken)
     {
+        // Bounded scan: the previous version loaded every MP4 task ever recorded (with three
+        // navigations) into the request and filtered in memory, then did file IO per task.
         var tasks = await _dbContext.RecordTasks
             .AsNoTracking()
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordSession)
             .Include(item => item.Result)
             .Where(item => item.OutputFormat == RecordOutputFormat.Mp4 &&
-                           item.RecordSession != null)
+                           item.RecordSession != null &&
+                           item.OutputFilePath != null &&
+                           item.OutputFilePath != string.Empty)
+            .OrderByDescending(item => item.UpdatedAt)
+            .Take(500)
             .ToListAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         return tasks
             .Where(IsRecoverableFinalization)
-            .OrderByDescending(item => item.UpdatedAt)
-            .Select(item => new RecoverableFinalizationDto
+            .Take(200)
+            .Select(item =>
             {
-                RecordTaskId = item.Id,
-                RecordSessionId = item.RecordSessionId,
-                LiveRoomId = item.LiveRoomId,
-                LiveRoomTitle = item.LiveRoom?.Title ?? item.LiveRoom?.AnchorName ?? item.LiveRoom?.RoomId ?? item.LiveRoomId.ToString(),
-                RoomId = item.LiveRoom?.RoomId ?? "-",
-                PlatformName = item.LiveRoom?.Platform.ToString() ?? "Unknown",
-                SegmentIndex = item.SegmentIndex,
-                Status = item.Status,
-                OutputFilePath = item.OutputFilePath,
-                Reason = BuildFinalizationReason(item),
-                CreatedAt = item.CreatedAt,
-                EndedAt = item.EndedAt
+                cancellationToken.ThrowIfCancellationRequested();
+                return new RecoverableFinalizationDto
+                {
+                    RecordTaskId = item.Id,
+                    RecordSessionId = item.RecordSessionId,
+                    LiveRoomId = item.LiveRoomId,
+                    LiveRoomTitle = item.LiveRoom?.Title ?? item.LiveRoom?.AnchorName ?? item.LiveRoom?.RoomId ?? item.LiveRoomId.ToString(),
+                    RoomId = item.LiveRoom?.RoomId ?? "-",
+                    PlatformName = item.LiveRoom?.Platform.ToString() ?? "Unknown",
+                    SegmentIndex = item.SegmentIndex,
+                    Status = item.Status,
+                    OutputFilePath = item.OutputFilePath,
+                    Reason = BuildFinalizationReason(item),
+                    CreatedAt = item.CreatedAt,
+                    EndedAt = item.EndedAt
+                };
             })
             .ToList();
     }

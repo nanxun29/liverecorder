@@ -11,10 +11,7 @@ import 'package:live_recorder_mobile/features/live_recorder/presentation/pages/l
 import 'package:live_recorder_mobile/features/live_recorder/presentation/pages/mobile_shell_page.dart';
 
 class LiveRecorderBootstrap extends StatefulWidget {
-  const LiveRecorderBootstrap({
-    super.key,
-    required this.config,
-  });
+  const LiveRecorderBootstrap({super.key, required this.config});
 
   final ApiConfig config;
 
@@ -27,7 +24,8 @@ class _LiveRecorderBootstrapState extends State<LiveRecorderBootstrap> {
       AppBootstrapController<AppDependencies>(
         config: widget.config,
         configStorage: AppConfigStorage(),
-        dependenciesFactory: (String baseUrl) => AppDependencies.create(baseUrl: baseUrl),
+        dependenciesFactory: (String baseUrl) =>
+            AppDependencies.create(baseUrl: baseUrl),
       );
 
   @override
@@ -54,9 +52,7 @@ class _LiveRecorderBootstrapState extends State<LiveRecorderBootstrap> {
             debugShowCheckedModeBanner: false,
             title: 'LiveRecorder',
             theme: buildLiveRecorderTheme(),
-            home: _BootstrapHome(
-              bootstrapController: _bootstrapController,
-            ),
+            home: _BootstrapHome(bootstrapController: _bootstrapController),
           ),
         );
       },
@@ -65,9 +61,7 @@ class _LiveRecorderBootstrapState extends State<LiveRecorderBootstrap> {
 }
 
 class _BootstrapHome extends StatelessWidget {
-  const _BootstrapHome({
-    required this.bootstrapController,
-  });
+  const _BootstrapHome({required this.bootstrapController});
 
   final AppBootstrapController<AppDependencies> bootstrapController;
 
@@ -85,9 +79,7 @@ class _BootstrapHome extends StatelessWidget {
     }
 
     if (!bootstrapController.hasConfiguredBackend) {
-      return BackendSetupPage(
-        bootstrapController: bootstrapController,
-      );
+      return BackendSetupPage(bootstrapController: bootstrapController);
     }
 
     final dependencies = bootstrapController.dependencies;
@@ -106,14 +98,10 @@ class _BootstrapHome extends StatelessWidget {
         }
 
         if (dependencies.sessionController.isLoggedIn) {
-          return MobileShellPage(
-            dependencies: dependencies,
-          );
+          return MobileShellPage(dependencies: dependencies);
         }
 
-        return LoginPage(
-          sessionController: dependencies.sessionController,
-        );
+        return LoginPage(sessionController: dependencies.sessionController);
       },
     );
   }
@@ -124,19 +112,12 @@ class _LoadingSplashPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      body: Center(
-        child: CircularProgressIndicator(),
-      ),
-    );
+    return const Scaffold(body: Center(child: CircularProgressIndicator()));
   }
 }
 
 class _BootstrapErrorPage extends StatelessWidget {
-  const _BootstrapErrorPage({
-    required this.message,
-    required this.onRetry,
-  });
+  const _BootstrapErrorPage({required this.message, required this.onRetry});
 
   final String message;
   final VoidCallback onRetry;
@@ -149,10 +130,7 @@ class _BootstrapErrorPage extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: AppErrorCard(
-              message: message,
-              onRetry: onRetry,
-            ),
+            child: AppErrorCard(message: message, onRetry: onRetry),
           ),
         ),
       ),

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:live_recorder_mobile/core/network/api_client.dart';
 import 'package:live_recorder_mobile/core/network/api_exception.dart';
+import 'package:live_recorder_mobile/core/network/cancel_token.dart';
 import 'package:live_recorder_mobile/core/widgets/app_error_card.dart';
 import 'package:live_recorder_mobile/core/widgets/skeleton_card.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/models/live_recorder_models.dart';
@@ -16,13 +18,15 @@ class NotificationSettingsPage extends StatefulWidget {
   final SystemSettings? initialSettings;
 
   @override
-  State<NotificationSettingsPage> createState() => _NotificationSettingsPageState();
+  State<NotificationSettingsPage> createState() =>
+      _NotificationSettingsPageState();
 }
 
 class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
   final TextEditingController _emailToController = TextEditingController();
   final TextEditingController _webhookUrlController = TextEditingController();
-  final TextEditingController _webhookTimeoutController = TextEditingController();
+  final TextEditingController _webhookTimeoutController =
+      TextEditingController();
 
   SystemSettings? _settings;
   bool _loading = true;
@@ -34,6 +38,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
   bool _enableWebhookNotification = false;
   bool _notifyWebhookOnLiveStarted = false;
   bool _notifyWebhookOnException = false;
+  CancelToken? _activeToken;
 
   @override
   void initState() {
@@ -48,6 +53,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
 
   @override
   void dispose() {
+    _activeToken?.cancel();
     _emailToController.dispose();
     _webhookUrlController.dispose();
     _webhookTimeoutController.dispose();
@@ -55,26 +61,36 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
   }
 
   Future<void> _load() async {
+    final CancelToken token = CancelToken();
+    _activeToken?.cancel();
+    _activeToken = token;
+
     setState(() {
       _loading = true;
       _errorMessage = null;
     });
+
     try {
-      final settings = await widget.settingsRepository.getSettings();
+      final settings = await widget.settingsRepository.getSettings(
+        options: ApiRequestOptions(cancelToken: token),
+      );
       _applySettings(settings);
-    } on ApiException catch (error) {
-      setState(() {
-        _errorMessage = error.message;
-      });
+    } on ApiCancelledException {
+      // Cancelled on dispose or superseded by a newer load.
     } catch (error) {
-      setState(() {
-        _errorMessage = error.toString();
-      });
-    } finally {
       if (mounted) {
         setState(() {
-          _loading = false;
+          _errorMessage = apiErrorMessage(error);
         });
+      }
+    } finally {
+      if (identical(_activeToken, token)) {
+        _activeToken = null;
+        if (mounted) {
+          setState(() {
+            _loading = false;
+          });
+        }
       }
     }
   }
@@ -105,10 +121,15 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
       notifyOnException: _notifyOnException,
       enableWebhookNotification: _enableWebhookNotification,
       webhookUrl: _webhookUrlController.text.trim(),
-      webhookTimeoutSeconds: int.tryParse(_webhookTimeoutController.text.trim()) ?? 0,
+      webhookTimeoutSeconds:
+          int.tryParse(_webhookTimeoutController.text.trim()) ?? 0,
       notifyWebhookOnLiveStarted: _notifyWebhookOnLiveStarted,
       notifyWebhookOnException: _notifyWebhookOnException,
     );
+
+    final CancelToken token = CancelToken();
+    _activeToken?.cancel();
+    _activeToken = token;
 
     setState(() {
       _saving = true;
@@ -116,29 +137,43 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
     });
 
     try {
-      final saved = await widget.settingsRepository.updateSettings(settings);
+      final saved = await widget.settingsRepository.updateSettings(
+        settings,
+        options: ApiRequestOptions(cancelToken: token),
+      );
       _applySettings(saved);
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('通知设置已保存。')),
-      );
-    } on ApiException catch (error) {
-      setState(() {
-        _errorMessage = error.message;
-      });
-    } catch (error) {
-      setState(() {
-        _errorMessage = error.toString();
-      });
-    } finally {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('通知设置已保存。')));
+    } on ApiCancelledException {
       if (mounted) {
         setState(() {
-          _saving = false;
+          _errorMessage = '保存已取消。';
         });
       }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = apiErrorMessage(error);
+        });
+      }
+    } finally {
+      if (identical(_activeToken, token)) {
+        _activeToken = null;
+        if (mounted) {
+          setState(() {
+            _saving = false;
+          });
+        }
+      }
     }
+  }
+
+  void _cancelSubmit() {
+    _activeToken?.cancel();
   }
 
   @override
@@ -176,24 +211,29 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _enableEmailNotification,
-                      onChanged: (bool value) => setState(() => _enableEmailNotification = value),
+                      onChanged: (bool value) =>
+                          setState(() => _enableEmailNotification = value),
                       title: const Text('启用邮件通知'),
                     ),
                     TextField(
                       controller: _emailToController,
-                      decoration: const InputDecoration(labelText: '收件人地址（逗号分隔）'),
+                      decoration: const InputDecoration(
+                        labelText: '收件人地址（逗号分隔）',
+                      ),
                     ),
                     const SizedBox(height: 12),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _notifyOnLiveStarted,
-                      onChanged: (bool value) => setState(() => _notifyOnLiveStarted = value),
+                      onChanged: (bool value) =>
+                          setState(() => _notifyOnLiveStarted = value),
                       title: const Text('开播时通知'),
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _notifyOnException,
-                      onChanged: (bool value) => setState(() => _notifyOnException = value),
+                      onChanged: (bool value) =>
+                          setState(() => _notifyOnException = value),
                       title: const Text('异常时通知'),
                     ),
                   ],
@@ -219,12 +259,15 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _enableWebhookNotification,
-                      onChanged: (bool value) => setState(() => _enableWebhookNotification = value),
+                      onChanged: (bool value) =>
+                          setState(() => _enableWebhookNotification = value),
                       title: const Text('启用 Webhook 通知'),
                     ),
                     TextField(
                       controller: _webhookUrlController,
-                      decoration: const InputDecoration(labelText: 'Webhook URL'),
+                      decoration: const InputDecoration(
+                        labelText: 'Webhook URL',
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -236,13 +279,15 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _notifyWebhookOnLiveStarted,
-                      onChanged: (bool value) => setState(() => _notifyWebhookOnLiveStarted = value),
+                      onChanged: (bool value) =>
+                          setState(() => _notifyWebhookOnLiveStarted = value),
                       title: const Text('开播时回调'),
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _notifyWebhookOnException,
-                      onChanged: (bool value) => setState(() => _notifyWebhookOnException = value),
+                      onChanged: (bool value) =>
+                          setState(() => _notifyWebhookOnException = value),
                       title: const Text('异常时回调'),
                     ),
                   ],
@@ -267,6 +312,15 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                     )
                   : const Text('保存设置'),
             ),
+            if (_saving)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _cancelSubmit,
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('取消'),
+                ),
+              ),
           ],
         ],
       ),

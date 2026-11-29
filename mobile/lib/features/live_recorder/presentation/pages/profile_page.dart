@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:live_recorder_mobile/app/app_dependencies.dart';
 import 'package:live_recorder_mobile/app/app_scope.dart';
+import 'package:live_recorder_mobile/core/network/api_exception.dart';
+import 'package:live_recorder_mobile/core/network/cancel_token.dart';
 import 'package:live_recorder_mobile/core/utils/formatters.dart';
 import 'package:live_recorder_mobile/core/widgets/app_card.dart';
 import 'package:live_recorder_mobile/core/widgets/app_error_card.dart';
@@ -35,6 +37,8 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  CancelToken? _logoutToken;
+
   @override
   void initState() {
     super.initState();
@@ -43,16 +47,41 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  @override
+  void dispose() {
+    _logoutToken?.cancel();
+    super.dispose();
+  }
+
   void _push(Widget page) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => page),
-    );
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
+
+  Future<void> _logout() async {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    final CancelToken token = CancelToken();
+    _logoutToken?.cancel();
+    _logoutToken = token;
+
+    try {
+      await widget.dependencies.sessionController.logout(cancelToken: token);
+    } on ApiCancelledException {
+      messenger.showSnackBar(const SnackBar(content: Text('退出登录已取消')));
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(error))));
+    } finally {
+      if (identical(_logoutToken, token)) {
+        _logoutToken = null;
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final user = widget.dependencies.sessionController.user;
-    final displayName = user?.displayName.isNotEmpty == true ? user!.displayName : user?.username ?? '--';
+    final displayName = user?.displayName.isNotEmpty == true
+        ? user!.displayName
+        : user?.username ?? '--';
     final backendConfig = AppScope.backendConfigOf(context);
 
     return ListenableBuilder(
@@ -113,7 +142,10 @@ class _ProfilePageState extends State<ProfilePage> {
                               children: <Widget>[
                                 const _MetaChip(label: '角色 --'),
                                 const _MetaChip(label: '环境 --'),
-                                _MetaChip(label: '到期 ${formatDateTime(user?.expiresAt)}'),
+                                _MetaChip(
+                                  label:
+                                      '到期 ${formatDateTime(user?.expiresAt)}',
+                                ),
                               ],
                             ),
                           ],
@@ -135,7 +167,8 @@ class _ProfilePageState extends State<ProfilePage> {
                     ],
                   ),
                 )
-              else if (widget.controller.errorMessage != null && !widget.controller.hasData)
+              else if (widget.controller.errorMessage != null &&
+                  !widget.controller.hasData)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: AppErrorCard(
@@ -153,14 +186,21 @@ class _ProfilePageState extends State<ProfilePage> {
                       spacing: 10,
                       runSpacing: 10,
                       children: <Widget>[
-                        _MetaChip(label: '输出目录 ${valueOrDash(widget.controller.settings?.outputRoot)}'),
-                        _MetaChip(label: '轮询 ${widget.controller.settings?.pollingIntervalSeconds ?? '--'} 秒'),
+                        _MetaChip(
+                          label:
+                              '输出目录 ${valueOrDash(widget.controller.settings?.outputRoot)}',
+                        ),
+                        _MetaChip(
+                          label:
+                              '轮询 ${widget.controller.settings?.pollingIntervalSeconds ?? '--'} 秒',
+                        ),
                         _MetaChip(
                           label:
                               '自动开录 ${widget.controller.settings?.autoStartRecordingOnLive == true ? '开启' : '关闭'}',
                         ),
                         _MetaChip(
-                          label: '存储守护 ${widget.controller.settings?.enableStorageGuard == true ? '开启' : '关闭'}',
+                          label:
+                              '存储守护 ${widget.controller.settings?.enableStorageGuard == true ? '开启' : '关闭'}',
                         ),
                       ],
                     ),
@@ -182,9 +222,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 title: '连接设置',
                 subtitle: '修改后端地址并切换当前环境',
                 onTap: () => _push(
-                  BackendSettingsPage(
-                    bootstrapController: backendConfig,
-                  ),
+                  BackendSettingsPage(bootstrapController: backendConfig),
                 ),
               ),
               _EntryTile(
@@ -205,8 +243,10 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => _push(
                   StoragePage(
                     controller: StorageController(
-                      settingsRepository: widget.dependencies.settingsRepository,
-                      recoveryRepository: widget.dependencies.recoveryRepository,
+                      settingsRepository:
+                          widget.dependencies.settingsRepository,
+                      recoveryRepository:
+                          widget.dependencies.recoveryRepository,
                     ),
                     dependencies: widget.dependencies,
                   ),
@@ -244,6 +284,8 @@ class _ProfilePageState extends State<ProfilePage> {
                     controller: MediaBrowserController(
                       mediaRepository: widget.dependencies.mediaRepository,
                     ),
+                    operationsController:
+                        widget.dependencies.operationsController,
                   ),
                 ),
               ),
@@ -251,7 +293,7 @@ class _ProfilePageState extends State<ProfilePage> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: FilledButton.tonalIcon(
-                  onPressed: () async => widget.dependencies.sessionController.logout(),
+                  onPressed: _logout,
                   icon: const Icon(Icons.logout_rounded),
                   label: const Text('退出登录'),
                 ),
@@ -323,9 +365,7 @@ class _EntryTile extends StatelessWidget {
 }
 
 class _MetaChip extends StatelessWidget {
-  const _MetaChip({
-    required this.label,
-  });
+  const _MetaChip({required this.label});
 
   final String label;
 

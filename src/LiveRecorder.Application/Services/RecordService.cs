@@ -408,7 +408,8 @@ public sealed class RecordService
 
     public async Task<DeleteCompletedRecordTasksResultDto> DeleteTasksAsync(
         DeleteCompletedRecordTasksRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<int>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -430,30 +431,39 @@ public sealed class RecordService
         var deletedDanmakuPaths = new List<string>();
         var affectedSessionIds = new HashSet<Guid>();
         var affectedLiveRoomIds = new HashSet<Guid>();
+        var processedCount = 0;
 
         foreach (var taskId in taskIds)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (!tasksById.TryGetValue(taskId, out var recordTask))
             {
                 warnings.Add($"Task {taskId} was not found.");
+                processedCount++;
+                progress?.Report(processedCount);
                 continue;
             }
 
             if (IsActiveTaskStatus(recordTask.Status))
             {
                 warnings.Add($"Task {recordTask.Id} is active and cannot be deleted.");
+                processedCount++;
+                progress?.Report(processedCount);
                 continue;
             }
 
             if (IsUploadProtected(recordTask.UploadJob?.Status ?? recordTask.Result?.UploadStatus))
             {
                 warnings.Add($"Task {recordTask.Id} is waiting for OpenList upload or cleanup and cannot be deleted.");
+                processedCount++;
+                progress?.Report(processedCount);
                 continue;
             }
 
             if (request.DeleteFiles)
             {
-                TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths);
+                TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths, cancellationToken);
             }
 
             if (recordTask.Result is not null)
@@ -471,6 +481,8 @@ public sealed class RecordService
             deletedTaskIds.Add(recordTask.Id);
             affectedSessionIds.Add(recordTask.RecordSessionId);
             affectedLiveRoomIds.Add(recordTask.LiveRoomId);
+            processedCount++;
+            progress?.Report(processedCount);
         }
 
         var deletedSessionIds = new List<Guid>();
@@ -534,7 +546,8 @@ public sealed class RecordService
 
     public async Task<DeleteCompletedRecordTasksResultDto> DeleteMissingFileTasksAsync(
         DeleteMissingFileRecordTasksRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<int>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -555,7 +568,8 @@ public sealed class RecordService
                 TaskIds = missingFileTaskIds,
                 DeleteFiles = request.DeleteFiles
             },
-            cancellationToken);
+            cancellationToken,
+            progress);
     }
 
     public async Task<RecordPreviewTicketDto> CreatePreviewTicketAsync(Guid id, string mediaBaseUrl, CancellationToken cancellationToken = default)
@@ -1191,19 +1205,20 @@ public sealed class RecordService
         RecordTask recordTask,
         List<string> warnings,
         List<string> deletedFilePaths,
-        List<string> deletedDanmakuPaths)
+        List<string> deletedDanmakuPaths,
+        CancellationToken cancellationToken = default)
     {
         var outputPath = recordTask.Result?.FilePath ?? recordTask.OutputFilePath;
         if (!string.IsNullOrWhiteSpace(outputPath))
         {
-            TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}");
-            TryDeleteIntermediateRecordingArtifacts(outputPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id);
+            TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}", cancellationToken);
+            TryDeleteIntermediateRecordingArtifacts(outputPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id, cancellationToken);
         }
 
         var danmakuPath = recordTask.Result?.DanmakuFilePath;
         if (!string.IsNullOrWhiteSpace(danmakuPath))
         {
-            TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}");
+            TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}", cancellationToken);
         }
     }
 
@@ -1212,7 +1227,8 @@ public sealed class RecordService
         RecordOutputFormat outputFormat,
         List<string> warnings,
         List<string> deletedFilePaths,
-        Guid recordTaskId)
+        Guid recordTaskId,
+        CancellationToken cancellationToken = default)
     {
         if (outputFormat != RecordOutputFormat.Mp4)
         {
@@ -1240,7 +1256,7 @@ public sealed class RecordService
                 continue;
             }
 
-            TryDeletePath(candidate, warnings, deletedFilePaths, $"intermediate output for task {recordTaskId}");
+            TryDeletePath(candidate, warnings, deletedFilePaths, $"intermediate output for task {recordTaskId}", cancellationToken);
         }
     }
 
@@ -1248,8 +1264,13 @@ public sealed class RecordService
         string path,
         List<string> warnings,
         List<string> deletedPaths,
-        string label)
+        string label,
+        CancellationToken cancellationToken = default)
     {
+        // Checked before the try block so a cancel request aborts the batch instead of being
+        // swallowed as a deletion warning.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var absolutePath = Path.IsPathRooted(path)
             ? path
             : Path.GetFullPath(path, AppContext.BaseDirectory);

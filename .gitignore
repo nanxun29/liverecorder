@@ -10,6 +10,7 @@ frontend/test-results/
 frontend/playwright-report/
 **/.dotnet-cli-home/
 .codex-temp/
+.tmpbuild/
 .tools/
 build.log
 webapi-build.log

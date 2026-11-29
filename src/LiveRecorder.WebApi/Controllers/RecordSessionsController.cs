@@ -1,10 +1,14 @@
 using LiveRecorder.Application.Abstractions.Persistence;
+using LiveRecorder.Application.Models.Auth;
 using LiveRecorder.Application.Models.Cleanup;
+using LiveRecorder.Application.Models.Operations;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
 using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Services;
+using LiveRecorder.Infrastructure.Services.Operations;
+using LiveRecorder.Infrastructure.Services.Operations.Handlers;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
 
@@ -19,17 +23,20 @@ public sealed class RecordSessionsController : ControllerBase
     private readonly RecordUploadService _recordUploadService;
     private readonly CleanupOperationCoordinator _cleanupOperationCoordinator;
     private readonly IDanmakuService _danmakuService;
+    private readonly OperationJobCoordinator _operationJobCoordinator;
 
     public RecordSessionsController(
         RecordSessionService recordSessionService,
         RecordUploadService recordUploadService,
         CleanupOperationCoordinator cleanupOperationCoordinator,
-        IDanmakuService danmakuService)
+        IDanmakuService danmakuService,
+        OperationJobCoordinator operationJobCoordinator)
     {
         _recordSessionService = recordSessionService;
         _recordUploadService = recordUploadService;
         _cleanupOperationCoordinator = cleanupOperationCoordinator;
         _danmakuService = danmakuService;
+        _operationJobCoordinator = operationJobCoordinator;
     }
 
     [HttpGet]
@@ -102,15 +109,18 @@ public sealed class RecordSessionsController : ControllerBase
         CancellationToken cancellationToken = default) =>
         Ok(await _cleanupOperationCoordinator.EnqueueEmptyAsync(request, cancellationToken));
 
+    /// <summary>
+    /// Uploads all artifacts of the session as a background operation (OpenList targets only enqueue,
+    /// other providers transfer here, which used to block the request).
+    /// </summary>
     [HttpPost("{id:guid}/upload")]
-    public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> Upload(Guid id, CancellationToken cancellationToken)
-    {
-        var result = await _recordUploadService.UploadSessionAsync(id, cancellationToken);
-        return result.Items.Any(static item =>
-                item.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry)
-            ? Accepted(result)
-            : Ok(result);
-    }
+    public async Task<ActionResult<OperationJobDto>> Upload(Guid id, CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.UploadSession,
+            new RecordSessionOperationPayload { SessionId = id },
+            concurrencyKey: $"{OperationJobKinds.UploadSession}:{id}",
+            requestedByUserId: HttpContext.Items["CurrentUser"] is AuthenticatedUser user ? user.UserId : null,
+            cancellationToken));
 
     [HttpGet("{id:guid}/danmaku")]
     public async Task<ActionResult<SessionDanmakuResponseDto>> GetDanmaku(Guid id, CancellationToken cancellationToken)

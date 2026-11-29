@@ -4,6 +4,22 @@ namespace LiveRecorder.WebApi.Middleware;
 
 public sealed class ApiTokenAuthenticationMiddleware
 {
+    private static readonly string[] AnonymousApiPaths =
+    [
+        "/api/auth/login",
+        "/api/auth/oauth/provider",
+        "/api/auth/oauth/start",
+        "/api/auth/oauth/callback",
+        "/api/auth/oauth/device/start",
+        "/api/auth/oauth/device/poll"
+    ];
+
+    private static readonly string[] ServerSentEventsPaths =
+    [
+        "/api/record-sessions/stream",
+        "/api/operations/stream"
+    ];
+
     private readonly RequestDelegate _next;
 
     public ApiTokenAuthenticationMiddleware(RequestDelegate next)
@@ -20,8 +36,7 @@ public sealed class ApiTokenAuthenticationMiddleware
         }
 
         var path = context.Request.Path;
-        if (!path.StartsWithSegments("/api") ||
-            path.StartsWithSegments("/api/auth/login"))
+        if (!path.StartsWithSegments("/api") || IsAnonymousPath(path))
         {
             await _next(context);
             return;
@@ -52,10 +67,39 @@ public sealed class ApiTokenAuthenticationMiddleware
         await _next(context);
     }
 
+    private static bool IsAnonymousPath(PathString path)
+    {
+        foreach (var anonymousPath in AnonymousApiPaths)
+        {
+            if (path.Equals(anonymousPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        // GET /api/auth/oauth/{provider}/start
+        if (path.StartsWithSegments("/api/auth/oauth", StringComparison.OrdinalIgnoreCase, out var remainder))
+        {
+            var segments = remainder.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+            if (segments.Length == 2 && string.Equals(segments[1], "start", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsServerSentEventsRequest(HttpContext context)
     {
-        if (!HttpMethods.IsGet(context.Request.Method) ||
-            !context.Request.Path.Equals("/api/record-sessions/stream", StringComparison.OrdinalIgnoreCase))
+        if (!HttpMethods.IsGet(context.Request.Method))
+        {
+            return false;
+        }
+
+        var isStreamPath = ServerSentEventsPaths.Any(candidate =>
+            context.Request.Path.Equals(candidate, StringComparison.OrdinalIgnoreCase));
+        if (!isStreamPath)
         {
             return false;
         }

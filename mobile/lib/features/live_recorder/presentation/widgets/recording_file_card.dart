@@ -36,7 +36,9 @@ class _RecordingFileCardState extends State<RecordingFileCard> {
 
   @override
   Widget build(BuildContext context) {
-    final fileName = (widget.task.outputFilePath ?? '').split(RegExp(r'[\\/]')).last;
+    final fileName = (widget.task.outputFilePath ?? '')
+        .split(RegExp(r'[\\/]'))
+        .last;
     return AppCard(
       onTap: widget.onTap,
       child: Column(
@@ -63,7 +65,9 @@ class _RecordingFileCardState extends State<RecordingFileCard> {
           ),
           const SizedBox(height: 8),
           Text(
-            widget.task.liveRoomTitle.isEmpty ? '--' : widget.task.liveRoomTitle,
+            widget.task.liveRoomTitle.isEmpty
+                ? '--'
+                : widget.task.liveRoomTitle,
             style: const TextStyle(color: Color(0xFF64748B)),
           ),
           const SizedBox(height: 12),
@@ -71,10 +75,25 @@ class _RecordingFileCardState extends State<RecordingFileCard> {
             spacing: 10,
             runSpacing: 10,
             children: <Widget>[
-              _InfoPill(label: '大小', value: formatBytes(widget.detail?.result?.fileSizeBytes)),
-              _InfoPill(label: '时长', value: formatDurationSeconds(widget.detail?.result?.durationSeconds ?? widget.task.durationSeconds)),
-              _InfoPill(label: '创建时间', value: formatDateTime(widget.task.createdAt)),
-              _InfoPill(label: '所属房间', value: widget.task.roomId.isEmpty ? '--' : widget.task.roomId),
+              _InfoPill(
+                label: '大小',
+                value: formatBytes(widget.detail?.result?.fileSizeBytes),
+              ),
+              _InfoPill(
+                label: '时长',
+                value: formatDurationSeconds(
+                  widget.detail?.result?.durationSeconds ??
+                      widget.task.durationSeconds,
+                ),
+              ),
+              _InfoPill(
+                label: '创建时间',
+                value: formatDateTime(widget.task.createdAt),
+              ),
+              _InfoPill(
+                label: '所属房间',
+                value: widget.task.roomId.isEmpty ? '--' : widget.task.roomId,
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -98,10 +117,7 @@ class _RecordingFileCardState extends State<RecordingFileCard> {
 }
 
 class _InfoPill extends StatelessWidget {
-  const _InfoPill({
-    required this.label,
-    required this.value,
-  });
+  const _InfoPill({required this.label, required this.value});
 
   final String label;
   final String value;

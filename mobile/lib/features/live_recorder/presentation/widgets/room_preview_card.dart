@@ -36,7 +36,9 @@ class RoomPreviewCard extends StatelessWidget {
           AspectRatio(
             aspectRatio: 16 / 9,
             child: ClipRRect(
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
@@ -44,12 +46,12 @@ class RoomPreviewCard extends StatelessWidget {
                     Image.network(
                       preview,
                       fit: BoxFit.cover,
-                      errorBuilder: (
-                        BuildContext context,
-                        Object error,
-                        StackTrace? stackTrace,
-                      ) =>
-                          _FallbackPreview(room: room),
+                      errorBuilder:
+                          (
+                            BuildContext context,
+                            Object error,
+                            StackTrace? stackTrace,
+                          ) => _FallbackPreview(room: room),
                     )
                   else
                     _FallbackPreview(room: room),
@@ -108,9 +110,7 @@ class RoomPreviewCard extends StatelessWidget {
                   '${room.platformName.isEmpty ? '--' : room.platformName} · Room ${room.roomId.isEmpty ? '--' : room.roomId}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF64748B),
-                  ),
+                  style: const TextStyle(color: Color(0xFF64748B)),
                 ),
                 const SizedBox(height: 12),
                 StatusBadge(
@@ -122,17 +122,11 @@ class RoomPreviewCard extends StatelessWidget {
                 const Row(
                   children: <Widget>[
                     Expanded(
-                      child: _PreviewFact(
-                        label: '在线人数',
-                        value: '--',
-                      ),
+                      child: _PreviewFact(label: '在线人数', value: '--'),
                     ),
                     SizedBox(width: 10),
                     Expanded(
-                      child: _PreviewFact(
-                        label: '码率',
-                        value: '--',
-                      ),
+                      child: _PreviewFact(label: '码率', value: '--'),
                     ),
                   ],
                 ),
@@ -223,9 +217,7 @@ class _PreviewFact extends StatelessWidget {
 }
 
 class _FallbackPreview extends StatelessWidget {
-  const _FallbackPreview({
-    this.room,
-  });
+  const _FallbackPreview({this.room});
 
   final LiveRoom? room;
 

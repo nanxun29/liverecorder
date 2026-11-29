@@ -75,7 +75,11 @@ String formatBytes(num? bytes) {
     index += 1;
   }
 
-  final fractionDigits = index == 0 ? 0 : index == 1 ? 1 : 2;
+  final fractionDigits = index == 0
+      ? 0
+      : index == 1
+      ? 1
+      : 2;
   return '${value.toStringAsFixed(fractionDigits)} ${units[index]}';
 }
 
@@ -86,4 +90,3 @@ String valueOrDash(Object? value) {
   final text = value.toString().trim();
   return text.isEmpty ? '--' : text;
 }
-

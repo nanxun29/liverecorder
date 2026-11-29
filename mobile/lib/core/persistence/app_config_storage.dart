@@ -39,9 +39,7 @@ class AppConfigStorage implements BackendConfigStore {
     final file = await _configFile();
     await file.create(recursive: true);
     await file.writeAsString(
-      jsonEncode(<String, dynamic>{
-        'backendBaseUrl': baseUrl,
-      }),
+      jsonEncode(<String, dynamic>{'backendBaseUrl': baseUrl}),
     );
   }
 
@@ -55,6 +53,8 @@ class AppConfigStorage implements BackendConfigStore {
 
   Future<File> _configFile() async {
     final directory = await getApplicationSupportDirectory();
-    return File('${directory.path}${Platform.pathSeparator}live_recorder_app_config.json');
+    return File(
+      '${directory.path}${Platform.pathSeparator}live_recorder_app_config.json',
+    );
   }
 }

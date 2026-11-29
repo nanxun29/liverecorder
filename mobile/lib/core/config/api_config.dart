@@ -1,7 +1,5 @@
 class ApiConfig {
-  const ApiConfig({
-    this.seedBaseUrl = '',
-  });
+  const ApiConfig({this.seedBaseUrl = ''});
 
   final String seedBaseUrl;
 

@@ -9,24 +9,24 @@ class AuthRepository {
   Future<LoginResponse> login({
     required String username,
     required String password,
+    ApiRequestOptions? options,
   }) async {
     final response = await _apiClient.postJson(
       '/api/auth/login',
-      body: <String, dynamic>{
-        'username': username,
-        'password': password,
-      },
+      body: <String, dynamic>{'username': username, 'password': password},
+      options: options,
     );
     return LoginResponse.fromJson(response as Map<String, dynamic>);
   }
 
-  Future<void> logout() {
-    return _apiClient.postEmpty('/api/auth/logout');
+  Future<void> logout({ApiRequestOptions? options}) {
+    return _apiClient.postEmpty('/api/auth/logout', options: options);
   }
 
   Future<void> changePassword({
     required String currentPassword,
     required String newPassword,
+    ApiRequestOptions? options,
   }) {
     return _apiClient.postEmpty(
       '/api/auth/change-password',
@@ -34,7 +34,7 @@ class AuthRepository {
         'currentPassword': currentPassword,
         'newPassword': newPassword,
       },
+      options: options,
     );
   }
 }
-

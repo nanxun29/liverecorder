@@ -4,7 +4,9 @@ import 'package:live_recorder_mobile/core/utils/backend_base_url.dart';
 void main() {
   group('normalizeBackendBaseUrl', () {
     test('trims and removes trailing slash while preserving subpath', () {
-      final value = normalizeBackendBaseUrl('  https://example.com/live-recorder/  ');
+      final value = normalizeBackendBaseUrl(
+        '  https://example.com/live-recorder/  ',
+      );
 
       expect(value, 'https://example.com/live-recorder');
     });

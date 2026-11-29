@@ -1,4 +1,4 @@
-﻿﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
@@ -8,19 +8,18 @@ import apiClient, {
   getApiErrorMessage,
   getBackendUnavailableMessage
 } from "@/api/client";
+import type { OperationJob } from "@/api/operations";
+import OperationProgressCard from "@/components/operation/OperationProgressCard.vue";
 import EmptyState from "@/components/ui/EmptyState.vue";
 import MetricCard from "@/components/ui/MetricCard.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { markBackendAvailable, markBackendUnavailable } from "@/composables/useBackendStatus";
 import { useViewport } from "@/composables/useViewport";
+import { useOperationsStore } from "@/stores/operations";
 import type {
   CleanupOperation,
   CleanupVideoFileCondition,
-  DeleteCompletedRecordTasksResult,
   DeleteConditionalSessionsRequest,
-  ManualSegmentCompletedTriggerResult,
-  RecordArtifactUploadBatchResult,
-  RecordArtifactUploadItemResult,
   RecordSession,
   RecordSessionListResponse,
   RecordTask
@@ -35,6 +34,7 @@ import {
 } from "@/types";
 
 const router = useRouter();
+const operationsStore = useOperationsStore();
 const cleanupOperationStorageKey = "live-recorder-record-tasks-cleanup-operation-id";
 const loading = ref(false);
 const deleting = ref(false);
@@ -107,7 +107,8 @@ const cleanupStatusLabelMap: Record<CleanupOperation["status"], string> = {
   queued: "排队中",
   running: "执行中",
   completed: "已完成",
-  failed: "已失败"
+  failed: "已失败",
+  cancelled: "已取消"
 };
 const cleanupOperationStatusLabel = computed(() =>
   cleanupOperation.value ? cleanupStatusLabelMap[cleanupOperation.value.status] : ""
@@ -621,12 +622,11 @@ async function uploadSession(session: RecordSession) {
   uploadingSessionId.value = session.id;
 
   try {
-    const { data } = await apiClient.post<RecordArtifactUploadBatchResult>(`/record-sessions/${session.id}/upload`);
-    const queued = data.items.some(item => item.uploadStatus === 4 || item.uploadStatus === 5);
-    ElMessage[data.failedCount === 0 ? "success" : "warning"](
-      `${queued ? "会话上传已加入队列" : "会话上传完成"}：已受理 ${data.successCount}，失败 ${data.failedCount}。`
-    );
-    await loadSessions({ resetPanels: false, resetSelection: false });
+    const { data } = await apiClient.post<OperationJob>(`/record-sessions/${session.id}/upload`);
+    operationsStore.track(data, () => {
+      void loadSessions({ resetPanels: false, resetSelection: false });
+    });
+    ElMessage.success("会话上传已提交为后台任务，可在进度卡片中查看或取消。");
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, "会话上传失败，请稍后重试。"));
   } finally {
@@ -638,9 +638,11 @@ async function uploadTask(task: RecordTask) {
   uploadingTaskId.value = task.id;
 
   try {
-    const { data } = await apiClient.post<RecordArtifactUploadItemResult>(`/record-tasks/${task.id}/upload`);
-    ElMessage[data.success ? "success" : "warning"](data.message);
-    await loadSessions({ resetPanels: false, resetSelection: false });
+    const { data } = await apiClient.post<OperationJob>(`/record-tasks/${task.id}/upload`);
+    operationsStore.track(data, () => {
+      void loadSessions({ resetPanels: false, resetSelection: false });
+    });
+    ElMessage.success("分片上传已提交为后台任务。");
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, "分片上传失败，请稍后重试。"));
   } finally {
@@ -652,14 +654,25 @@ async function triggerSegmentCompleted(task: RecordTask) {
   triggeringSegmentCompletedTaskId.value = task.id;
 
   try {
-    const { data } = await apiClient.post<ManualSegmentCompletedTriggerResult>(
+    const { data } = await apiClient.post<OperationJob>(
       `/record-tasks/${task.id}/trigger-segment-completed`
     );
-    ElMessage[data.success ? "success" : "warning"](data.message);
+    operationsStore.track(data);
+    ElMessage.success("已提交后台执行分片完成事件脚本。");
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, "手动触发分片完成事件失败，请稍后重试。"));
   } finally {
     triggeringSegmentCompletedTaskId.value = null;
+  }
+}
+
+async function cancelCleanupOperation(id: string) {
+  try {
+    const { data } = await apiClient.post<CleanupOperation>(`/cleanup-operations/${id}/cancel`);
+    cleanupOperation.value = data;
+    ElMessage.info("已发送取消请求，清理任务会在当前批次结束时停止。");
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, "取消失败，请稍后重试。"));
   }
 }
 
@@ -750,24 +763,6 @@ function resetDeleteDialogState() {
   deleteDialogSessionIds.value = [];
 }
 
-function applyDeleteResult(data: DeleteCompletedRecordTasksResult) {
-  const deletedTaskIds = new Set(data.deletedTaskIds);
-  const deletedSessionIds = new Set(data.deletedSessionIds);
-
-  sessions.value = sessions.value
-    .filter((session) => !deletedSessionIds.has(session.id))
-    .map((session) => ({
-      ...session,
-      tasks: session.tasks.filter((task) => !deletedTaskIds.has(task.id))
-    }));
-
-  activeSessionPanels.value = activeSessionPanels.value.filter((sessionId) => !deletedSessionIds.has(sessionId));
-  selectedSessionIds.value = selectedSessionIds.value.filter((sessionId) => !deletedSessionIds.has(sessionId));
-  selectedTaskMap.value = Object.fromEntries(
-    Object.entries(selectedTaskMap.value).filter(([taskId]) => !deletedTaskIds.has(taskId))
-  );
-}
-
 async function confirmDelete(deleteFiles: boolean) {
   const currentMode = deleteDialogMode.value;
   const deletingSessions = currentMode === "sessions";
@@ -789,15 +784,15 @@ async function confirmDelete(deleteFiles: boolean) {
   deleting.value = true;
 
   try {
-    let deletedTaskResult: DeleteCompletedRecordTasksResult | null = null;
     let createdCleanupOperation: CleanupOperation | null = null;
+    let createdTaskJob: OperationJob | null = null;
 
     if (currentMode === "tasks") {
-      const { data } = await apiClient.post<DeleteCompletedRecordTasksResult>("/record-tasks/delete", {
+      const { data } = await apiClient.post<OperationJob>("/record-tasks/delete", {
         taskIds: deleteDialogTaskIds.value,
         deleteFiles
       });
-      deletedTaskResult = data;
+      createdTaskJob = data;
     } else if (deletingSessions) {
       const { data } = await apiClient.post<CleanupOperation>("/record-sessions/delete", {
         sessionIds: deleteDialogSessionIds.value,
@@ -818,17 +813,17 @@ async function confirmDelete(deleteFiles: boolean) {
       });
       createdCleanupOperation = data;
     } else if (deletingMissingFileTasks) {
-      const { data } = await apiClient.post<DeleteCompletedRecordTasksResult>("/record-tasks/delete-missing-files", {
+      const { data } = await apiClient.post<OperationJob>("/record-tasks/delete-missing-files", {
         deleteFiles
       });
-      deletedTaskResult = data;
+      createdTaskJob = data;
     } else if (deletingMixed) {
       if (deleteDialogTaskIds.value.length > 0) {
-        const { data } = await apiClient.post<DeleteCompletedRecordTasksResult>("/record-tasks/delete", {
+        const { data } = await apiClient.post<OperationJob>("/record-tasks/delete", {
           taskIds: deleteDialogTaskIds.value,
           deleteFiles
         });
-        deletedTaskResult = data;
+        createdTaskJob = data;
       }
 
       if (deleteDialogSessionIds.value.length > 0) {
@@ -840,17 +835,16 @@ async function confirmDelete(deleteFiles: boolean) {
       }
     }
 
-    if (deletedTaskResult) {
-      applyDeleteResult(deletedTaskResult);
+    if (createdTaskJob) {
+      operationsStore.track(createdTaskJob, (job) => {
+        const result = job.result as { deletedTaskCount?: number } | undefined;
+        if (job.status === "succeeded") {
+          ElMessage.success(`后台删除完成：已删除分片 ${result?.deletedTaskCount ?? 0} 个。`);
+        }
 
-      if (deletedTaskResult.warnings.length > 0) {
-        ElNotification({
-          title: "删除完成，但有提示",
-          message: deletedTaskResult.warnings.join("\n"),
-          type: "warning",
-          duration: 8000
-        });
-      }
+        selectedTaskMap.value = {};
+        void loadSessions({ resetPanels: false, resetSelection: false });
+      });
     }
 
     if (createdCleanupOperation) {
@@ -862,19 +856,19 @@ async function confirmDelete(deleteFiles: boolean) {
 
     if (currentMode === "missing-file-tasks") {
       ElMessage.success(
-        deletedTaskResult
-          ? `已清理 ${deletedTaskResult.deletedTaskIds.length} 个无文件分片。`
+        createdTaskJob
+          ? "已提交后台清理任务：无文件的录制分片会在后台被移除，可在进度卡片中取消。"
           : "未发现可清理的无文件分片。"
       );
-      await loadSessions({ resetPanels: false, resetSelection: false });
       return;
     }
 
     if (currentMode === "tasks") {
       ElMessage.success(
-        deletedTaskResult ? `已删除 ${deletedTaskResult.deletedTaskIds.length} 个分片任务。` : "已删除分片任务。"
+        createdTaskJob
+          ? "已提交后台删除任务：删除与文件清理在后台执行，可在进度卡片中取消或查看进度。"
+          : "已删除分片任务。"
       );
-      await loadSessions({ resetPanels: false, resetSelection: false });
       return;
     }
 
@@ -888,6 +882,17 @@ async function confirmDelete(deleteFiles: boolean) {
   } finally {
     deleting.value = false;
   }
+}
+
+const operationJobTitles: Record<string, string> = {
+  "recordTasks.delete": "后台删除分片",
+  "recordTasks.deleteMissingFiles": "后台清理无文件分片",
+  "recordTasks.transcode": "手动转码",
+  "recordTasks.eventScript": "分片完成事件脚本"
+};
+
+function operationJobTitle(kind: string) {
+  return operationJobTitles[kind] ?? kind;
 }
 
 function sessionTagType(status: number) {
@@ -961,6 +966,7 @@ onMounted(async () => {
   document.addEventListener("visibilitychange", handleVisibilityChange);
   await loadSessions({ cancelPrevious: true });
   await restoreCleanupTracking();
+  await operationsStore.resumeTracked();
   connectRealtimeUpdates();
 });
 
@@ -1021,6 +1027,15 @@ onBeforeUnmount(() => {
         </div>
         <div class="cleanup-status-card__actions">
           <StatusBadge :label="cleanupOperationStatusLabel" :status="cleanupOperation?.status" context="cleanup" />
+          <el-button
+            v-if="cleanupOperation?.canCancel"
+            type="danger"
+            plain
+            size="small"
+            @click="cancelCleanupOperation(cleanupOperation.id)"
+          >
+            取消清理
+          </el-button>
           <el-button v-if="cleanupOperationFinished" text @click="clearTrackedCleanupOperation">收起</el-button>
         </div>
       </div>
@@ -1038,6 +1053,18 @@ onBeforeUnmount(() => {
         <li v-for="warning in cleanupOperationWarningsPreview" :key="warning">{{ warning }}</li>
       </ul>
     </el-card>
+
+    <div v-if="operationsStore.recentTrackedJobs.length > 0" class="operation-jobs-stack">
+      <OperationProgressCard
+        v-for="job in operationsStore.recentTrackedJobs"
+        :key="job.id"
+        :job="job"
+        :title="operationJobTitle(job.kind)"
+        dismissible
+        @cancel="operationsStore.cancel"
+        @dismiss="operationsStore.dismiss"
+      />
+    </div>
 
     <div class="record-ops-grid">
       <div class="stats-grid">
@@ -1574,6 +1601,13 @@ onBeforeUnmount(() => {
 
 .cleanup-status-card {
   border: 1px solid var(--border-subtle);
+}
+
+.operation-jobs-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
 }
 
 .cleanup-status-card__header {

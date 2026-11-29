@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:live_recorder_mobile/app/app_dependencies.dart';
+import 'package:live_recorder_mobile/core/network/api_exception.dart';
+import 'package:live_recorder_mobile/core/network/cancel_token.dart';
 import 'package:live_recorder_mobile/core/utils/formatters.dart';
 import 'package:live_recorder_mobile/core/utils/status_labels.dart';
 import 'package:live_recorder_mobile/core/widgets/app_card.dart';
@@ -33,6 +35,7 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
     taskId: widget.taskId,
   );
   bool _previewLoading = false;
+  CancelToken? _previewToken;
 
   @override
   void initState() {
@@ -42,40 +45,56 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
 
   @override
   void dispose() {
+    _previewToken?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _openPreview() async {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    final CancelToken token = CancelToken();
+    _previewToken?.cancel();
+    _previewToken = token;
+
     setState(() {
       _previewLoading = true;
     });
+
     try {
-      final ticket = await _controller.createPreviewTicket();
+      final ticket = await _controller.createPreviewTicket(cancelToken: token);
       if (ticket.url.isEmpty) {
         throw Exception('预览地址为空。');
       }
-      await launchUrl(Uri.parse(ticket.url), mode: LaunchMode.externalApplication);
+      await launchUrl(
+        Uri.parse(ticket.url),
+        mode: LaunchMode.externalApplication,
+      );
+    } on ApiCancelledException {
+      messenger.showSnackBar(const SnackBar(content: Text('打开预览已取消')));
     } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(error))));
     } finally {
-      if (mounted) {
-        setState(() {
-          _previewLoading = false;
-        });
+      if (identical(_previewToken, token)) {
+        _previewToken = null;
+        if (mounted) {
+          setState(() {
+            _previewLoading = false;
+          });
+        }
       }
     }
+  }
+
+  void _cancelPreview() {
+    _previewToken?.cancel();
   }
 
   Future<void> _openDownload() async {
     final uri = _controller.downloadUri;
     if (uri == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前任务暂无可下载文件。')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('当前任务暂无可下载文件。')));
       return;
     }
     await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -100,7 +119,8 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
               children: <Widget>[
                 if (_controller.isLoading && !_controller.hasData)
                   const SkeletonCard(height: 240)
-                else if (_controller.errorMessage != null && !_controller.hasData)
+                else if (_controller.errorMessage != null &&
+                    !_controller.hasData)
                   AppErrorCard(
                     message: _controller.errorMessage!,
                     onRetry: () {
@@ -121,9 +141,14 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
                           children: <Widget>[
                             Expanded(
                               child: Text(
-                                (task.outputFilePath ?? '').split(RegExp(r'[\\/]')).last.isEmpty
+                                (task.outputFilePath ?? '')
+                                        .split(RegExp(r'[\\/]'))
+                                        .last
+                                        .isEmpty
                                     ? '--'
-                                    : (task.outputFilePath ?? '').split(RegExp(r'[\\/]')).last,
+                                    : (task.outputFilePath ?? '')
+                                          .split(RegExp(r'[\\/]'))
+                                          .last,
                                 style: const TextStyle(
                                   color: Color(0xFF0F172A),
                                   fontSize: 18,
@@ -143,15 +168,39 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
                           spacing: 8,
                           runSpacing: 8,
                           children: <Widget>[
-                            _DetailChip(label: '直播间', value: task.liveRoomTitle.isEmpty ? '--' : task.liveRoomTitle),
-                            _DetailChip(label: 'Room ID', value: task.roomId.isEmpty ? '--' : task.roomId),
-                            _DetailChip(label: '清晰度', value: qualityLabel(task.preferredQuality)),
-                            _DetailChip(label: '输出格式', value: outputFormatLabel(task.outputFormat)),
-                            _DetailChip(label: '创建时间', value: formatDateTime(task.createdAt)),
-                            _DetailChip(label: '录制时长', value: formatDurationSeconds(result?.durationSeconds ?? task.durationSeconds)),
+                            _DetailChip(
+                              label: '直播间',
+                              value: task.liveRoomTitle.isEmpty
+                                  ? '--'
+                                  : task.liveRoomTitle,
+                            ),
+                            _DetailChip(
+                              label: 'Room ID',
+                              value: task.roomId.isEmpty ? '--' : task.roomId,
+                            ),
+                            _DetailChip(
+                              label: '清晰度',
+                              value: qualityLabel(task.preferredQuality),
+                            ),
+                            _DetailChip(
+                              label: '输出格式',
+                              value: outputFormatLabel(task.outputFormat),
+                            ),
+                            _DetailChip(
+                              label: '创建时间',
+                              value: formatDateTime(task.createdAt),
+                            ),
+                            _DetailChip(
+                              label: '录制时长',
+                              value: formatDurationSeconds(
+                                result?.durationSeconds ?? task.durationSeconds,
+                              ),
+                            ),
                           ],
                         ),
-                        if ((task.errorMessage ?? '').trim().isNotEmpty) ...<Widget>[
+                        if ((task.errorMessage ?? '')
+                            .trim()
+                            .isNotEmpty) ...<Widget>[
                           const SizedBox(height: 12),
                           Text(
                             task.errorMessage!,
@@ -168,9 +217,17 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
                           children: <Widget>[
                             FilledButton.tonalIcon(
                               onPressed: _previewLoading ? null : _openPreview,
-                              icon: const Icon(Icons.play_circle_outline_rounded),
+                              icon: const Icon(
+                                Icons.play_circle_outline_rounded,
+                              ),
                               label: Text(_previewLoading ? '打开中...' : '预览'),
                             ),
+                            if (_previewLoading)
+                              TextButton.icon(
+                                onPressed: _cancelPreview,
+                                icon: const Icon(Icons.close_rounded, size: 16),
+                                label: const Text('取消'),
+                              ),
                             FilledButton.icon(
                               onPressed: _openDownload,
                               icon: const Icon(Icons.download_rounded),
@@ -204,17 +261,50 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              _DetailRow(label: '文件路径', value: result.filePath.isEmpty ? '--' : result.filePath),
-                              _DetailRow(label: '文件大小', value: formatBytes(result.fileSizeBytes)),
-                              _DetailRow(label: '时长', value: formatDurationSeconds(result.durationSeconds)),
-                              _DetailRow(label: '最终状态', value: taskStatusLabel(result.finalStatus)),
-                              _DetailRow(label: '上传状态', value: uploadStatusLabel(result.uploadStatus)),
-                              _DetailRow(label: '最近上传时间', value: formatDateTime(result.lastUploadedAt)),
-                              _DetailRow(label: '远端视频路径', value: valueOrDash(result.remoteVideoPath)),
+                              _DetailRow(
+                                label: '文件路径',
+                                value: result.filePath.isEmpty
+                                    ? '--'
+                                    : result.filePath,
+                              ),
+                              _DetailRow(
+                                label: '文件大小',
+                                value: formatBytes(result.fileSizeBytes),
+                              ),
+                              _DetailRow(
+                                label: '时长',
+                                value: formatDurationSeconds(
+                                  result.durationSeconds,
+                                ),
+                              ),
+                              _DetailRow(
+                                label: '最终状态',
+                                value: taskStatusLabel(result.finalStatus),
+                              ),
+                              _DetailRow(
+                                label: '上传状态',
+                                value: uploadStatusLabel(result.uploadStatus),
+                              ),
+                              _DetailRow(
+                                label: '最近上传时间',
+                                value: formatDateTime(result.lastUploadedAt),
+                              ),
+                              _DetailRow(
+                                label: '远端视频路径',
+                                value: valueOrDash(result.remoteVideoPath),
+                              ),
                               if ((result.errorMessage ?? '').trim().isNotEmpty)
-                                _DetailRow(label: '错误信息', value: result.errorMessage!),
-                              if ((result.uploadErrorMessage ?? '').trim().isNotEmpty)
-                                _DetailRow(label: '上传错误', value: result.uploadErrorMessage!),
+                                _DetailRow(
+                                  label: '错误信息',
+                                  value: result.errorMessage!,
+                                ),
+                              if ((result.uploadErrorMessage ?? '')
+                                  .trim()
+                                  .isNotEmpty)
+                                _DetailRow(
+                                  label: '上传错误',
+                                  value: result.uploadErrorMessage!,
+                                ),
                             ],
                           ),
                       ],
@@ -268,7 +358,9 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    log.detail?.trim().isEmpty ?? true ? log.category : '${log.category} · ${log.detail}',
+                                    log.detail?.trim().isEmpty ?? true
+                                        ? log.category
+                                        : '${log.category} · ${log.detail}',
                                     style: const TextStyle(
                                       color: Color(0xFF64748B),
                                       height: 1.5,
@@ -293,10 +385,7 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
 }
 
 class _DetailRow extends StatelessWidget {
-  const _DetailRow({
-    required this.label,
-    required this.value,
-  });
+  const _DetailRow({required this.label, required this.value});
 
   final String label;
   final String value;
@@ -334,10 +423,7 @@ class _DetailRow extends StatelessWidget {
 }
 
 class _DetailChip extends StatelessWidget {
-  const _DetailChip({
-    required this.label,
-    required this.value,
-  });
+  const _DetailChip({required this.label, required this.value});
 
   final String label;
   final String value;

@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:live_recorder_mobile/core/network/api_client.dart';
 import 'package:live_recorder_mobile/core/network/api_exception.dart';
+import 'package:live_recorder_mobile/core/network/cancel_token.dart';
 import 'package:live_recorder_mobile/core/polling/polling_controller.dart';
 import 'package:live_recorder_mobile/core/utils/live_room_utils.dart';
 import 'package:live_recorder_mobile/core/utils/path_utils.dart';
@@ -11,20 +15,52 @@ import 'package:live_recorder_mobile/features/live_recorder/data/repositories/re
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/recordings_repository.dart';
 import 'package:live_recorder_mobile/features/live_recorder/data/repositories/settings_repository.dart';
 
-enum RoomFilter {
-  all,
-  live,
-  recording,
-  error,
-  retrying,
-}
+enum RoomFilter { all, live, recording, error, retrying }
 
+/// Base class for every screen controller.
+///
+/// A controller owns at most one in-flight load. That load can be aborted
+/// (`cancelCurrent`), it always clears `isLoading` on cancel/timeout, and a
+/// generation counter makes sure a superseded call cannot overwrite newer
+/// state once it finally resolves.
 abstract class BaseController extends ChangeNotifier {
   bool isLoading = false;
   String? errorMessage;
   bool _disposed = false;
+  CancelToken? _activeToken;
+  int _generation = 0;
 
   bool get hasData => false;
+
+  /// Token of the load currently in flight, if any.
+  CancelToken? get activeCancelToken => _activeToken;
+
+  /// True while an in-flight request can still be aborted.
+  bool get canCancel => _activeToken != null && !_activeToken!.isCancelled;
+
+  /// Generation of the newest load. Capture it inside an action and hand it to
+  /// [applyIfCurrent] to drop writes coming from a superseded call.
+  @protected
+  int get currentGeneration => _generation;
+
+  @protected
+  bool isCurrentGeneration(int generation) => generation == _generation;
+
+  @protected
+  bool applyIfCurrent(int generation, VoidCallback apply) {
+    if (_disposed || generation != _generation) {
+      return false;
+    }
+    apply();
+    return true;
+  }
+
+  /// Options bound to the running load so repository calls abort together with
+  /// [cancelCurrent] and [dispose].
+  @protected
+  ApiRequestOptions requestOptions({Duration? timeout}) {
+    return ApiRequestOptions(timeout: timeout, cancelToken: _activeToken);
+  }
 
   @protected
   void safeNotify() {
@@ -33,11 +69,30 @@ abstract class BaseController extends ChangeNotifier {
     }
   }
 
+  /// Aborts the in-flight load and clears the busy flag immediately, so the UI
+  /// never stays stuck behind a hung request.
+  void cancelCurrent() {
+    final CancelToken? token = _activeToken;
+    _activeToken = null;
+    _generation += 1;
+    token?.cancel();
+    if (isLoading) {
+      isLoading = false;
+    }
+    safeNotify();
+  }
+
   @protected
   Future<void> runLoad(
     Future<void> Function() action, {
     bool silent = false,
+    Duration? timeout,
+    CancelToken? cancelToken,
   }) async {
+    final int generation = ++_generation;
+    final CancelToken token = cancelToken ?? CancelToken();
+    _activeToken = token;
+
     if (!silent) {
       isLoading = true;
       errorMessage = null;
@@ -45,27 +100,55 @@ abstract class BaseController extends ChangeNotifier {
     }
 
     try {
-      await action();
-      errorMessage = null;
-    } on ApiException catch (error) {
-      if (!silent || !hasData) {
+      final Future<void> pending = action();
+      if (timeout == null) {
+        await pending;
+      } else {
+        await pending.timeout(timeout);
+      }
+      if (generation == _generation) {
+        errorMessage = null;
+      }
+    } on ApiCancelledException {
+      // Cancellation is not a failure: the previous error copy stays visible
+      // and the busy flag is cleared in `finally`.
+    } on ApiTimeoutException catch (error) {
+      if (generation == _generation && (!silent || !hasData)) {
         errorMessage = error.message;
       }
+    } on ApiException catch (error) {
+      if (generation == _generation && (!silent || !hasData)) {
+        errorMessage = error.message;
+      }
+    } on TimeoutException {
+      if (generation == _generation && (!silent || !hasData)) {
+        errorMessage = '请求超时，请稍后重试';
+      }
     } catch (error) {
-      if (!silent || !hasData) {
+      if (generation == _generation && (!silent || !hasData)) {
         errorMessage = error.toString();
       }
     } finally {
-      if (!silent) {
-        isLoading = false;
+      if (generation == _generation) {
+        if (identical(_activeToken, token)) {
+          _activeToken = null;
+        }
+        if (!silent) {
+          isLoading = false;
+        }
+        safeNotify();
       }
-      safeNotify();
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _generation += 1;
+    final CancelToken? token = _activeToken;
+    _activeToken = null;
+    token?.cancel();
+    isLoading = false;
     super.dispose();
   }
 }
@@ -75,12 +158,12 @@ class DashboardController extends BaseController {
     required LiveRoomsRepository liveRoomsRepository,
     required RecordingsRepository recordingsRepository,
     required RecoveryRepository recoveryRepository,
-  })  : _liveRoomsRepository = liveRoomsRepository,
-        _recordingsRepository = recordingsRepository,
-        _recoveryRepository = recoveryRepository {
+  }) : _liveRoomsRepository = liveRoomsRepository,
+       _recordingsRepository = recordingsRepository,
+       _recoveryRepository = recoveryRepository {
     _polling = PollingController(
       interval: const Duration(seconds: 15),
-      onTick: () => refresh(silent: true),
+      onTick: () => refresh(silent: true, cancelToken: _polling.currentToken),
     );
   }
 
@@ -95,33 +178,53 @@ class DashboardController extends BaseController {
   RecoveryOverview? recoveryOverview;
 
   @override
-  bool get hasData => rooms.isNotEmpty || sessions.isNotEmpty || tasks.isNotEmpty || recoveryOverview != null;
+  bool get hasData =>
+      rooms.isNotEmpty ||
+      sessions.isNotEmpty ||
+      tasks.isNotEmpty ||
+      recoveryOverview != null;
 
-  Future<void> refresh({bool silent = false}) {
-    return runLoad(() async {
-      final results = await Future.wait<dynamic>(<Future<dynamic>>[
-        _liveRoomsRepository.listRooms(),
-        _recordingsRepository.listSessions(),
-        _recordingsRepository.listTasks(),
-        _recoveryRepository.getOverview(),
-      ]);
+  Future<void> refresh({bool silent = false, CancelToken? cancelToken}) {
+    return runLoad(
+      () async {
+        final options = requestOptions();
+        final results = await Future.wait<dynamic>(<Future<dynamic>>[
+          _liveRoomsRepository.listRooms(options: options),
+          _recordingsRepository.listSessions(options: options),
+          _recordingsRepository.listTasks(options: options),
+          _recoveryRepository.getOverview(options: options),
+        ]);
 
-      rooms = (results[0] as List<LiveRoom>)
-        ..sort((LiveRoom a, LiveRoom b) => b.updatedAt.compareTo(a.updatedAt));
-      sessions = results[1] as List<RecordSession>;
-      tasks = (results[2] as List<RecordTask>)
-        ..sort((RecordTask a, RecordTask b) => b.createdAt.compareTo(a.createdAt));
-      recoveryOverview = results[3] as RecoveryOverview;
-    }, silent: silent);
+        rooms = (results[0] as List<LiveRoom>)
+          ..sort(
+            (LiveRoom a, LiveRoom b) => b.updatedAt.compareTo(a.updatedAt),
+          );
+        sessions = results[1] as List<RecordSession>;
+        tasks = (results[2] as List<RecordTask>)
+          ..sort(
+            (RecordTask a, RecordTask b) => b.createdAt.compareTo(a.createdAt),
+          );
+        recoveryOverview = results[3] as RecoveryOverview;
+      },
+      silent: silent,
+      cancelToken: cancelToken,
+    );
   }
 
   void setActive(bool active) {
     _polling.setActive(active);
   }
 
-  int get onlineRoomCount => rooms.where((LiveRoom room) => room.availabilityStatus == 2).length;
+  void cancelInFlight() {
+    _polling.cancelInFlight();
+    cancelCurrent();
+  }
 
-  int get activeRecordingTaskCount => tasks.where((RecordTask task) => isTaskActive(task.status)).length;
+  int get onlineRoomCount =>
+      rooms.where((LiveRoom room) => room.availabilityStatus == 2).length;
+
+  int get activeRecordingTaskCount =>
+      tasks.where((RecordTask task) => isTaskActive(task.status)).length;
 
   int get todayRecordingCount {
     final now = DateTime.now();
@@ -135,8 +238,12 @@ class DashboardController extends BaseController {
   }
 
   int get alertCount {
-    final recoveryCount = (recoveryOverview?.liveRooms.length ?? 0) + (recoveryOverview?.finalizations.length ?? 0);
-    final failedTasks = tasks.where((RecordTask task) => isTaskFailed(task.status)).length;
+    final recoveryCount =
+        (recoveryOverview?.liveRooms.length ?? 0) +
+        (recoveryOverview?.finalizations.length ?? 0);
+    final failedTasks = tasks
+        .where((RecordTask task) => isTaskFailed(task.status))
+        .length;
     return recoveryCount + failedTasks;
   }
 
@@ -172,7 +279,9 @@ class DashboardController extends BaseController {
     final buckets = List<int>.filled(8, 0);
 
     for (final RecordTask task in tasks) {
-      final parsed = DateTime.tryParse(task.startedAt ?? task.createdAt)?.toLocal();
+      final parsed = DateTime.tryParse(
+        task.startedAt ?? task.createdAt,
+      )?.toLocal();
       if (parsed == null) {
         continue;
       }
@@ -190,7 +299,9 @@ class DashboardController extends BaseController {
   }
 
   List<LiveRoom> get focusRooms {
-    final prioritized = rooms.where((LiveRoom room) => room.isPinned || room.isPriority).toList(growable: false);
+    final prioritized = rooms
+        .where((LiveRoom room) => room.isPinned || room.isPriority)
+        .toList(growable: false);
     if (prioritized.isNotEmpty) {
       return prioritized.take(4).toList(growable: false);
     }
@@ -200,7 +311,8 @@ class DashboardController extends BaseController {
   RecordSession? activeSessionForRoom(String roomId) {
     try {
       return sessions.firstWhere(
-        (RecordSession session) => session.liveRoomId == roomId && isTaskActive(session.status),
+        (RecordSession session) =>
+            session.liveRoomId == roomId && isTaskActive(session.status),
       );
     } catch (_) {
       return null;
@@ -219,12 +331,12 @@ class RoomsController extends BaseController {
     required LiveRoomsRepository liveRoomsRepository,
     required RecordingsRepository recordingsRepository,
     required RecoveryRepository recoveryRepository,
-  })  : _liveRoomsRepository = liveRoomsRepository,
-        _recordingsRepository = recordingsRepository,
-        _recoveryRepository = recoveryRepository {
+  }) : _liveRoomsRepository = liveRoomsRepository,
+       _recordingsRepository = recordingsRepository,
+       _recoveryRepository = recoveryRepository {
     _polling = PollingController(
       interval: const Duration(seconds: 15),
-      onTick: () => refresh(silent: true),
+      onTick: () => refresh(silent: true, cancelToken: _polling.currentToken),
     );
   }
 
@@ -241,20 +353,26 @@ class RoomsController extends BaseController {
   String? busyRoomId;
 
   @override
-  bool get hasData => rooms.isNotEmpty || sessions.isNotEmpty || recoveryOverview != null;
+  bool get hasData =>
+      rooms.isNotEmpty || sessions.isNotEmpty || recoveryOverview != null;
 
-  Future<void> refresh({bool silent = false}) {
-    return runLoad(() async {
-      final results = await Future.wait<dynamic>(<Future<dynamic>>[
-        _liveRoomsRepository.listRooms(),
-        _recordingsRepository.listSessions(),
-        _recoveryRepository.getOverview(),
-      ]);
+  Future<void> refresh({bool silent = false, CancelToken? cancelToken}) {
+    return runLoad(
+      () async {
+        final options = requestOptions();
+        final results = await Future.wait<dynamic>(<Future<dynamic>>[
+          _liveRoomsRepository.listRooms(options: options),
+          _recordingsRepository.listSessions(options: options),
+          _recoveryRepository.getOverview(options: options),
+        ]);
 
-      sessions = results[1] as List<RecordSession>;
-      recoveryOverview = results[2] as RecoveryOverview;
-      rooms = (results[0] as List<LiveRoom>)..sort(compareRooms);
-    }, silent: silent);
+        sessions = results[1] as List<RecordSession>;
+        recoveryOverview = results[2] as RecoveryOverview;
+        rooms = (results[0] as List<LiveRoom>)..sort(compareRooms);
+      },
+      silent: silent,
+      cancelToken: cancelToken,
+    );
   }
 
   @protected
@@ -271,6 +389,11 @@ class RoomsController extends BaseController {
     _polling.setActive(active);
   }
 
+  void cancelInFlight() {
+    _polling.cancelInFlight();
+    cancelCurrent();
+  }
+
   void setQuery(String value) {
     query = value;
     safeNotify();
@@ -283,48 +406,57 @@ class RoomsController extends BaseController {
 
   List<LiveRoom> get filteredRooms {
     final normalizedQuery = query.trim().toLowerCase();
-    return rooms.where((LiveRoom room) {
-      if (normalizedQuery.isNotEmpty) {
-        final searchPool = <String>[
-          room.title ?? '',
-          room.anchorName ?? '',
-          room.roomId,
-          room.platformName,
-          room.alias ?? '',
-          recentEventForRoom(room),
-        ].join(' ').toLowerCase();
-        if (!searchPool.contains(normalizedQuery)) {
-          return false;
-        }
-      }
+    return rooms
+        .where((LiveRoom room) {
+          if (normalizedQuery.isNotEmpty) {
+            final searchPool = <String>[
+              room.title ?? '',
+              room.anchorName ?? '',
+              room.roomId,
+              room.platformName,
+              room.alias ?? '',
+              recentEventForRoom(room),
+            ].join(' ').toLowerCase();
+            if (!searchPool.contains(normalizedQuery)) {
+              return false;
+            }
+          }
 
-      switch (filter) {
-        case RoomFilter.all:
-          return true;
-        case RoomFilter.live:
-          return room.availabilityStatus == 2;
-        case RoomFilter.recording:
-          return room.currentRecordingState == 2;
-        case RoomFilter.error:
-          return roomHasError(room);
-        case RoomFilter.retrying:
-          return roomIsRetrying(room);
-      }
-    }).toList(growable: false);
+          switch (filter) {
+            case RoomFilter.all:
+              return true;
+            case RoomFilter.live:
+              return room.availabilityStatus == 2;
+            case RoomFilter.recording:
+              return room.currentRecordingState == 2;
+            case RoomFilter.error:
+              return roomHasError(room);
+            case RoomFilter.retrying:
+              return roomIsRetrying(room);
+          }
+        })
+        .toList(growable: false);
   }
 
   RecordSession? sessionForRoom(String roomId) {
-    final matchingSessions = sessions.where((RecordSession session) => session.liveRoomId == roomId).toList(growable: false);
+    final matchingSessions = sessions
+        .where((RecordSession session) => session.liveRoomId == roomId)
+        .toList(growable: false);
     if (matchingSessions.isEmpty) {
       return null;
     }
-    matchingSessions.sort((RecordSession a, RecordSession b) => (b.startedAt ?? b.createdAt).compareTo(a.startedAt ?? a.createdAt));
+    matchingSessions.sort(
+      (RecordSession a, RecordSession b) =>
+          (b.startedAt ?? b.createdAt).compareTo(a.startedAt ?? a.createdAt),
+    );
     return matchingSessions.first;
   }
 
   RecoverableLiveRoom? recoveryInfoForRoom(String roomId) {
     try {
-      return recoveryOverview?.liveRooms.firstWhere((RecoverableLiveRoom item) => item.liveRoomId == roomId);
+      return recoveryOverview?.liveRooms.firstWhere(
+        (RecoverableLiveRoom item) => item.liveRoomId == roomId,
+      );
     } catch (_) {
       return null;
     }
@@ -334,12 +466,17 @@ class RoomsController extends BaseController {
     final recoveryInfo = recoveryInfoForRoom(room.id);
     return recoveryInfo?.lastAutoStartDecisionSummary ??
         room.lastAutoStartDecisionSummary ??
-        autoStartDecisionLabel(recoveryInfo?.lastAutoStartDecisionCode ?? room.lastAutoStartDecisionCode);
+        autoStartDecisionLabel(
+          recoveryInfo?.lastAutoStartDecisionCode ??
+              room.lastAutoStartDecisionCode,
+        );
   }
 
   bool roomHasError(LiveRoom room) {
     final code = (room.lastAutoStartDecisionCode ?? '').toLowerCase();
-    return recoveryInfoForRoom(room.id) != null || code.contains('fail') || code.contains('error');
+    return recoveryInfoForRoom(room.id) != null ||
+        code.contains('fail') ||
+        code.contains('error');
   }
 
   bool roomIsRetrying(LiveRoom room) {
@@ -350,19 +487,28 @@ class RoomsController extends BaseController {
   Future<String> createRoom({
     required String url,
     int? platformOverride,
+    CancelToken? cancelToken,
   }) async {
-    await _liveRoomsRepository.createRoom(url: url, platformOverride: platformOverride);
+    await _liveRoomsRepository.createRoom(
+      url: url,
+      platformOverride: platformOverride,
+      options: ApiRequestOptions(cancelToken: cancelToken),
+    );
     await refresh(silent: true);
     return '直播间已添加';
   }
 
-  Future<String> toggleRoomEnabled(LiveRoom room) async {
+  Future<String> toggleRoomEnabled(
+    LiveRoom room, {
+    CancelToken? cancelToken,
+  }) async {
     busyRoomId = room.id;
     safeNotify();
     try {
       await _liveRoomsRepository.setRoomEnabled(
         roomId: room.id,
         isEnabled: !room.isEnabled,
+        options: ApiRequestOptions(cancelToken: cancelToken),
       );
       await refresh(silent: true);
       return room.isEnabled ? '直播间已停用' : '直播间已启用';
@@ -372,11 +518,14 @@ class RoomsController extends BaseController {
     }
   }
 
-  Future<String> refreshRoom(LiveRoom room) async {
+  Future<String> refreshRoom(LiveRoom room, {CancelToken? cancelToken}) async {
     busyRoomId = room.id;
     safeNotify();
     try {
-      await _liveRoomsRepository.refreshRoom(room.id);
+      await _liveRoomsRepository.refreshRoom(
+        room.id,
+        options: ApiRequestOptions(cancelToken: cancelToken),
+      );
       await refresh(silent: true);
       return '直播状态已刷新';
     } finally {
@@ -389,14 +538,17 @@ class RoomsController extends BaseController {
     required LiveRoom room,
     String? preferredQuality,
     int? outputFormat,
+    CancelToken? cancelToken,
   }) async {
     busyRoomId = room.id;
     safeNotify();
     try {
       await _recordingsRepository.startRecording(
         liveRoomId: room.id,
-        preferredQuality: preferredQuality ?? room.effectiveSettings.preferredQuality,
+        preferredQuality:
+            preferredQuality ?? room.effectiveSettings.preferredQuality,
         outputFormat: outputFormat ?? room.effectiveSettings.outputFormat,
+        options: ApiRequestOptions(cancelToken: cancelToken),
       );
       await refresh(silent: true);
       return '录制任务已启动';
@@ -406,11 +558,14 @@ class RoomsController extends BaseController {
     }
   }
 
-  Future<String> retryRoom(LiveRoom room) async {
+  Future<String> retryRoom(LiveRoom room, {CancelToken? cancelToken}) async {
     busyRoomId = room.id;
     safeNotify();
     try {
-      await _recoveryRepository.retryLiveRoom(room.id);
+      await _recoveryRepository.retryLiveRoom(
+        room.id,
+        options: ApiRequestOptions(cancelToken: cancelToken),
+      );
       await refresh(silent: true);
       return '已提交重试请求';
     } finally {
@@ -426,6 +581,7 @@ class RoomsController extends BaseController {
     required String? alias,
     required bool isPriority,
     required int? pollingIntervalSecondsOverride,
+    CancelToken? cancelToken,
   }) async {
     busyRoomId = room.id;
     safeNotify();
@@ -439,6 +595,7 @@ class RoomsController extends BaseController {
           'isPriority': isPriority,
           'pollingIntervalSecondsOverride': pollingIntervalSecondsOverride,
         },
+        options: ApiRequestOptions(cancelToken: cancelToken),
       );
       await refresh(silent: true);
       return '房间信息已保存';
@@ -451,11 +608,16 @@ class RoomsController extends BaseController {
   Future<String> saveRoomSettings({
     required LiveRoom room,
     required Map<String, dynamic> payload,
+    CancelToken? cancelToken,
   }) async {
     busyRoomId = room.id;
     safeNotify();
     try {
-      await _liveRoomsRepository.updateSettings(roomId: room.id, payload: payload);
+      await _liveRoomsRepository.updateSettings(
+        roomId: room.id,
+        payload: payload,
+        options: ApiRequestOptions(cancelToken: cancelToken),
+      );
       await refresh(silent: true);
       return '录制设置已保存';
     } finally {
@@ -487,12 +649,12 @@ class RecordingsController extends BaseController {
     required RecordingsRepository recordingsRepository,
     required SettingsRepository settingsRepository,
     required MediaRepository mediaRepository,
-  })  : _recordingsRepository = recordingsRepository,
-        _settingsRepository = settingsRepository,
-        _mediaRepository = mediaRepository {
+  }) : _recordingsRepository = recordingsRepository,
+       _settingsRepository = settingsRepository,
+       _mediaRepository = mediaRepository {
     _polling = PollingController(
       interval: const Duration(seconds: 15),
-      onTick: () => refresh(silent: true),
+      onTick: () => refresh(silent: true, cancelToken: _polling.currentToken),
     );
   }
 
@@ -503,26 +665,39 @@ class RecordingsController extends BaseController {
 
   List<RecordTask> tasks = const <RecordTask>[];
   SystemSettings? settings;
-  final Map<String, RecordTaskDetail> detailCache = <String, RecordTaskDetail>{};
+  final Map<String, RecordTaskDetail> detailCache =
+      <String, RecordTaskDetail>{};
   String query = '';
 
   @override
   bool get hasData => tasks.isNotEmpty || settings != null;
 
-  Future<void> refresh({bool silent = false}) {
-    return runLoad(() async {
-      final results = await Future.wait<dynamic>(<Future<dynamic>>[
-        _recordingsRepository.listTasks(),
-        _settingsRepository.getSettings(),
-      ]);
-      tasks = (results[0] as List<RecordTask>)
-        ..sort((RecordTask a, RecordTask b) => b.createdAt.compareTo(a.createdAt));
-      settings = results[1] as SystemSettings;
-    }, silent: silent);
+  Future<void> refresh({bool silent = false, CancelToken? cancelToken}) {
+    return runLoad(
+      () async {
+        final options = requestOptions();
+        final results = await Future.wait<dynamic>(<Future<dynamic>>[
+          _recordingsRepository.listTasks(options: options),
+          _settingsRepository.getSettings(options: options),
+        ]);
+        tasks = (results[0] as List<RecordTask>)
+          ..sort(
+            (RecordTask a, RecordTask b) => b.createdAt.compareTo(a.createdAt),
+          );
+        settings = results[1] as SystemSettings;
+      },
+      silent: silent,
+      cancelToken: cancelToken,
+    );
   }
 
   void setActive(bool active) {
     _polling.setActive(active);
+  }
+
+  void cancelInFlight() {
+    _polling.cancelInFlight();
+    cancelCurrent();
   }
 
   void setQuery(String value) {
@@ -536,14 +711,16 @@ class RecordingsController extends BaseController {
       return tasks;
     }
 
-    return tasks.where((RecordTask task) {
-      final searchPool = <String>[
-        task.liveRoomTitle,
-        task.roomId,
-        task.outputFilePath ?? '',
-      ].join(' ').toLowerCase();
-      return searchPool.contains(normalizedQuery);
-    }).toList(growable: false);
+    return tasks
+        .where((RecordTask task) {
+          final searchPool = <String>[
+            task.liveRoomTitle,
+            task.roomId,
+            task.outputFilePath ?? '',
+          ].join(' ').toLowerCase();
+          return searchPool.contains(normalizedQuery);
+        })
+        .toList(growable: false);
   }
 
   RecordTaskDetail? cachedDetail(String taskId) => detailCache[taskId];
@@ -554,7 +731,10 @@ class RecordingsController extends BaseController {
     }
 
     try {
-      final detail = await _recordingsRepository.getTaskDetail(taskId);
+      final detail = await _recordingsRepository.getTaskDetail(
+        taskId,
+        options: requestOptions(),
+      );
       detailCache[taskId] = detail;
       safeNotify();
     } catch (_) {
@@ -588,8 +768,8 @@ class ProfileController extends BaseController {
   ProfileController({
     required SettingsRepository settingsRepository,
     required RecoveryRepository recoveryRepository,
-  })  : _settingsRepository = settingsRepository,
-        _recoveryRepository = recoveryRepository;
+  }) : _settingsRepository = settingsRepository,
+       _recoveryRepository = recoveryRepository;
 
   final SettingsRepository _settingsRepository;
   final RecoveryRepository _recoveryRepository;
@@ -600,25 +780,38 @@ class ProfileController extends BaseController {
   @override
   bool get hasData => settings != null || recoveryOverview != null;
 
-  Future<void> refresh({bool silent = false}) {
-    return runLoad(() async {
-      final results = await Future.wait<dynamic>(<Future<dynamic>>[
-        _settingsRepository.getSettings(),
-        _recoveryRepository.getOverview(),
-      ]);
-      settings = results[0] as SystemSettings;
-      recoveryOverview = results[1] as RecoveryOverview;
-    }, silent: silent);
+  Future<void> refresh({bool silent = false, CancelToken? cancelToken}) {
+    return runLoad(
+      () async {
+        final options = requestOptions();
+        final results = await Future.wait<dynamic>(<Future<dynamic>>[
+          _settingsRepository.getSettings(options: options),
+          _recoveryRepository.getOverview(options: options),
+        ]);
+        settings = results[0] as SystemSettings;
+        recoveryOverview = results[1] as RecoveryOverview;
+      },
+      silent: silent,
+      cancelToken: cancelToken,
+    );
   }
 
-  Future<SystemSettings> saveNotificationSettings(SystemSettings updated) async {
-    final saved = await _settingsRepository.updateSettings(updated);
+  Future<SystemSettings> saveNotificationSettings(
+    SystemSettings updated, {
+    CancelToken? cancelToken,
+  }) async {
+    final saved = await _settingsRepository.updateSettings(
+      updated,
+      options: ApiRequestOptions(cancelToken: cancelToken),
+    );
     settings = saved;
     safeNotify();
     return saved;
   }
 
-  Future<CleanupOperation> runRetentionCleanup() {
-    return _settingsRepository.runRetentionCleanup();
+  Future<CleanupOperation> runRetentionCleanup({CancelToken? cancelToken}) {
+    return _settingsRepository.runRetentionCleanup(
+      options: ApiRequestOptions(cancelToken: cancelToken),
+    );
   }
 }

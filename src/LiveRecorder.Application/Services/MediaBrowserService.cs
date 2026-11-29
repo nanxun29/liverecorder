@@ -58,6 +58,8 @@ public sealed class MediaBrowserService
 
         foreach (var filePath in Directory.EnumerateFiles(targetPath))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var info = new FileInfo(filePath);
             var extension = info.Extension.ToLowerInvariant();
             var absolutePath = info.FullName;
@@ -114,7 +116,53 @@ public sealed class MediaBrowserService
                 ? null
                 : GetParentRelativePath(normalizedRelativePath),
             Breadcrumbs = BuildBreadcrumbs(normalizedRelativePath),
-            Items = items
+            Items = sortedItems
+        };
+    }
+
+    /// <summary>
+    /// Metadata (and thumbnail) for one media file. Kept as a separate, cancellable call so the UI can
+    /// resolve rows lazily instead of blocking the whole directory listing on ffprobe.
+    /// </summary>
+    public async Task<MediaFileMetadataDto> GetFileMetadataAsync(
+        string? relativePath,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var rootPath = ResolveOutputRoot(settings.OutputRoot);
+        var normalizedRelativePath = NormalizeRelativePath(relativePath);
+        var filePath = ResolveScopedPath(rootPath, normalizedRelativePath);
+
+        if (!File.Exists(filePath))
+        {
+            throw new FileNotFoundException("The requested file does not exist.", normalizedRelativePath);
+        }
+
+        var extension = Path.GetExtension(filePath).ToLowerInvariant();
+        if (!PreviewableExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+        {
+            return new MediaFileMetadataDto { RelativePath = normalizedRelativePath };
+        }
+
+        var extracted = await _videoMetadataService.ExtractMetadataAsync(filePath, cancellationToken);
+        var thumbnail = await _videoMetadataService.GenerateThumbnailAsync(filePath, rootPath, cancellationToken);
+
+        return new MediaFileMetadataDto
+        {
+            RelativePath = normalizedRelativePath,
+            Metadata = extracted is null
+                ? null
+                : new VideoMetadataDto(
+                    extracted.DurationSeconds,
+                    extracted.Width,
+                    extracted.Height,
+                    extracted.VideoCodec,
+                    extracted.AudioCodec,
+                    extracted.FrameRate,
+                    extracted.BitRate),
+            ThumbnailUrl = thumbnail is null
+                ? null
+                : Path.GetRelativePath(rootPath, thumbnail).Replace('\\', '/')
         };
     }
 

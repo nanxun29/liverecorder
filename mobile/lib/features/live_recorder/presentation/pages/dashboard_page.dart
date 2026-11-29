@@ -108,11 +108,11 @@ class _DashboardPageState extends State<DashboardPage> {
                     itemCount: 4,
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 12,
-                      mainAxisExtent: 180,
-                    ),
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                          mainAxisExtent: 180,
+                        ),
                     itemBuilder: (BuildContext context, int index) {
                       final cards = <Widget>[
                         MetricCard(
@@ -122,7 +122,7 @@ class _DashboardPageState extends State<DashboardPage> {
                           trendValue: widget.controller.rooms.isEmpty
                               ? 0.08
                               : widget.controller.onlineRoomCount /
-                                  widget.controller.rooms.length,
+                                    widget.controller.rooms.length,
                         ),
                         MetricCard(
                           label: '录制中任务',
@@ -132,16 +132,15 @@ class _DashboardPageState extends State<DashboardPage> {
                           trendValue: widget.controller.tasks.isEmpty
                               ? 0.08
                               : widget.controller.activeRecordingTaskCount /
-                                  widget.controller.tasks.length,
+                                    widget.controller.tasks.length,
                         ),
                         MetricCard(
                           label: '今日新增录像',
                           value: '${widget.controller.todayRecordingCount}',
                           description: '基于真实 task.createdAt 统计',
-                          trendValue:
-                              widget.controller.todayRecordingCount == 0
-                                  ? 0.08
-                                  : 0.45,
+                          trendValue: widget.controller.todayRecordingCount == 0
+                              ? 0.08
+                              : 0.45,
                         ),
                         MetricCard(
                           label: '异常告警',
@@ -190,40 +189,44 @@ class _DashboardPageState extends State<DashboardPage> {
                               height: 140,
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.end,
-                                children: buckets.map((int value) {
-                                  final ratio = maxBucket == 0
-                                      ? 0.08
-                                      : value / maxBucket;
-                                  return Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                      ),
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.end,
-                                        children: <Widget>[
-                                          Text(
-                                            '$value',
-                                            style: const TextStyle(
-                                              color: Color(0xFF64748B),
-                                              fontSize: 12,
-                                            ),
+                                children: buckets
+                                    .map((int value) {
+                                      final ratio = maxBucket == 0
+                                          ? 0.08
+                                          : value / maxBucket;
+                                      return Expanded(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
                                           ),
-                                          const SizedBox(height: 8),
-                                          Container(
-                                            height: 18 + (ratio * 90),
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFF2563EB),
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
+                                          child: Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.end,
+                                            children: <Widget>[
+                                              Text(
+                                                '$value',
+                                                style: const TextStyle(
+                                                  color: Color(0xFF64748B),
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                              Container(
+                                                height: 18 + (ratio * 90),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(
+                                                    0xFF2563EB,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(12),
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                        ],
-                                      ),
-                                    ),
-                                  );
-                                }).toList(growable: false),
+                                        ),
+                                      );
+                                    })
+                                    .toList(growable: false),
                               ),
                             ),
                         ],
@@ -237,9 +240,9 @@ class _DashboardPageState extends State<DashboardPage> {
                   child: Text(
                     '重点直播间',
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: const Color(0xFF0F172A),
-                        ),
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF0F172A),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -254,7 +257,9 @@ class _DashboardPageState extends State<DashboardPage> {
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                       child: RoomCard(
                         room: room,
-                        session: widget.controller.activeSessionForRoom(room.id),
+                        session: widget.controller.activeSessionForRoom(
+                          room.id,
+                        ),
                         recentEvent:
                             room.lastAutoStartDecisionSummary ?? '暂无事件',
                         onTap: () {

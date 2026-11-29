@@ -105,6 +105,12 @@ fi
 
 mkdir -p "$WORK_DIR/app"
 tar -xf "$WORK_DIR/app.tar" -C "$WORK_DIR/app"
+for native_file in server/LiveRecorder.WebApi runtime/bin/curl; do
+    readelf -h "$WORK_DIR/app/$native_file" | grep -q 'Advanced Micro Devices X86-64' || {
+        printf 'expected an amd64 ELF executable: %s\n' "$native_file" >&2
+        exit 1
+    }
+done
 while IFS= read -r -d '' link_path; do
     target=$(readlink -- "$link_path")
     case "$target" in

@@ -338,7 +338,7 @@ public sealed class RecordSessionService
             {
                 foreach (var recordTask in session.RecordTasks)
                 {
-                    RecordService.TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths);
+                    RecordService.TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths, cancellationToken);
                 }
             }
 

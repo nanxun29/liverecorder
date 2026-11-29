@@ -21,6 +21,33 @@ public sealed class ExceptionHandlingMiddleware
         {
             await _next(context);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // The client went away (navigation, cancel button, timeout). This is a normal outcome,
+            // not a server fault: never log it as an error and never answer with a 500.
+            _logger.LogDebug(
+                "Request {Method} {Path} was aborted by the client",
+                context.Request.Method,
+                context.Request.Path);
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = 499;
+            }
+        }
+        catch (OperationCanceledException ex)
+        {
+            // Cancelled on purpose (server side cancel of a request-scoped operation).
+            _logger.LogInformation(ex, "Request {Method} {Path} was cancelled", context.Request.Method, context.Request.Path);
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    message = "操作已取消。",
+                    detail = "Operation was cancelled."
+                });
+            }
+        }
         catch (DatabaseCircuitOpenException)
         {
             // Circuit is open — fast-fail with 503

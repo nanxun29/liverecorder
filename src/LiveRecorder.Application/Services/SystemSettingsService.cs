@@ -119,6 +119,7 @@ public sealed class SystemSettingsService : ISystemSettingsService
 
     private readonly IAppSettingRepository _appSettingRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private Dictionary<string, AppSetting>? _upsertCache;
 
     public SystemSettingsService(IAppSettingRepository appSettingRepository, IUnitOfWork unitOfWork)
     {
@@ -316,6 +317,19 @@ public sealed class SystemSettingsService : ISystemSettingsService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        _upsertCache = null;
+        try
+        {
+            return await UpdateCoreAsync(request, cancellationToken);
+        }
+        finally
+        {
+            _upsertCache = null;
+        }
+    }
+
+    private async Task<SystemSettingsDto> UpdateCoreAsync(UpdateSystemSettingsRequest request, CancellationToken cancellationToken)
+    {
         var now = DateTimeOffset.UtcNow;
         var webDavUpload = request.WebDavUpload ?? new WebDavUploadSettingsDto();
         var s3Upload = request.S3Upload ?? new S3UploadSettingsDto();
@@ -674,15 +688,21 @@ public sealed class SystemSettingsService : ISystemSettingsService
 
     private async Task UpsertAsync(string key, string value, DateTimeOffset updatedAt, CancellationToken cancellationToken)
     {
-        var existing = await _appSettingRepository.GetByKeyAsync(key, cancellationToken);
-        if (existing is null)
+        // Settings are saved as ~120 key/value pairs. Looking every key up individually made a single
+        // "save settings" click do ~120 sequential round trips; load them once and diff in memory.
+        _upsertCache ??= (await _appSettingRepository.ListAsync(cancellationToken))
+            .ToDictionary(static item => item.Key, StringComparer.OrdinalIgnoreCase);
+
+        if (_upsertCache.TryGetValue(key, out var existing))
         {
-            await _appSettingRepository.AddAsync(new AppSetting(key, value, updatedAt), cancellationToken);
+            existing.Update(value, updatedAt);
+            _appSettingRepository.Update(existing);
             return;
         }
 
-        existing.Update(value, updatedAt);
-        _appSettingRepository.Update(existing);
+        var created = new AppSetting(key, value, updatedAt);
+        _upsertCache[key] = created;
+        await _appSettingRepository.AddAsync(created, cancellationToken);
     }
 
     private static bool GetEventScriptEnabled(

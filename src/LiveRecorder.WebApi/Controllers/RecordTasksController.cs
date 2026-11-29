@@ -1,10 +1,13 @@
 using LiveRecorder.Application.Abstractions.Persistence;
+using LiveRecorder.Application.Models.Operations;
 using LiveRecorder.Application.Models.RecordTasks;
 using LiveRecorder.Application.Services;
 using LiveRecorder.Application.Abstractions.Recording;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Services;
+using LiveRecorder.Infrastructure.Services.Operations;
+using LiveRecorder.Infrastructure.Services.Operations.Handlers;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LiveRecorder.WebApi.Controllers;
@@ -20,6 +23,7 @@ public sealed class RecordTasksController : ControllerBase
     private readonly IDanmakuService _danmakuService;
     private readonly LinkGenerator _linkGenerator;
     private readonly OpenListUploadQueueService _openListUploadQueue;
+    private readonly OperationJobCoordinator _operationJobCoordinator;
 
     public RecordTasksController(
         RecordService recordService,
@@ -28,7 +32,8 @@ public sealed class RecordTasksController : ControllerBase
         IRecordMediaService recordMediaService,
         IDanmakuService danmakuService,
         LinkGenerator linkGenerator,
-        OpenListUploadQueueService openListUploadQueue)
+        OpenListUploadQueueService openListUploadQueue,
+        OperationJobCoordinator operationJobCoordinator)
     {
         _recordService = recordService;
         _recordUploadService = recordUploadService;
@@ -37,7 +42,24 @@ public sealed class RecordTasksController : ControllerBase
         _danmakuService = danmakuService;
         _linkGenerator = linkGenerator;
         _openListUploadQueue = openListUploadQueue;
+        _operationJobCoordinator = operationJobCoordinator;
     }
+
+    private async Task<OperationJobDto> EnqueueTaskDeleteAsync(
+        string kind,
+        DeleteCompletedRecordTasksRequest request,
+        CancellationToken cancellationToken) =>
+        await _operationJobCoordinator.EnqueueAsync(
+            kind,
+            request,
+            concurrencyKey: kind,
+            requestedByUserId: CurrentUserId(),
+            cancellationToken);
+
+    private Guid? CurrentUserId() =>
+        HttpContext.Items["CurrentUser"] is LiveRecorder.Application.Models.Auth.AuthenticatedUser user
+            ? user.UserId
+            : null;
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<RecordTaskDto>>> List([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken) =>
@@ -152,22 +174,27 @@ public sealed class RecordTasksController : ControllerBase
         Ok(await _recordService.StopAsync(id, cancellationToken));
 
     [HttpPost("delete")]
-    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> Delete(
+    public async Task<ActionResult<OperationJobDto>> Delete(
         [FromBody] DeleteCompletedRecordTasksRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _recordService.DeleteTasksAsync(request, cancellationToken));
+        Accepted(await EnqueueTaskDeleteAsync(OperationJobKinds.RecordTaskDelete, request, cancellationToken));
 
     [HttpPost("delete-completed")]
-    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> DeleteCompleted(
+    public async Task<ActionResult<OperationJobDto>> DeleteCompleted(
         [FromBody] DeleteCompletedRecordTasksRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _recordService.DeleteTasksAsync(request, cancellationToken));
+        Accepted(await EnqueueTaskDeleteAsync(OperationJobKinds.RecordTaskDelete, request, cancellationToken));
 
     [HttpPost("delete-missing-files")]
-    public async Task<ActionResult<DeleteCompletedRecordTasksResultDto>> DeleteMissingFiles(
+    public async Task<ActionResult<OperationJobDto>> DeleteMissingFiles(
         [FromBody] DeleteMissingFileRecordTasksRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _recordService.DeleteMissingFileTasksAsync(request, cancellationToken));
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.RecordTaskDeleteMissingFiles,
+            request,
+            concurrencyKey: OperationJobKinds.RecordTaskDeleteMissingFiles,
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpPost("{id:guid}/preview-ticket")]
     public async Task<ActionResult<RecordPreviewTicketDto>> CreatePreviewTicket(Guid id, CancellationToken cancellationToken)
@@ -187,40 +214,55 @@ public sealed class RecordTasksController : ControllerBase
         });
     }
 
+    /// <summary>Starts a manual MP4 finalization as a cancellable background operation.</summary>
     [HttpPost("{id:guid}/transcode")]
-    public async Task<ActionResult<RecordTaskDetailDto>> StartManualTranscode(Guid id, CancellationToken cancellationToken) =>
-        Ok(await _recordService.StartManualTranscodeAsync(id, cancellationToken));
+    public async Task<ActionResult<OperationJobDto>> StartManualTranscode(Guid id, CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.RecordTaskTranscode,
+            new RecordTaskOperationPayload { TaskId = id },
+            concurrencyKey: $"{OperationJobKinds.RecordTaskTranscode}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpPost("{id:guid}/trigger-segment-completed")]
-    public async Task<ActionResult<ManualSegmentCompletedTriggerResultDto>> TriggerSegmentCompleted(
+    public async Task<ActionResult<OperationJobDto>> TriggerSegmentCompleted(
         Guid id,
         CancellationToken cancellationToken) =>
-        Ok(await _recordService.TriggerSegmentCompletedEventAsync(id, cancellationToken));
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.RecordTaskEventScript,
+            new RecordTaskOperationPayload { TaskId = id },
+            concurrencyKey: $"{OperationJobKinds.RecordTaskEventScript}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpPost("{id:guid}/upload")]
-    public async Task<ActionResult<RecordArtifactUploadItemResultDto>> Upload(Guid id, CancellationToken cancellationToken)
-    {
-        var result = await _recordUploadService.UploadTaskAsync(id, cancellationToken);
-        return result.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry
-            ? Accepted(result)
-            : Ok(result);
-    }
+    public async Task<ActionResult<OperationJobDto>> Upload(Guid id, CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.UploadTask,
+            new RecordTaskOperationPayload { TaskId = id },
+            concurrencyKey: $"{OperationJobKinds.UploadTask}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpPost("{id:guid}/upload/retry")]
-    public async Task<ActionResult<RecordArtifactUploadItemResultDto>> RetryUpload(Guid id, CancellationToken cancellationToken)
-    {
-        var result = await _recordUploadService.RetryTaskAsync(id, cancellationToken);
-        return result.Success ? Accepted(result) : BadRequest(result);
-    }
+    public async Task<ActionResult<OperationJobDto>> RetryUpload(Guid id, CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.UploadTask,
+            new RecordTaskOperationPayload { TaskId = id },
+            concurrencyKey: null,
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpPost("upload/retry")]
-    public async Task<ActionResult<RecordArtifactUploadBatchResultDto>> RetryUploads(
+    public async Task<ActionResult<OperationJobDto>> RetryUploads(
         [FromBody] RetryRecordArtifactUploadsRequest request,
-        CancellationToken cancellationToken)
-    {
-        var result = await _recordUploadService.RetryMatchingAsync(request, cancellationToken);
-        return result.FailedCount > 0 && result.SuccessCount == 0 ? BadRequest(result) : Accepted(result);
-    }
+        CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.UploadRetryMatching,
+            request,
+            concurrencyKey: OperationJobKinds.UploadRetryMatching,
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpGet("{id:guid}/danmaku")]
     public async Task<ActionResult<DanmakuResponseDto>> GetDanmaku(Guid id, CancellationToken cancellationToken)

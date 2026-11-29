@@ -1,5 +1,9 @@
+using LiveRecorder.Application.Models.Auth;
 using LiveRecorder.Application.Models.Media;
+using LiveRecorder.Application.Models.Operations;
 using LiveRecorder.Application.Services;
+using LiveRecorder.Infrastructure.Services.Operations;
+using LiveRecorder.Infrastructure.Services.Operations.Handlers;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LiveRecorder.WebApi.Controllers;
@@ -9,19 +13,33 @@ namespace LiveRecorder.WebApi.Controllers;
 public sealed class MediaBrowserController : ControllerBase
 {
     private readonly MediaBrowserService _mediaBrowserService;
+    private readonly OperationJobCoordinator _operationJobCoordinator;
 
-    public MediaBrowserController(MediaBrowserService mediaBrowserService)
+    public MediaBrowserController(MediaBrowserService mediaBrowserService, OperationJobCoordinator operationJobCoordinator)
     {
         _mediaBrowserService = mediaBrowserService;
+        _operationJobCoordinator = operationJobCoordinator;
     }
 
+    /// <summary>
+    /// Directory listing. Intentionally never generates metadata or thumbnails: those are fetched per
+    /// row via <see cref="GetMetadata"/>, so a big folder cannot freeze the request.
+    /// </summary>
     [HttpGet("browser")]
     public async Task<ActionResult<MediaBrowserResponseDto>> Browse(
         [FromQuery] string? path,
-        [FromQuery] bool includeMetadata = false,
         CancellationToken cancellationToken = default)
     {
-        return Ok(await _mediaBrowserService.BrowseAsync(path, includeMetadata, cancellationToken));
+        return Ok(await _mediaBrowserService.BrowseAsync(path, includeMetadata: false, cancellationToken));
+    }
+
+    /// <summary>Metadata + thumbnail for a single media file (lazy, cancellable).</summary>
+    [HttpGet("metadata")]
+    public async Task<ActionResult<MediaFileMetadataDto>> GetMetadata(
+        [FromQuery] string path,
+        CancellationToken cancellationToken = default)
+    {
+        return Ok(await _mediaBrowserService.GetFileMetadataAsync(path, cancellationToken));
     }
 
     [HttpGet("file")]
@@ -44,17 +62,12 @@ public sealed class MediaBrowserController : ControllerBase
         CancellationToken cancellationToken = default)
     {
         var filePath = await _mediaBrowserService.ResolveFilePathAsync(path, cancellationToken);
-        // Build thumbnail path: the same way FfmpegVideoMetadataService does
-        var settingsOutputRoot = filePath;
-        // We need the output root. Use the service to resolve it.
-        // Simpler approach: serve the thumbnail from the .thumbnails dir relative to the file
         var dirName = Path.GetDirectoryName(filePath);
         if (string.IsNullOrWhiteSpace(dirName))
         {
             return NotFound();
         }
 
-        // Walk up to find output root by looking for .thumbnails directory
         var currentDir = dirName;
         string? thumbDir = null;
         while (currentDir is not null && Directory.Exists(currentDir))
@@ -75,7 +88,6 @@ public sealed class MediaBrowserController : ControllerBase
             return NotFound();
         }
 
-        // Find the thumbnail file matching the relative path pattern
         var relativePath = path.Replace('\\', '/').TrimStart('/').Replace('/', '_');
         var thumbPath = Path.Combine(thumbDir, $"{relativePath}.jpg");
 
@@ -87,12 +99,24 @@ public sealed class MediaBrowserController : ControllerBase
         return PhysicalFile(thumbPath, "image/jpeg");
     }
 
+    /// <summary>
+    /// Starts a .ts → .mp4 transcode as a cancellable background operation. The ffmpeg run used to be
+    /// fired and forgotten with no handle, progress or cancel.
+    /// </summary>
     [HttpPost("transcode-file")]
-    public async Task<ActionResult<TranscodeMediaFileResultDto>> TranscodeFile(
+    public async Task<ActionResult<OperationJobDto>> TranscodeFile(
         [FromBody] TranscodeMediaFileRequest request,
         CancellationToken cancellationToken)
     {
-        return Ok(await _mediaBrowserService.TranscodeFileAsync(request, cancellationToken));
+        ArgumentNullException.ThrowIfNull(request);
+
+        var job = await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.MediaTranscodeFile,
+            new MediaTranscodeFileOperationPayload { RelativePath = request.RelativePath },
+            concurrencyKey: $"{OperationJobKinds.MediaTranscodeFile}:{request.RelativePath}",
+            requestedByUserId: HttpContext.Items["CurrentUser"] is AuthenticatedUser user ? user.UserId : null,
+            cancellationToken);
+        return Accepted(job);
     }
 
     private static string ResolveContentType(string filePath)

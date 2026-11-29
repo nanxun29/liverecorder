@@ -10,10 +10,7 @@ import 'package:live_recorder_mobile/features/live_recorder/presentation/pages/r
 import 'package:live_recorder_mobile/features/live_recorder/presentation/pages/rooms_page.dart';
 
 class MobileShellPage extends StatefulWidget {
-  const MobileShellPage({
-    super.key,
-    required this.dependencies,
-  });
+  const MobileShellPage({super.key, required this.dependencies});
 
   final AppDependencies dependencies;
 
@@ -21,7 +18,8 @@ class MobileShellPage extends StatefulWidget {
   State<MobileShellPage> createState() => _MobileShellPageState();
 }
 
-class _MobileShellPageState extends State<MobileShellPage> with WidgetsBindingObserver {
+class _MobileShellPageState extends State<MobileShellPage>
+    with WidgetsBindingObserver {
   late final DashboardController _dashboardController = DashboardController(
     liveRoomsRepository: widget.dependencies.liveRoomsRepository,
     recordingsRepository: widget.dependencies.recordingsRepository,
@@ -71,6 +69,14 @@ class _MobileShellPageState extends State<MobileShellPage> with WidgetsBindingOb
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _isForeground = state == AppLifecycleState.resumed;
+    if (!_isForeground) {
+      // Abort in-flight polling requests instead of leaving them hanging while
+      // the app is in the background.
+      _dashboardController.cancelInFlight();
+      _monitorController.cancelInFlight();
+      _roomsController.cancelInFlight();
+      _recordingsController.cancelInFlight();
+    }
     _syncPolling();
   }
 
@@ -100,7 +106,9 @@ class _MobileShellPageState extends State<MobileShellPage> with WidgetsBindingOb
     final userName = sessionController.user?.displayName.isNotEmpty == true
         ? sessionController.user!.displayName
         : sessionController.user?.username ?? 'L';
-    final userInitials = userName.isEmpty ? 'L' : userName.characters.first.toUpperCase();
+    final userInitials = userName.isEmpty
+        ? 'L'
+        : userName.characters.first.toUpperCase();
 
     return Scaffold(
       body: SafeArea(
@@ -155,10 +163,7 @@ class _MobileShellPageState extends State<MobileShellPage> with WidgetsBindingOb
             icon: Icon(Icons.dashboard_rounded),
             label: '大盘',
           ),
-          NavigationDestination(
-            icon: Icon(Icons.radar_rounded),
-            label: '监控',
-          ),
+          NavigationDestination(icon: Icon(Icons.radar_rounded), label: '监控'),
           NavigationDestination(
             icon: Icon(Icons.video_camera_back_rounded),
             label: '直播间',
@@ -167,10 +172,7 @@ class _MobileShellPageState extends State<MobileShellPage> with WidgetsBindingOb
             icon: Icon(Icons.folder_copy_rounded),
             label: '录像',
           ),
-          NavigationDestination(
-            icon: Icon(Icons.person_rounded),
-            label: '我的',
-          ),
+          NavigationDestination(icon: Icon(Icons.person_rounded), label: '我的'),
         ],
       ),
     );

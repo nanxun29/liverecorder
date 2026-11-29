@@ -147,6 +147,20 @@ public interface ISystemLogRepository
 
     Task<IReadOnlyList<SystemLogEntry>> ListAllAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Bounded, server side filtered log query. Analytics endpoints used <see cref="ListAllAsync"/>
+    /// and filtered in memory, which loaded the whole log table into a request.
+    /// </summary>
+    Task<IReadOnlyList<SystemLogEntry>> ListByWindowAsync(
+        DateTimeOffset? fromUtc = null,
+        DateTimeOffset? toUtcExclusive = null,
+        string? category = null,
+        string? message = null,
+        Guid? recordSessionId = null,
+        Guid? liveRoomId = null,
+        int limit = 200000,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<SystemLogEntry>> ListByRecordTaskIdsAsync(
         IReadOnlyCollection<Guid> recordTaskIds,
         CancellationToken cancellationToken = default);
@@ -189,6 +203,15 @@ public interface IUserAccountRepository
     Task<UserAccount?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
     Task<UserAccount?> GetByUsernameAsync(string username, CancellationToken cancellationToken = default);
+
+    Task<UserAccount?> GetByExternalIdentityAsync(
+        string provider,
+        string subject,
+        CancellationToken cancellationToken = default);
+
+    Task<UserAccount?> GetByEmailAsync(string email, CancellationToken cancellationToken = default);
+
+    Task<bool> UsernameExistsAsync(string username, CancellationToken cancellationToken = default);
 
     Task AddAsync(UserAccount userAccount, CancellationToken cancellationToken = default);
 

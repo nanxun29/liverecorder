@@ -45,6 +45,19 @@ public sealed class MediaBrowserResponseDto
     public required IReadOnlyList<MediaBrowserItemDto> Items { get; init; }
 }
 
+/// <summary>
+/// Metadata for a single media file, fetched lazily per visible row so listing a directory never has
+/// to run ffprobe for every file in it.
+/// </summary>
+public sealed class MediaFileMetadataDto
+{
+    public required string RelativePath { get; init; }
+
+    public Abstractions.Recording.VideoMetadataDto? Metadata { get; init; }
+
+    public string? ThumbnailUrl { get; init; }
+}
+
 public sealed class TranscodeMediaFileRequest
 {
     public string RelativePath { get; set; } = string.Empty;
@@ -59,4 +72,7 @@ public sealed class TranscodeMediaFileResultDto
     public string? SourcePath { get; init; }
 
     public string? OutputPath { get; init; }
+
+    /// <summary>True when the transcode was stopped by a user issued cancel request.</summary>
+    public bool Cancelled { get; init; }
 }

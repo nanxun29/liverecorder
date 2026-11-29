@@ -1,10 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:live_recorder_mobile/app/app_dependencies.dart';
 import 'package:live_recorder_mobile/core/config/api_config.dart';
 import 'package:live_recorder_mobile/core/persistence/app_config_storage.dart';
 import 'package:live_recorder_mobile/core/utils/backend_base_url.dart';
 
-typedef AppDependenciesFactory<T extends AppDependencyBundle> = T Function(String baseUrl);
+typedef AppDependenciesFactory<T extends AppDependencyBundle> =
+    T Function(String baseUrl);
 
 abstract interface class BackendConfigHandle extends Listenable {
   String get seedBaseUrl;
@@ -18,19 +21,26 @@ abstract interface class BackendConfigHandle extends Listenable {
   Future<bool> updateBackendBaseUrl(String rawValue);
 }
 
-class AppBootstrapController<T extends AppDependencyBundle> extends ChangeNotifier
+class AppBootstrapController<T extends AppDependencyBundle>
+    extends ChangeNotifier
     implements BackendConfigHandle {
   AppBootstrapController({
     required ApiConfig config,
     required BackendConfigStore configStorage,
     required AppDependenciesFactory<T> dependenciesFactory,
-  })  : _config = config,
-        _configStorage = configStorage,
-        _dependenciesFactory = dependenciesFactory;
+    Duration restoreTimeout = const Duration(seconds: 15),
+  }) : _config = config,
+       _configStorage = configStorage,
+       _dependenciesFactory = dependenciesFactory,
+       _restoreTimeout = restoreTimeout;
 
   final ApiConfig _config;
   final BackendConfigStore _configStorage;
   final AppDependenciesFactory<T> _dependenciesFactory;
+
+  /// Budget for the startup session restore. A hung backend must never pin the
+  /// splash screen forever.
+  final Duration _restoreTimeout;
 
   T? _dependencies;
   String? _backendBaseUrl;
@@ -46,7 +56,8 @@ class AppBootstrapController<T extends AppDependencyBundle> extends ChangeNotifi
   String? get backendBaseUrl => _backendBaseUrl;
 
   @override
-  bool get hasConfiguredBackend => _backendBaseUrl != null && _backendBaseUrl!.isNotEmpty;
+  bool get hasConfiguredBackend =>
+      _backendBaseUrl != null && _backendBaseUrl!.isNotEmpty;
 
   @override
   bool get isInitializing => _isInitializing;
@@ -72,6 +83,10 @@ class AppBootstrapController<T extends AppDependencyBundle> extends ChangeNotifi
       await _configStorage.clear();
       _disposeDependencies();
       _backendBaseUrl = null;
+    } on TimeoutException {
+      _disposeDependencies();
+      _backendBaseUrl = null;
+      _initializationErrorMessage = '启动恢复超时，请检查后端连接后重试';
     } catch (_) {
       _disposeDependencies();
       _backendBaseUrl = null;
@@ -136,7 +151,9 @@ class AppBootstrapController<T extends AppDependencyBundle> extends ChangeNotifi
     _dependencies = nextDependencies;
 
     try {
-      await nextDependencies.sessionController.restore();
+      await nextDependencies.sessionController.restore().timeout(
+        _restoreTimeout,
+      );
       previousDependencies?.dispose();
     } catch (_) {
       nextDependencies.dispose();

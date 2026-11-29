@@ -31,8 +31,6 @@ obj/
 **/bin/
 **/obj/
 
-# Frontend is built by the separate frontend image; the API image does not need it.
-frontend/
 
 # Runtime persistence directories mounted by docker-compose. Never send recordings into build context.
 data/
@@ -49,7 +47,6 @@ src/LiveRecorder.WebApi/live-recorder.db-*
 *.sqlite
 *.sqlite3
 *.mp4
-*.ts
 *.flv
 *.m4s
 *.m3u8

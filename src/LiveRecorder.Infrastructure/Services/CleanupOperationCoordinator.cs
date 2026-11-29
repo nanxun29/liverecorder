@@ -6,6 +6,7 @@ using LiveRecorder.Application.Services;
 using LiveRecorder.Domain.Entities;
 using LiveRecorder.Domain.Enums;
 using LiveRecorder.Infrastructure.Persistence;
+using LiveRecorder.Infrastructure.Services.Operations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -18,17 +19,20 @@ public sealed class CleanupOperationCoordinator
     private readonly LiveRecorderDbContext _dbContext;
     private readonly RecordSessionCleanupResolver _cleanupResolver;
     private readonly IServiceScopeFactory _serviceScopeFactory;
+    private readonly OperationCancellationRegistry _cancellationRegistry;
     private readonly ILogger<CleanupOperationCoordinator> _logger;
 
     public CleanupOperationCoordinator(
         LiveRecorderDbContext dbContext,
         RecordSessionCleanupResolver cleanupResolver,
         IServiceScopeFactory serviceScopeFactory,
+        OperationCancellationRegistry cancellationRegistry,
         ILogger<CleanupOperationCoordinator> logger)
     {
         _dbContext = dbContext;
         _cleanupResolver = cleanupResolver;
         _serviceScopeFactory = serviceScopeFactory;
+        _cancellationRegistry = cancellationRegistry;
         _logger = logger;
     }
 
@@ -151,12 +155,51 @@ public sealed class CleanupOperationCoordinator
             return;
         }
 
+        var now = DateTimeOffset.UtcNow;
         foreach (var operation in runningOperations)
         {
+            if (operation.CancelRequestedAt is not null)
+            {
+                operation.MarkCancelled(now);
+                continue;
+            }
+
             operation.Requeue("Cleanup operation was interrupted by an application restart and has been queued again.");
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>Requests cancellation of a cleanup operation (queued rows stop immediately).</summary>
+    public async Task<CleanupOperationDto?> RequestCancelAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var operation = await _dbContext.CleanupOperations
+            .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (operation is null)
+        {
+            return null;
+        }
+
+        if (operation.IsTerminal)
+        {
+            return CleanupOperationSupport.Map(operation);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        operation.RequestCancel(now);
+        if (operation.Status == CleanupOperationStatus.Queued)
+        {
+            operation.MarkCancelled(now);
+        }
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        if (operation.Status == CleanupOperationStatus.Running)
+        {
+            _cancellationRegistry.TryCancel(operation.Id);
+        }
+
+        return CleanupOperationSupport.Map(operation);
     }
 
     public async Task<bool> ProcessNextQueuedOperationAsync(CancellationToken cancellationToken = default)
@@ -170,24 +213,38 @@ public sealed class CleanupOperationCoordinator
             return false;
         }
 
-        operation.MarkRunning(DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        operation.MarkRunning(now);
         await _dbContext.SaveChangesAsync(cancellationToken);
+
+        if (operation.CancelRequestedAt is not null)
+        {
+            operation.MarkCancelled(DateTimeOffset.UtcNow);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+
+        using var registration = _cancellationRegistry.Register(operation.Id);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(registration.Token, cancellationToken);
+        var operationToken = linked.Token;
 
         try
         {
-            var sessionIds = await _cleanupResolver.ResolveSessionIdsAsync(operation, cancellationToken);
+            var sessionIds = await _cleanupResolver.ResolveSessionIdsAsync(operation, operationToken);
             operation.SetTotalSessionCount(sessionIds.Count);
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            await _dbContext.SaveChangesAsync(operationToken);
 
             foreach (var batch in sessionIds.Chunk(SessionDeleteBatchSize))
             {
+                operationToken.ThrowIfCancellationRequested();
+
                 using var batchScope = _serviceScopeFactory.CreateScope();
                 var batchDbContext = batchScope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
                 var recordSessionService = batchScope.ServiceProvider.GetRequiredService<RecordSessionService>();
                 var trackedOperation = await batchDbContext.CleanupOperations
-                    .FirstAsync(item => item.Id == operation.Id, cancellationToken);
+                    .FirstAsync(item => item.Id == operation.Id, operationToken);
 
-                var batchResult = await recordSessionService.DeleteSessionsByIdsAsync(batch, trackedOperation.DeleteFiles, cancellationToken);
+                var batchResult = await recordSessionService.DeleteSessionsByIdsAsync(batch, trackedOperation.DeleteFiles, operationToken);
                 trackedOperation.ApplyBatchProgress(
                     processedSessionCount: batch.Length,
                     deletedSessionCount: batchResult.DeletedSessionIds.Count,
@@ -198,15 +255,19 @@ public sealed class CleanupOperationCoordinator
                     deletedDanmakuFileCount: batchResult.DeletedDanmakuPaths.Count,
                     warnings: batchResult.Warnings);
 
-                await batchDbContext.SaveChangesAsync(cancellationToken);
+                await batchDbContext.SaveChangesAsync(operationToken);
             }
 
             using var completionScope = _serviceScopeFactory.CreateScope();
             var completionDbContext = completionScope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
             var completedOperation = await completionDbContext.CleanupOperations
-                .FirstAsync(item => item.Id == operation.Id, cancellationToken);
+                .FirstAsync(item => item.Id == operation.Id, operationToken);
             completedOperation.MarkCompleted(DateTimeOffset.UtcNow);
-            await completionDbContext.SaveChangesAsync(cancellationToken);
+            await completionDbContext.SaveChangesAsync(operationToken);
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            await MarkCancelledAsync(operation.Id);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -225,5 +286,22 @@ public sealed class CleanupOperationCoordinator
         }
 
         return true;
+    }
+
+    private async Task MarkCancelledAsync(Guid operationId)
+    {
+        try
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
+            var operation = await dbContext.CleanupOperations
+                .FirstAsync(item => item.Id == operationId, CancellationToken.None);
+            operation.MarkCancelled(DateTimeOffset.UtcNow);
+            await dbContext.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to mark cleanup operation {CleanupOperationId} as cancelled", operationId);
+        }
     }
 }

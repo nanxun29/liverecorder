@@ -88,27 +88,57 @@ class _SystemSummaryPageState extends State<SystemSummaryPage> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _SettingRow(label: '输出目录', value: settings.outputRoot.isEmpty ? '--' : settings.outputRoot),
-                  _SettingRow(label: '全局轮询间隔', value: '${settings.pollingIntervalSeconds} 秒'),
-                  _SettingRow(label: '自动开播录制', value: settings.autoStartRecordingOnLive ? '开启' : '关闭'),
-                  _SettingRow(label: '存储守护', value: settings.enableStorageGuard ? '开启' : '关闭'),
+                  _SettingRow(
+                    label: '输出目录',
+                    value: settings.outputRoot.isEmpty
+                        ? '--'
+                        : settings.outputRoot,
+                  ),
+                  _SettingRow(
+                    label: '全局轮询间隔',
+                    value: '${settings.pollingIntervalSeconds} 秒',
+                  ),
+                  _SettingRow(
+                    label: '自动开播录制',
+                    value: settings.autoStartRecordingOnLive ? '开启' : '关闭',
+                  ),
+                  _SettingRow(
+                    label: '存储守护',
+                    value: settings.enableStorageGuard ? '开启' : '关闭',
+                  ),
                   _SettingRow(
                     label: '低于阈值暂停',
-                    value: '${settings.pauseRecordingWhenFreeSpaceBelowMegabytes} MB',
+                    value:
+                        '${settings.pauseRecordingWhenFreeSpaceBelowMegabytes} MB',
                   ),
                   _SettingRow(
                     label: '高于阈值恢复',
-                    value: '${settings.resumeRecordingWhenFreeSpaceAboveMegabytes} MB',
+                    value:
+                        '${settings.resumeRecordingWhenFreeSpaceAboveMegabytes} MB',
                   ),
-                  _SettingRow(label: '保留清理', value: settings.enableRetentionCleanup ? '开启' : '关闭'),
-                  _SettingRow(label: '保留天数', value: '${settings.retentionDays} 天'),
-                  _SettingRow(label: '删除本地文件', value: settings.retentionDeleteFiles ? '是' : '否'),
-                  _SettingRow(label: '视频文件条件', value: settings.retentionVideoFileCondition),
+                  _SettingRow(
+                    label: '保留清理',
+                    value: settings.enableRetentionCleanup ? '开启' : '关闭',
+                  ),
+                  _SettingRow(
+                    label: '保留天数',
+                    value: '${settings.retentionDays} 天',
+                  ),
+                  _SettingRow(
+                    label: '删除本地文件',
+                    value: settings.retentionDeleteFiles ? '是' : '否',
+                  ),
+                  _SettingRow(
+                    label: '视频文件条件',
+                    value: settings.retentionVideoFileCondition,
+                  ),
                   _SettingRow(
                     label: '保留任务状态',
                     value: settings.retentionTaskStatuses.isEmpty
                         ? '--'
-                        : settings.retentionTaskStatuses.map(taskStatusLabel).join(' / '),
+                        : settings.retentionTaskStatuses
+                              .map(taskStatusLabel)
+                              .join(' / '),
                   ),
                 ],
               ),
@@ -120,10 +150,7 @@ class _SystemSummaryPageState extends State<SystemSummaryPage> {
 }
 
 class _SettingRow extends StatelessWidget {
-  const _SettingRow({
-    required this.label,
-    required this.value,
-  });
+  const _SettingRow({required this.label, required this.value});
 
   final String label;
   final String value;

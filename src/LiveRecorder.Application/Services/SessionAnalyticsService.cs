@@ -32,7 +32,11 @@ public sealed class SessionAnalyticsService
         var normalizedOffsetMinutes = Math.Clamp(utcOffsetMinutes, -840, 840);
         var (windowStartUtc, windowEndUtc) = GetUtcWindow(localDate, normalizedOffsetMinutes);
         var sessions = await _recordSessionRepository.ListAsync(cancellationToken: cancellationToken);
-        var allLogs = await _systemLogRepository.ListAllAsync(cancellationToken);
+        var allLogs = await _systemLogRepository.ListByWindowAsync(
+            fromUtc: windowStartUtc,
+            toUtcExclusive: windowEndUtc,
+            limit: 100000,
+            cancellationToken: cancellationToken);
 
         var taskToSessionId = new Dictionary<Guid, Guid>();
         var sessionById = new Dictionary<Guid, RecordSession>();
@@ -259,7 +263,12 @@ public sealed class SessionAnalyticsService
             .OrderBy(static item => item.BucketStartedAt)
             .ToList();
 
-        var allLogs = await _systemLogRepository.ListAllAsync(cancellationToken);
+        var allLogs = await _systemLogRepository.ListByWindowAsync(
+            fromUtc: anchorAt - TimelineLeadTime,
+            toUtcExclusive: sessionEnd + TimelineTailTime + TimeSpan.FromTicks(1),
+            liveRoomId: session.LiveRoomId,
+            limit: 20000,
+            cancellationToken: cancellationToken);
         var supplementalLiveRoomLogs = allLogs
             .Where(log =>
                 log.LiveRoomId == session.LiveRoomId &&

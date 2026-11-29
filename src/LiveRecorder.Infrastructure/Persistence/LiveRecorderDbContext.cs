@@ -27,6 +27,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
 
     public DbSet<CleanupOperation> CleanupOperations => Set<CleanupOperation>();
 
+    public DbSet<OperationJob> OperationJobs => Set<OperationJob>();
+
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
 
     public DbSet<UserAccount> UserAccounts => Set<UserAccount>();
@@ -190,6 +192,24 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.HasIndex(static x => new { x.Status, x.CreatedAt });
         });
 
+        modelBuilder.Entity<OperationJob>(builder =>
+        {
+            builder.ToTable("OperationJobs");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Status).HasConversion<int>();
+            builder.Property(static x => x.Kind).HasMaxLength(64);
+            builder.Property(static x => x.PayloadJson).HasColumnType("text");
+            builder.Property(static x => x.ResultJson).HasColumnType("text");
+            builder.Property(static x => x.WarningsJson).HasColumnType("text");
+            builder.Property(static x => x.ErrorMessage).HasColumnType("text");
+            builder.Property(static x => x.Message).HasMaxLength(512);
+            builder.Property(static x => x.Stage).HasMaxLength(128);
+            builder.Property(static x => x.ProgressUnit).HasMaxLength(16);
+            builder.Property(static x => x.ConcurrencyKey).HasMaxLength(128);
+            builder.HasIndex(static x => new { x.Status, x.CreatedAt });
+            builder.HasIndex(static x => new { x.ConcurrencyKey, x.Status });
+        });
+
         modelBuilder.Entity<AppSetting>(builder =>
         {
             builder.ToTable("AppSettings");
@@ -205,7 +225,13 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.Username).HasMaxLength(64);
             builder.Property(static x => x.DisplayName).HasMaxLength(64);
             builder.Property(static x => x.PasswordHash).HasMaxLength(512);
+            builder.Property(static x => x.Email).HasMaxLength(256);
+            builder.Property(static x => x.ExternalProvider).HasMaxLength(64);
+            builder.Property(static x => x.ExternalSubject).HasMaxLength(256);
+            builder.Property(static x => x.ExternalIssuer).HasMaxLength(256);
             builder.HasIndex(static x => x.Username).IsUnique();
+            builder.HasIndex(static x => x.Email);
+            builder.HasIndex(static x => new { x.ExternalProvider, x.ExternalSubject });
         });
 
         modelBuilder.Entity<UserSession>(builder =>

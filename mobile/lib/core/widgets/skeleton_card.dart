@@ -2,10 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:live_recorder_mobile/core/widgets/app_card.dart';
 
 class SkeletonCard extends StatefulWidget {
-  const SkeletonCard({
-    super.key,
-    this.height = 120,
-  });
+  const SkeletonCard({super.key, this.height = 120});
 
   final double height;
 
@@ -13,7 +10,8 @@ class SkeletonCard extends StatefulWidget {
   State<SkeletonCard> createState() => _SkeletonCardState();
 }
 
-class _SkeletonCardState extends State<SkeletonCard> with SingleTickerProviderStateMixin {
+class _SkeletonCardState extends State<SkeletonCard>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1200),
@@ -47,4 +45,3 @@ class _SkeletonCardState extends State<SkeletonCard> with SingleTickerProviderSt
     );
   }
 }
-
