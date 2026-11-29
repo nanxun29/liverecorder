@@ -67,6 +67,10 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Install official fnpack
         run: bash scripts/install-fnpack.sh
+      - name: Install Debian archive signing keys
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes debian-archive-keyring
       - run: npm ci --prefix frontend --registry=https://registry.npmjs.org
       - name: Build amd64 FPK
         env:
@@ -75,9 +79,9 @@ jobs:
           FNOS_APT_SOURCES: ${{ runner.temp }}/bookworm.sources.list
         run: |
           printf '%s\n' \
-            'deb https://deb.debian.org/debian bookworm main' \
-            'deb https://deb.debian.org/debian bookworm-updates main' \
-            'deb https://security.debian.org/debian-security bookworm-security main' > "$FNOS_APT_SOURCES"
+            'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian bookworm main' \
+            'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian bookworm-updates main' \
+            'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://security.debian.org/debian-security bookworm-security main' > "$FNOS_APT_SOURCES"
           bash scripts/build-fnos-package.sh "$PWD/artifacts/liverecorder-$PACKAGE_VERSION-x86_64.fpk"
           (cd artifacts && sha256sum --check *.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
