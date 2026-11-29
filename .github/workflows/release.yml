@@ -99,7 +99,7 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -127,13 +127,26 @@ jobs:
           tags: ${{ env.IMAGE }}:candidate-${{ github.run_id }}-${{ matrix.arch }}
           cache-from: type=gha,scope=app-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=app-${{ matrix.arch }}
-      - name: Smoke test image and push candidate
+      - name: Smoke test image
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           ref="$IMAGE:candidate-$GITHUB_RUN_ID-$ARCH"
           bash scripts/smoke-docker-image.sh "$ref" "linux/$ARCH"
-          docker push "$ref"
+      - name: Push candidate to Tencent Cloud
+        timeout-minutes: 150
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          ref="$IMAGE:candidate-$GITHUB_RUN_ID-$ARCH"
+          for attempt in 1 2 3; do
+            if timeout 45m docker push "$ref"; then
+              exit 0
+            fi
+            echo "Push attempt $attempt failed or timed out; retrying with existing remote layers."
+            sleep 10
+          done
+          exit 1
 
   publish:
     needs: [metadata, fpk, docker]
