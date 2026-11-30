@@ -291,6 +291,7 @@ docker compose up -d --remove-orphans
 - `Validate` 在 `main` 推送及 PR 时执行前端构建、.NET 测试、Shell 语法检查、Flutter 分析和测试
 - `Release` 在推送 `vX.Y.Z` 标签时发布，标签必须与 `fnos/manifest` 版本一致，且对应提交已进入 `main`
 - 手动运行 `Release` 时填写已存在的版本标签；重跑使用原标签对应提交
+- 仅发布阶段失败时，可在手动入口的 `build_run_id` 填写之前成功构建的运行编号，复用 FPK 和双架构候选镜像；发布前会校验包版本及镜像的源码 SHA
 - Docker 正式标签为 `X.Y.Z` 和 `latest`，均包含 amd64、arm64，两个架构均经过连接 PostgreSQL 的启动检查
 - FPK 仅构建 amd64，包名为 `liverecorder-X.Y.Z-x86_64.fpk`，附带 `.sha256`
 - FPK 同时发布到当前 GitHub 仓库 Releases，以及 `https://openlist.nxsir.cn/yidongpan/构建产物/liverecorder/X.Y.Z/`

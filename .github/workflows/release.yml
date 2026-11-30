@@ -9,6 +9,10 @@ on:
         description: 'Existing release tag, e.g. v1.2.20'
         required: true
         type: string
+      build_run_id:
+        description: 'Optional successful build run to resume publishing without rebuilding'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -23,10 +27,14 @@ env:
 jobs:
   metadata:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       sha: ${{ steps.meta.outputs.sha }}
+      build_run_id: ${{ steps.build.outputs.run_id }}
     steps:
       - name: Validate tag syntax before checkout
         env:
@@ -42,14 +50,31 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-metadata.sh
+      - name: Validate reusable build outputs
+        id: build
+        env:
+          BUILD_RUN_ID: ${{ inputs.build_run_id || github.run_id }}
+          REUSE: ${{ inputs.build_run_id != '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          if [ "$REUSE" = true ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > "$RUNNER_TEMP/build-run.json"
+            jq -e '.path == ".github/workflows/release.yml" and (.event == "push" or .event == "workflow_dispatch")' "$RUNNER_TEMP/build-run.json"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/jobs?per_page=100" --jq '.jobs[] | {name, conclusion}' > "$RUNNER_TEMP/build-jobs.json"
+            jq -s -e '[.[] | select(.conclusion == "success") | .name] as $names | ["validate / application", "validate / mobile", "fpk", "docker (amd64)", "docker (arm64)"] | all(. as $name | $names | index($name) != null)' "$RUNNER_TEMP/build-jobs.json"
+          fi
+          echo "run_id=$BUILD_RUN_ID" >> "$GITHUB_OUTPUT"
 
   validate:
+    if: inputs.build_run_id == ''
     needs: metadata
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.metadata.outputs.sha }}
 
   fpk:
+    if: inputs.build_run_id == ''
     needs: [metadata, validate]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -93,6 +118,7 @@ jobs:
           retention-days: 14
 
   docker:
+    if: inputs.build_run_id == ''
     needs: [metadata, validate]
     strategy:
       fail-fast: false
@@ -150,10 +176,12 @@ jobs:
 
   publish:
     needs: [metadata, fpk, docker]
+    if: always() && needs.metadata.result == 'success' && (inputs.build_run_id != '' || (needs.fpk.result == 'success' && needs.docker.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -168,6 +196,8 @@ jobs:
         with:
           name: fpk
           path: artifacts
+          run-id: ${{ needs.metadata.outputs.build_run_id }}
+          github-token: ${{ github.token }}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -178,6 +208,7 @@ jobs:
         env:
           TAG: ${{ needs.metadata.outputs.tag }}
           VERSION: ${{ needs.metadata.outputs.version }}
+          CANDIDATE_RUN_ID: ${{ needs.metadata.outputs.build_run_id }}
           GH_TOKEN: ${{ github.token }}
           OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
           OPENLIST_PASSWORD: ${{ secrets.OPENLIST_PASSWORD }}

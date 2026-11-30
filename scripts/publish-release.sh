@@ -11,6 +11,15 @@ REMOTE_DIR="/yidongpan/构建产物/${GITHUB_REPOSITORY#*/}/$VERSION"
 (cd artifacts && sha256sum --check "$FPK.sha256")
 bash scripts/verify-fnos-package.sh "artifacts/$FPK" "$VERSION"
 
+# Verify both reused and freshly built candidates belong to the selected tag.
+candidate="$IMAGE:candidate-${CANDIDATE_RUN_ID:-$GITHUB_RUN_ID}"
+for arch in amd64 arm64; do
+  docker buildx imagetools inspect "$candidate-$arch" --format '{{json .Image}}' > "$RUNNER_TEMP/image-$arch.json"
+  jq -e --arg sha "$SOURCE_SHA" --arg arch "$arch" --arg version "$VERSION" \
+    '.architecture == $arch and .config.Labels["org.opencontainers.image.revision"] == $sha and .config.Labels["org.opencontainers.image.version"] == $version' \
+    "$RUNNER_TEMP/image-$arch.json"
+done
+
 releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, target_commitish, body}')
 release=$(jq -s -c --arg tag "$TAG" '.[] | select(.tag_name == $tag)' <<< "$releases")
 if [ -n "$release" ]; then
@@ -30,7 +39,6 @@ else
 fi
 
 # Candidate tags survive failed attempts, allowing failed jobs to be rerun.
-candidate="$IMAGE:candidate-$GITHUB_RUN_ID"
 docker buildx imagetools create --tag "$candidate" \
   "$candidate-amd64" "$candidate-arm64"
 docker buildx imagetools inspect --raw "$candidate" > "$RUNNER_TEMP/manifest.json"
