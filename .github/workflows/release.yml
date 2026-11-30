@@ -158,6 +158,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.metadata.outputs.sha }}
+      - name: Check out publishing tools from the workflow revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: scripts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: fpk
@@ -175,4 +181,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
           OPENLIST_PASSWORD: ${{ secrets.OPENLIST_PASSWORD }}
-        run: bash scripts/publish-release.sh
+        run: bash .release-tools/scripts/publish-release.sh

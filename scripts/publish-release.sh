@@ -4,22 +4,29 @@ set -euo pipefail
 : "${VERSION:?VERSION is required}" "${TAG:?TAG is required}" "${IMAGE:?IMAGE is required}"
 test "$TAG" = "v$VERSION"
 test "$(git rev-parse HEAD)" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+SOURCE_SHA=$(git rev-parse HEAD)
+SOURCE_MARKER="<!-- source-commit: $SOURCE_SHA -->"
 FPK="liverecorder-$VERSION-x86_64.fpk"
 REMOTE_DIR="/yidongpan/构建产物/${GITHUB_REPOSITORY#*/}/$VERSION"
 (cd artifacts && sha256sum --check "$FPK.sha256")
 bash scripts/verify-fnos-package.sh "artifacts/$FPK" "$VERSION"
 
-releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, target_commitish}')
+releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, target_commitish, body}')
 release=$(jq -s -c --arg tag "$TAG" '.[] | select(.tag_name == $tag)' <<< "$releases")
 if [ -n "$release" ]; then
   test "$(jq -r .draft <<< "$release")" = true || {
     echo "Release $TAG is already public; refusing to overwrite it." >&2; exit 1;
   }
-  test "$(jq -r .target_commitish <<< "$release")" = "$(git rev-parse HEAD)" || {
+  jq -e --arg marker "$SOURCE_MARKER" '(.body // "") | split("\n") | index($marker) != null' <<< "$release" >/dev/null || {
     echo 'Existing draft belongs to another commit; refusing to overwrite it.' >&2; exit 1;
   }
 else
-  gh release create "$TAG" --verify-tag --target "$(git rev-parse HEAD)" --draft --title "Live Recorder $VERSION" --generate-notes
+  # The tag already exists and is verified above. target_commitish is only a
+  # creation hint, not the tag's identity. Using the default branch avoids
+  # requesting workflow-modification permission for historical tagged commits.
+  default_branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+  gh release create "$TAG" --verify-tag --target "$default_branch" --draft \
+    --title "Live Recorder $VERSION" --notes "$SOURCE_MARKER" --generate-notes
 fi
 
 # Candidate tags survive failed attempts, allowing failed jobs to be rerun.
