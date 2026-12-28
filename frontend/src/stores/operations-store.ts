@@ -1,0 +1,285 @@
+import { create } from "zustand";
+import { toast } from "sonner";
+import {
+  buildOperationsStreamUrl,
+  cancelOperation,
+  getOperation,
+  isTerminalStatus,
+  listOperations,
+  operationJobStatusLabels,
+  type OperationJob
+} from "@/api/operations";
+import { getApiErrorMessage, isRequestCancelled } from "@/api/client";
+
+const TRACKED_STORAGE_KEY = "live-recorder-operation-jobs";
+const POLL_INTERVAL_MS = 2000;
+
+function readTrackedIds(): string[] {
+  const raw = localStorage.getItem(TRACKED_STORAGE_KEY) ?? sessionStorage.getItem(TRACKED_STORAGE_KEY);
+  if (!raw) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistTrackedIds(ids: string[]) {
+  const payload = JSON.stringify(ids.slice(0, 50));
+  localStorage.setItem(TRACKED_STORAGE_KEY, payload);
+  sessionStorage.setItem(TRACKED_STORAGE_KEY, payload);
+}
+
+interface OperationsState {
+  jobs: Record<string, OperationJob>;
+  trackedIds: string[];
+  loading: boolean;
+  errorMessage: string | null;
+  track: (job: OperationJob, onSettled?: (job: OperationJob) => void) => void;
+  refresh: (id: string) => Promise<OperationJob | null>;
+  refreshAll: () => Promise<void>;
+  cancel: (id: string) => Promise<void>;
+  ensureFollowing: () => void;
+  stopFollowing: () => void;
+  connectStream: (token: string) => void;
+  disconnectStream: () => void;
+  resumeTracked: () => Promise<void>;
+  dismiss: (id: string) => void;
+}
+
+let pollTimer: number | null = null;
+let eventSource: EventSource | null = null;
+let polling = false;
+let settleHandlers = new Map<string, (job: OperationJob) => void>();
+
+function rememberTrackedId(id: string) {
+  const current = useOperationsStore.getState().trackedIds;
+  if (current.includes(id)) {
+    return;
+  }
+
+  const next = [id, ...current].slice(0, 50);
+  persistTrackedIds(next);
+  useOperationsStore.setState({ trackedIds: next });
+}
+
+function forgetTrackedId(id: string) {
+  const next = useOperationsStore.getState().trackedIds.filter((item) => item !== id);
+  persistTrackedIds(next);
+  useOperationsStore.setState({ trackedIds: next });
+}
+
+function applyJob(job: OperationJob, notify = true) {
+  const state = useOperationsStore.getState();
+  const previous = state.jobs[job.id];
+  useOperationsStore.setState({ jobs: { ...state.jobs, [job.id]: job } });
+  rememberTrackedId(job.id);
+
+  if (!notify || !previous || isTerminalStatus(previous.status)) {
+    return;
+  }
+
+  if (isTerminalStatus(job.status)) {
+    const settleHandler = settleHandlers.get(job.id);
+    if (settleHandler) {
+      settleHandlers.delete(job.id);
+      try {
+        settleHandler(job);
+      } catch {
+        // A failing refresh callback must never break job tracking.
+      }
+    }
+
+    const label = operationJobStatusLabels[job.status] ?? job.status;
+    if (job.status === "succeeded") {
+      toast.success("后台任务完成", {
+        description: job.message ?? `${job.kind} 已完成`,
+        duration: 4000
+      });
+    } else if (job.status === "cancelled") {
+      toast.info("后台任务已取消", {
+        description: job.message ?? `${job.kind} 已取消`,
+        duration: 3000
+      });
+    } else {
+      toast.error(`后台任务${label}`, {
+        description: job.errorMessage ?? job.message ?? `${job.kind} 失败`,
+        duration: 8000
+      });
+    }
+  }
+}
+
+async function refreshAllInternal() {
+  if (polling) {
+    return;
+  }
+
+  polling = true;
+  useOperationsStore.setState({ loading: true });
+  try {
+    const response = await listOperations(true, 50);
+    for (const job of response.items) {
+      applyJob(job, false);
+    }
+
+    useOperationsStore.setState({ errorMessage: null });
+  } catch (error) {
+    if (!isRequestCancelled(error)) {
+      useOperationsStore.setState({ errorMessage: getApiErrorMessage(error) });
+    }
+  } finally {
+    useOperationsStore.setState({ loading: false });
+    polling = false;
+  }
+}
+
+export const useOperationsStore = create<OperationsState>()((set, get) => ({
+  jobs: {},
+  trackedIds: readTrackedIds(),
+  loading: false,
+  errorMessage: null,
+
+  /** Registers a fresh job returned by an enqueue endpoint and starts following it. */
+  track: (job, onSettled) => {
+    if (onSettled) {
+      settleHandlers.set(job.id, onSettled);
+    }
+
+    applyJob(job, false);
+    get().ensureFollowing();
+  },
+
+  refresh: async (id) => {
+    try {
+      const job = await getOperation(id);
+      applyJob(job);
+      return job;
+    } catch (error) {
+      if (!isRequestCancelled(error)) {
+        set({ errorMessage: getApiErrorMessage(error) });
+      }
+
+      return null;
+    }
+  },
+
+  refreshAll: refreshAllInternal,
+
+  cancel: async (id) => {
+    const current = get().jobs[id];
+    if (current && current.status === "cancelled") {
+      return;
+    }
+
+    try {
+      const job = await cancelOperation(id);
+      applyJob(job, false);
+      toast.info("已发送取消请求。");
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "取消失败，请稍后重试。"));
+    }
+  },
+
+  ensureFollowing: () => {
+    if (pollTimer !== null) {
+      return;
+    }
+
+    pollTimer = window.setInterval(() => {
+      const pending = Object.values(get().jobs).filter((job) => !isTerminalStatus(job.status));
+      if (pending.length === 0) {
+        get().stopFollowing();
+        return;
+      }
+
+      void refreshAllInternal();
+    }, POLL_INTERVAL_MS);
+
+    void refreshAllInternal();
+  },
+
+  connectStream: (token) => {
+    if (eventSource || !token) {
+      return;
+    }
+
+    try {
+      const source = new EventSource(buildOperationsStreamUrl(token));
+      source.addEventListener("operation", (event) => {
+        try {
+          applyJob(JSON.parse((event as MessageEvent).data) as OperationJob);
+        } catch {
+          // Ignore malformed frames.
+        }
+      });
+      source.onerror = () => {
+        // EventSource reconnects on its own; REST polling remains the fallback.
+      };
+      eventSource = source;
+    } catch {
+      eventSource = null;
+    }
+  },
+
+  stopFollowing: () => {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  },
+
+  disconnectStream: () => {
+    eventSource?.close();
+    eventSource = null;
+  },
+
+  /** Reloads jobs that were still running when the page was last closed. */
+  resumeTracked: async () => {
+    if (get().trackedIds.length === 0) {
+      return;
+    }
+
+    await refreshAllInternal();
+    const stillActive = get()
+      .trackedIds.map((id) => get().jobs[id])
+      .filter((job): job is OperationJob => Boolean(job) && !isTerminalStatus(job.status));
+    if (stillActive.length > 0) {
+      get().ensureFollowing();
+    }
+  },
+
+  dismiss: (id) => {
+    forgetTrackedId(id);
+    const next = { ...get().jobs };
+    delete next[id];
+    set({ jobs: next });
+  }
+}));
+
+export function resetOperationTrackingRuntime() {
+  settleHandlers = new Map();
+}
+
+export function selectAllJobs(state: OperationsState) {
+  return Object.values(state.jobs);
+}
+
+export function selectActiveJobs(state: OperationsState) {
+  return selectAllJobs(state).filter((job) => !isTerminalStatus(job.status));
+}
+
+export function selectTrackedJobs(state: OperationsState) {
+  return state.trackedIds.map((id) => state.jobs[id]).filter((job): job is OperationJob => Boolean(job));
+}
+
+export function selectRecentTrackedJobs(state: OperationsState) {
+  return selectTrackedJobs(state)
+    .slice()
+    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))
+    .slice(0, 5);
+}

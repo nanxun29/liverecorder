@@ -1,6 +1,6 @@
 import axios from "axios";
-import { ElNotification } from "element-plus";
-import { markBackendAvailable, markBackendUnavailable } from "@/composables/useBackendStatus";
+import { toast } from "sonner";
+import { markBackendAvailable, markBackendUnavailable } from "@/lib/backend-status";
 import { isNoBackendPreviewMode } from "@/utils/devPreview";
 
 const apiBaseUrl = "/api";
@@ -200,10 +200,8 @@ function notifyBackendUnavailable(message: string) {
   }
 
   lastBackendUnavailableNotificationAt = now;
-  ElNotification({
-    title: "后端连接异常",
-    message,
-    type: "error",
+  toast.error("后端连接异常", {
+    description: message,
     duration: 5000
   });
 }

@@ -45,3 +45,9 @@ src/LiveRecorder.WebApi/live-recorder.db*
 qemu-*-static
 # Stray root lockfile created by running npm in the repo root (frontend has its own).
 /package-lock.json
+
+# Frontend test artifacts
+frontend/.tanstack/
+frontend/test-out-*/
+frontend/test-results-*/
+frontend/.tmp-*

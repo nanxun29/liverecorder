@@ -1,0 +1,196 @@
+import { useEffect, useState } from 'react'
+import { useRouter } from '@tanstack/react-router'
+import { toast } from 'sonner'
+import { AlertCircle, AlertTriangle, ArrowRight, Loader2, Lock, User } from 'lucide-react'
+import apiClient, { getApiErrorMessage, isBackendUnavailableError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth-store'
+import { useBackendStatusStore } from '@/lib/backend-status'
+import type { OAuthProviderInfo } from '@/types'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { PasswordInput } from '@/components/password-input'
+import { AuthLayout } from '../auth-layout'
+
+export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
+  const router = useRouter()
+  const [loading, setLoading] = useState(false)
+  const [ssoLoading, setSsoLoading] = useState(false)
+  const [provider, setProvider] = useState<OAuthProviderInfo | null>(null)
+  const [username, setUsername] = useState('admin')
+  const [password, setPassword] = useState('')
+  const [rememberMe, setRememberMe] = useState(false)
+  const backendUnavailable = useBackendStatusStore((state) => state.unavailable)
+  const backendMessage = useBackendStatusStore((state) => state.message)
+
+  const ssoEnabled = Boolean(provider?.enabled)
+  const localLoginEnabled = provider?.allowLocalPasswordLogin ?? true
+  const safeReturnUrl = returnUrl.startsWith('/') ? returnUrl : ''
+
+  const buildSsoUrl = () => {
+    const params = new URLSearchParams()
+    if (safeReturnUrl) params.set('returnUrl', safeReturnUrl)
+    if (rememberMe) params.set('rememberMe', 'true')
+    const query = params.toString()
+    return `/api/auth/oauth/start${query ? `?${query}` : ''}`
+  }
+
+  const startSso = () => {
+    setSsoLoading(true)
+    window.location.href = buildSsoUrl()
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    apiClient
+      .get<OAuthProviderInfo>('/auth/oauth/provider')
+      .then(({ data }) => {
+        if (cancelled) return
+        setProvider(data)
+        if (data.enabled && data.autoRedirect) {
+          setSsoLoading(true)
+          window.location.href = `/api/auth/oauth/start${
+            returnUrl.startsWith('/') ? `?returnUrl=${encodeURIComponent(returnUrl)}` : ''
+          }`
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProvider(null)
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const handleLogin = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setLoading(true)
+    try {
+      await useAuthStore.getState().login(username, password, rememberMe)
+      toast.success('登录成功')
+      if (safeReturnUrl) {
+        router.history.push(safeReturnUrl)
+      } else {
+        await router.navigate({ to: '/', replace: true })
+      }
+    } catch (error) {
+      toast.error(
+        isBackendUnavailableError(error)
+          ? getApiErrorMessage(error)
+          : getApiErrorMessage(error, '登录失败，请检查账号和密码')
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <AuthLayout>
+      <div className='space-y-7'>
+        <div className='space-y-1.5'>
+          <h1 className='text-2xl font-bold tracking-tight'>欢迎回来</h1>
+          <p className='text-sm text-muted-foreground'>登录后继续管理直播间与录制任务。</p>
+        </div>
+
+        {backendUnavailable && (
+          <Alert variant='destructive'>
+            <AlertCircle />
+            <AlertTitle>后端服务暂时不可用</AlertTitle>
+            <AlertDescription>{backendMessage}</AlertDescription>
+          </Alert>
+        )}
+
+        {provider?.misconfigured && (
+          <Alert>
+            <AlertTriangle />
+            <AlertTitle>单点登录配置不完整</AlertTitle>
+            <AlertDescription>
+              {provider.misconfiguredReason ?? '请联系管理员检查单点登录设置。'}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {ssoEnabled && (
+          <div className='space-y-4'>
+            <Button
+              type='button'
+              variant='outline'
+              className='h-10 w-full'
+              disabled={ssoLoading}
+              onClick={startSso}
+            >
+              {ssoLoading && <Loader2 className='animate-spin' />}
+              使用 {provider?.displayName || '单点登录'} 登录
+            </Button>
+            {localLoginEnabled && (
+              <div className='relative'>
+                <div className='absolute inset-0 flex items-center'>
+                  <span className='w-full border-t' />
+                </div>
+                <div className='relative flex justify-center text-xs'>
+                  <span className='bg-background px-2 text-muted-foreground'>或使用本地账号</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {localLoginEnabled && (
+          <form className='space-y-4' autoComplete='on' onSubmit={handleLogin}>
+            <div className='space-y-2'>
+              <Label htmlFor='username' className='text-[13px]'>
+                用户名
+              </Label>
+              <div className='relative'>
+                <User className='pointer-events-none absolute top-1/2 inset-s-3 size-4 -translate-y-1/2 text-muted-foreground' />
+                <Input
+                  id='username'
+                  name='username'
+                  className='h-10 ps-9'
+                  autoComplete='username'
+                  spellCheck={false}
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className='space-y-2'>
+              <Label htmlFor='password' className='text-[13px]'>
+                密码
+              </Label>
+              <div className='relative'>
+                <Lock className='pointer-events-none absolute top-1/2 inset-s-3 z-10 size-4 -translate-y-1/2 text-muted-foreground' />
+                <PasswordInput
+                  id='password'
+                  name='password'
+                  className='h-10 ps-9'
+                  autoComplete='current-password'
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+              </div>
+            </div>
+
+            <label className='flex items-center gap-2 text-[13px] text-muted-foreground'>
+              <Checkbox
+                checked={rememberMe}
+                onCheckedChange={(checked) => setRememberMe(checked === true)}
+              />
+              记住登录状态（30 天）
+            </label>
+
+            <Button type='submit' className='h-10 w-full' disabled={loading}>
+              {loading && <Loader2 className='animate-spin' />}
+              登录控制台
+              <ArrowRight />
+            </Button>
+          </form>
+        )}
+      </div>
+    </AuthLayout>
+  )
+}

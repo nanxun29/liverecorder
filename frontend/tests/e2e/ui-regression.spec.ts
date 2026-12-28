@@ -230,6 +230,7 @@ async function mockApi(page: Page) {
       liveRooms: [],
       finalizations: []
     };
+    else if (path === "/api/operations") body = { items: [], totalCount: 0 };
     else if (path === "/api/settings") body = {};
     else if (path.includes("/record-sessions/stream")) {
       await route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
@@ -265,8 +266,8 @@ test.beforeEach(async ({ page }) => {
 test("login preserves the product hierarchy without viewport overflow", async ({ page }, testInfo) => {
   await page.addInitScript(() => localStorage.clear());
   await page.goto("/login");
-  await expect(page.getByRole("heading", { name: /让每一次开播/ })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Live Recorder" })).toBeVisible();
+  await expect(page.getByText("欢迎回来", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /登录控制台/ })).toBeVisible();
   await expectNoDocumentOverflow(page);
   await capture(page, testInfo, "login");
@@ -280,110 +281,127 @@ test("dashboard keeps storage semantics and the shell within the viewport", asyn
   await expect(storage).toContainText("已使用");
   await expect(storage).toContainText("25.0%");
   if ((page.viewportSize()?.width ?? 0) <= 768) {
-    const avatarGeometry = await page.locator(".app-user-btn").evaluate((button) => {
-      const avatar = button.querySelector<SVGSVGElement>(".app-user-btn__avatar")!;
-      const circle = avatar.querySelector<SVGCircleElement>("circle")!;
-      const buttonRect = button.getBoundingClientRect();
-      const avatarRect = avatar.getBoundingClientRect();
-      const circleRect = circle.getBoundingClientRect();
-      return {
-        tagName: avatar.tagName.toLowerCase(),
-        buttonDelta: Math.abs(buttonRect.width - buttonRect.height),
-        avatarDelta: Math.abs(avatarRect.width - avatarRect.height),
-        circleDelta: Math.abs(circleRect.width - circleRect.height)
-      };
-    });
-    expect(avatarGeometry.tagName).toBe("svg");
+    const avatarGeometry = await page
+      .locator('header button:has([data-slot="avatar"])')
+      .evaluate((button) => {
+        const avatar = button.querySelector<HTMLElement>('[data-slot="avatar"]')!;
+        const fallback = button.querySelector<HTMLElement>('[data-slot="avatar-fallback"]')!;
+        const buttonRect = button.getBoundingClientRect();
+        const avatarRect = avatar.getBoundingClientRect();
+        const fallbackRect = fallback.getBoundingClientRect();
+        return {
+          radius: getComputedStyle(avatar).borderRadius,
+          buttonDelta: Math.abs(buttonRect.width - buttonRect.height),
+          avatarDelta: Math.abs(avatarRect.width - avatarRect.height),
+          fallbackDelta: Math.abs(fallbackRect.width - fallbackRect.height)
+        };
+      });
+    expect(avatarGeometry.radius).not.toBe("0px");
     expect(avatarGeometry.buttonDelta).toBeLessThanOrEqual(1);
     expect(avatarGeometry.avatarDelta).toBeLessThanOrEqual(1);
-    expect(avatarGeometry.circleDelta).toBeLessThanOrEqual(1);
+    expect(avatarGeometry.fallbackDelta).toBeLessThanOrEqual(1);
   }
   await expectNoDocumentOverflow(page);
   await capture(page, testInfo, "dashboard");
 });
 
-test("mobile navigation animates route and active state without a tap frame", async ({ page }, testInfo) => {
+test("mobile navigation uses the sidebar sheet and marks the active route", async ({ page }, testInfo) => {
   test.skip((page.viewportSize()?.width ?? 0) > 768, "mobile navigation contract");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "运行中心" })).toBeVisible();
-  await expect(page.locator(".app-main")).toBeVisible();
-  await expect(page.locator(".app-bottom-nav button[aria-current='page']")).toHaveCount(1);
 
-  await page.evaluate(() => {
-    (window as Window & { __pageSwapObserved?: boolean }).__pageSwapObserved = false;
-    const observer = new MutationObserver((mutations) => {
-      if (mutations.some((mutation) =>
-        mutation.target instanceof HTMLElement && mutation.target.className.includes("page-swap-")
-      )) {
-        (window as Window & { __pageSwapObserved?: boolean }).__pageSwapObserved = true;
-        observer.disconnect();
-      }
-    });
-    observer.observe(document.querySelector(".app-main")!, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["class"]
-    });
-  });
-
-  const recordNavigation = page.locator(".app-bottom-nav").getByRole("button", { name: "录制", exact: true });
-  const tapHighlight = await recordNavigation.evaluate((element) =>
+  const trigger = page.locator("header").getByRole("button", { name: "Toggle Sidebar" });
+  await expect(trigger).toBeVisible();
+  await expect(page.locator('[data-sidebar="sidebar"][data-mobile="true"]')).toHaveCount(0);
+  const tapHighlight = await trigger.evaluate((element) =>
     getComputedStyle(element).webkitTapHighlightColor
   );
   expect(tapHighlight).toBe("rgba(0, 0, 0, 0)");
 
-  await recordNavigation.click();
+  await trigger.click();
+  const sheet = page.locator('[data-sidebar="sidebar"][data-mobile="true"]');
+  await expect(sheet).toBeVisible();
+  const recordLink = sheet.getByRole("link", { name: "直播间", exact: true });
+  await expect(recordLink).toBeVisible();
+  await recordLink.click();
   await expect(page).toHaveURL(/\/live-rooms$/);
-  await expect(recordNavigation).toHaveClass(/is-active/);
-  await expect(page.locator(".app-bottom-nav button[aria-current='page']")).toHaveCount(1);
-  await expect.poll(() => page.evaluate(() =>
-    (window as Window & { __pageSwapObserved?: boolean }).__pageSwapObserved
-  )).toBeTruthy();
-  const activeIndicator = await recordNavigation.locator(".app-bottom-nav__icon").evaluate((element) => ({
-    background: getComputedStyle(element).backgroundColor,
-    duration: getComputedStyle(element).transitionDuration
+  await expect(sheet).toBeHidden();
+
+  await trigger.click();
+  const reopened = page.locator('[data-sidebar="sidebar"][data-mobile="true"]');
+  const activeLink = reopened.getByRole("link", { name: "直播间", exact: true });
+  await expect(activeLink).toHaveAttribute("data-active", "true");
+  const inactiveLink = reopened.getByRole("link", { name: "系统设置", exact: true });
+  const activeColors = await activeLink.evaluate((element) => ({
+    background: getComputedStyle(element).backgroundColor
   }));
-  expect(activeIndicator.background).not.toBe("rgba(0, 0, 0, 0)");
-  expect(activeIndicator.duration).not.toBe("0s");
+  const inactiveColors = await inactiveLink.evaluate((element) => ({
+    background: getComputedStyle(element).backgroundColor
+  }));
+  expect(activeColors.background).not.toBe("rgba(0, 0, 0, 0)");
+  expect(activeColors.background).not.toBe(inactiveColors.background);
   await capture(page, testInfo, "mobile-navigation-active");
 });
 
-test("dark mode teleported overlays inherit dark surfaces and borders", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("live-recorder-ui-theme", "dark"));
+test("dark mode gives teleported overlays dark surfaces and borders", async ({ page }) => {
+  await page.context().addCookies([
+    { name: "vite-ui-theme", value: "dark", url: "http://127.0.0.1:47173" }
+  ]);
   await page.goto("/");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 
-  await page.locator(".app-user-btn").click();
-  const dropdown = page.locator(".el-dropdown__popper:visible").first();
+  await page.locator('header button:has([data-slot="avatar"])').click();
+  const dropdown = page.locator('[data-slot="dropdown-menu-content"][data-state="open"]').first();
   await expect(dropdown).toBeVisible();
-  const colors = await dropdown.evaluate((element) => ({
-    background: getComputedStyle(element).backgroundColor,
-    border: getComputedStyle(element).borderTopColor,
-    rootBorder: getComputedStyle(document.documentElement).getPropertyValue("--el-border-color-light").trim()
-  }));
-  expect(colors.background).toBe("rgb(23, 34, 53)");
-  expect(colors.border).toBe("rgb(44, 60, 85)");
-  expect(colors.rootBorder).toBe("#2c3c55");
+  const colors = await dropdown.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const isDark = (value: string) => {
+      if (value.startsWith("rgb")) {
+        const channels = value.match(/[\d.]+/g)?.map(Number) ?? [];
+        return channels.length >= 3 && (channels[0] + channels[1] + channels[2]) / 3 < 90;
+      }
+      const oklch = value.match(/oklch\(\s*([\d.]+)/);
+      return oklch ? Number(oklch[1]) < 0.45 : false;
+    };
+    return {
+      background: style.backgroundColor,
+      backgroundIsDark: isDark(style.backgroundColor),
+      borderWidth: parseFloat(style.borderTopWidth),
+      border: style.borderTopColor,
+      borderIsDark: isDark(style.borderTopColor)
+    };
+  });
+  expect(colors.backgroundIsDark).toBe(true);
+  expect(colors.borderWidth).toBeGreaterThanOrEqual(1);
+  expect(colors.border).not.toBe(colors.background);
 });
 
 test("live room table, drawer and dialog retain their final actions", async ({ page }, testInfo) => {
   await page.goto("/live-rooms");
-  await expect(page.getByRole("heading", { name: "直播间列表" })).toBeVisible();
+  await expect(page.getByText("直播间列表", { exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
 
   if ((page.viewportSize()?.width ?? 0) > 768) {
     const actionHeader = page.getByRole("columnheader", { name: "操作" }).last();
     await expect(actionHeader).toBeVisible();
+    const tableScroll = page.locator('[data-slot="table-container"]').first();
+    await expect(tableScroll).toBeVisible();
+    const dimensions = await tableScroll.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth
+    }));
+    if (dimensions.scrollWidth > dimensions.clientWidth + 1) {
+      await tableScroll.evaluate((element) => {
+        element.scrollLeft = element.scrollWidth;
+      });
+    }
     const box = await actionHeader.boundingBox();
-    expect(box && box.x + box.width).toBeLessThanOrEqual((page.viewportSize()?.width ?? 0) + 1);
-    const fixedActionCell = page.locator("td.el-table-fixed-column--right").first();
-    await expect(fixedActionCell).toBeVisible();
-    const fixedBackground = await fixedActionCell.evaluate((element) =>
-      window.getComputedStyle(element).backgroundColor
-    );
-    expect(fixedBackground).not.toBe("transparent");
-    expect(fixedBackground).not.toMatch(/rgba\([^)]*,\s*0\s*\)$/);
+    expect(box && box.x >= -1 && box.x + box.width <= (page.viewportSize()?.width ?? 0) + 1).toBe(true);
+    if (dimensions.scrollWidth > dimensions.clientWidth + 1) {
+      await tableScroll.evaluate((element) => {
+        element.scrollLeft = 0;
+      });
+    }
   }
 
   await page.getByRole("button", { name: /^查看/ }).first().click();
@@ -409,7 +427,7 @@ test("live room table, drawer and dialog retain their final actions", async ({ p
     expect(bodyOverflow.scrollWidth).toBeLessThanOrEqual(bodyOverflow.clientWidth);
     expect(bodyOverflow.overflowY).toBe("auto");
     await drawerBody.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-    const lastDetailRow = page.locator(".detail-panel__descriptions tr").last();
+    const lastDetailRow = page.locator(".detail-panel__descriptions > div").last();
     await expect(lastDetailRow).toBeVisible();
     const lastRowBox = await lastDetailRow.boundingBox();
     const fixedFooterBox = await drawerFooter.boundingBox();
@@ -423,7 +441,7 @@ test("live room table, drawer and dialog retain their final actions", async ({ p
   await expect(drawerFooter).toBeHidden();
 
   await page.getByRole("button", { name: "新增直播间" }).click();
-  const dialogFooter = page.locator(".el-dialog__footer");
+  const dialogFooter = page.locator('[data-slot="dialog-footer"]');
   await expect(dialogFooter).toBeVisible();
   const dialogFooterBox = await dialogFooter.boundingBox();
   expect(dialogFooterBox && dialogFooterBox.y + dialogFooterBox.height).toBeLessThanOrEqual((page.viewportSize()?.height ?? 0) + 1);
@@ -446,19 +464,27 @@ test("mobile live room list paginates large collections", async ({ page }) => {
   });
 
   await page.goto("/live-rooms");
-  await expect(page.locator(".room-card")).toHaveCount(12);
+  await expect(page.locator(".room-card")).toHaveCount(8);
   await expect(page.getByText("分页直播间 1", { exact: true })).toBeVisible();
-  await page.locator(".mobile-room-pagination .btn-next").click();
-  await expect(page.getByText("分页直播间 13", { exact: true })).toBeVisible();
-  await expect(page.locator(".room-card")).toHaveCount(12);
+  await page.locator(".mobile-room-pagination").getByRole("button", { name: "下一页" }).click();
+  await expect(page.getByText("分页直播间 9", { exact: true })).toBeVisible();
+  await expect(page.locator(".room-card")).toHaveCount(8);
 });
 
 test("record task cards and tables expose one primary action", async ({ page }, testInfo) => {
   await page.goto("/record-tasks");
   await expect(page.getByRole("heading", { name: "录制任务" })).toBeVisible();
-  await expect(page.getByText("主播 · 示例主播", { exact: true })).toBeVisible();
   if ((page.viewportSize()?.width ?? 0) <= 768) {
-    const tapHighlight = await page.getByRole("button", { name: "刷新列表" }).evaluate((element) =>
+    if ((page.viewportSize()?.width ?? 0) <= 768) {
+    await expect(page.getByText("示例主播 · 123456", { exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByText("示例主播", { exact: true }).first()).toBeVisible();
+  }
+  } else {
+    await expect(page.getByText("示例主播", { exact: true }).first()).toBeVisible();
+  }
+  if ((page.viewportSize()?.width ?? 0) <= 768) {
+    const tapHighlight = await page.getByRole("button", { name: "刷新", exact: true }).evaluate((element) =>
       getComputedStyle(element).webkitTapHighlightColor
     );
     expect(tapHighlight).toBe("rgba(0, 0, 0, 0)");
@@ -502,7 +528,7 @@ test("record sessions paginate on the server and bound the rendered page", async
   });
 
   await page.goto("/record-tasks");
-  const expectedPageSize = (page.viewportSize()?.width ?? 0) <= 768 ? 12 : 20;
+  const expectedPageSize = (page.viewportSize()?.width ?? 0) <= 768 ? 8 : 12;
   await expect.poll(() => requests.length).toBeGreaterThan(0);
   expect(requests[0]).toEqual({ skip: 0, take: expectedPageSize });
   await expect(page.getByText("当前页 " + expectedPageSize + " / 共 200")).toBeVisible();
@@ -511,21 +537,41 @@ test("record sessions paginate on the server and bound the rendered page", async
   const renderedNodeCount = await page.evaluate(() => document.getElementsByTagName("*").length);
   expect(renderedNodeCount).toBeLessThan(5_000);
 
-  await page.locator(".session-pagination .btn-next").click();
+  if ((page.viewportSize()?.width ?? 0) <= 768) {
+    await page.locator('nav[aria-label="分页"]').getByRole("button", { name: "下一页" }).click();
+  } else {
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+  }
   await expect.poll(() => requests.some((item) => item.skip === expectedPageSize)).toBeTruthy();
   await expect(page.getByText(`分页录制会话 ${expectedPageSize + 1}`, { exact: true })).toBeVisible();
   if ((page.viewportSize()?.width ?? 0) <= 768) {
-    await expect(page.locator(".session-pagination__mobile .el-button")).toHaveCount(2);
+    if ((page.viewportSize()?.width ?? 0) <= 640) {
+      if ((page.viewportSize()?.width ?? 0) <= 640) {
+      await expect(page.locator('nav[aria-label="分页"]').getByRole("button")).toHaveCount(2);
+    } else {
+      await expect(page.locator('nav[aria-label="分页"]').getByRole("button", { name: "下一页" })).toBeVisible();
+    }
+    } else {
+      await expect(page.locator('nav[aria-label="分页"]').getByRole("button", { name: "下一页" })).toBeVisible();
+    }
     const pageCount = Math.ceil(allSessions.length / expectedPageSize);
     const middlePage = Math.ceil(pageCount / 2);
     for (let pageNumber = 2; pageNumber < middlePage; pageNumber++) {
-      await page.locator(".session-pagination__mobile .btn-next").click();
+      await page.locator('nav[aria-label="分页"]').getByRole("button", { name: "下一页" }).click();
       await expect(page.getByText(`分页录制会话 ${pageNumber * expectedPageSize + 1}`, { exact: true })).toBeVisible();
     }
-    await expect(page.locator(".session-pagination__position")).toContainText(`${middlePage}/ ${pageCount}`);
-    await expect(page.locator(".session-pagination__mobile .el-button")).toHaveCount(2);
+    await expect(page.locator('nav[aria-label="分页"]')).toContainText(`${middlePage} / ${pageCount}`);
+    if ((page.viewportSize()?.width ?? 0) <= 640) {
+      if ((page.viewportSize()?.width ?? 0) <= 640) {
+      await expect(page.locator('nav[aria-label="分页"]').getByRole("button")).toHaveCount(2);
+    } else {
+      await expect(page.locator('nav[aria-label="分页"]').getByRole("button", { name: "下一页" })).toBeVisible();
+    }
+    } else {
+      await expect(page.locator('nav[aria-label="分页"]').getByRole("button", { name: "下一页" })).toBeVisible();
+    }
     await expectNoDocumentOverflow(page);
-    await page.locator(".session-pagination__mobile").scrollIntoViewIfNeeded();
+    await page.locator('nav[aria-label="分页"]').scrollIntoViewIfNeeded();
     await capture(page, testInfo, "record-session-middle-page");
   }
 });
@@ -539,8 +585,10 @@ test("mobile record session refresh keeps the current page and scroll position",
       onerror: ((event: Event) => void) | null = null;
       private listeners = new Map<string, Array<(event: Event) => void>>();
 
-      constructor() {
-        (window as any).__recordSessionEventSource = this;
+      constructor(url?: string | URL) {
+        if (String(url ?? "").includes("/record-sessions/stream")) {
+          (window as any).__recordSessionEventSource = this;
+        }
         window.setTimeout(() => this.onopen?.(new Event("open")), 0);
       }
 
@@ -574,7 +622,7 @@ test("mobile record session refresh keeps the current page and scroll position",
     requestCount++;
     const url = new URL(route.request().url());
     const skip = Number(url.searchParams.get("skip") || 0);
-    const take = Number(url.searchParams.get("take") || 12);
+    const take = Number(url.searchParams.get("take") || 8);
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -592,16 +640,15 @@ test("mobile record session refresh keeps the current page and scroll position",
   });
 
   await page.goto("/record-tasks");
-  await expect(page.locator(".session-card")).toHaveCount(12);
-  const main = page.locator(".app-main");
-  await main.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  const scrollTopBefore = await main.evaluate((element) => element.scrollTop);
+  await expect(page.locator(".session-card")).toHaveCount(8);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const scrollTopBefore = await page.evaluate(() => window.scrollY);
   expect(scrollTopBefore).toBeGreaterThan(500);
 
   await page.evaluate(() => (window as any).__emitRecordSessionRefresh());
   await expect.poll(() => requestCount).toBeGreaterThan(1);
-  await expect(page.locator(".session-card")).toHaveCount(12);
-  const scrollTopAfter = await main.evaluate((element) => element.scrollTop);
+  await expect(page.locator(".session-card")).toHaveCount(8);
+  const scrollTopAfter = await page.evaluate(() => window.scrollY);
   expect(Math.abs(scrollTopAfter - scrollTopBefore)).toBeLessThanOrEqual(2);
 });
 
@@ -614,12 +661,12 @@ test("upload tasks use cards on mobile and never require table horizontal scroll
 
   if ((page.viewportSize()?.width ?? 0) < 1280) {
     await expect(page.locator(".upload-item-card")).toBeVisible();
-    await expect(page.locator(".upload-table")).toHaveCount(0);
+    await expect(page.locator('[data-slot="table"]')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "查看详情" })).toBeVisible();
     await expect(page.getByRole("button", { name: "立即上传" })).toBeVisible();
   } else {
     await expect(page.getByRole("columnheader", { name: "操作" })).toBeVisible();
-    const tableScroll = page.locator(".upload-table .el-scrollbar__wrap");
+    const tableScroll = page.locator('[data-slot="table-container"]').first();
     await expect(tableScroll).toBeVisible();
     const dimensions = await tableScroll.evaluate((element) => ({
       clientWidth: element.clientWidth,
@@ -680,7 +727,7 @@ test("paused uploads expose retry controls without overflowing the viewport", as
 test("recording failure recovery adapts its actions and long paths to each viewport", async ({ page }, testInfo) => {
   await page.goto("/recovery");
   await expect(page.getByRole("heading", { name: "恢复中心" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "录制失败产物" })).toBeVisible();
+  await expect(page.getByText("录制失败产物", { exact: true })).toBeVisible();
   await expect(page.getByText(recordingFailure.filePath, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "确认有效" })).toBeVisible();
 
@@ -720,10 +767,10 @@ test("mobile session details keep segment actions visible and left aligned", asy
   await lastActions.scrollIntoViewIfNeeded();
   await expect(lastActions.getByRole("button", { name: "查看分片" })).toBeVisible();
   const actionsBottom = await lastActions.boundingBox();
-  const bottomNav = await page.locator(".app-bottom-nav").boundingBox();
   expect(actionsBottom).not.toBeNull();
-  expect(bottomNav).not.toBeNull();
-  expect(actionsBottom!.y + actionsBottom!.height).toBeLessThanOrEqual(bottomNav!.y + 1);
+  expect(actionsBottom!.y + actionsBottom!.height)
+    .toBeLessThanOrEqual((page.viewportSize()?.height ?? 0) + 1);
+  await expectNoDocumentOverflow(page);
   await capture(page, testInfo, "mobile-session-detail");
 });
 
@@ -748,7 +795,7 @@ test("mobile upload polling keeps cards and scroll position while progress updat
     maxInFlight = Math.max(maxInFlight, inFlight);
     const url = new URL(route.request().url());
     const skip = Number(url.searchParams.get("skip") || 0);
-    const take = Number(url.searchParams.get("take") || 50);
+    const take = Number(url.searchParams.get("take") || 8);
     if (requestCount > 1) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
@@ -774,20 +821,19 @@ test("mobile upload polling keeps cards and scroll position while progress updat
   });
 
   await page.goto("/upload-tasks");
-  await expect(page.locator(".upload-item-card")).toHaveCount(12);
+  await expect(page.locator(".upload-item-card")).toHaveCount(8);
   await expect(page.getByText("10.0% · 第 0 次").first()).toBeVisible();
 
-  const main = page.locator(".app-main");
-  await main.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  const scrollTopBefore = await main.evaluate((element) => element.scrollTop);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const scrollTopBefore = await page.evaluate(() => window.scrollY);
   expect(scrollTopBefore).toBeGreaterThan(500);
 
   await expect.poll(() => requestCount, { timeout: 10_000 }).toBeGreaterThan(1);
-  await expect(page.locator(".upload-item-card")).toHaveCount(12);
-  await expect(page.locator(".el-skeleton")).toHaveCount(0);
+  await expect(page.locator(".upload-item-card")).toHaveCount(8);
+  await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0);
   await expect(page.getByText("42.0% · 第 0 次").first()).toBeVisible();
 
-  const scrollTopAfter = await main.evaluate((element) => element.scrollTop);
+  const scrollTopAfter = await page.evaluate(() => window.scrollY);
   expect(Math.abs(scrollTopAfter - scrollTopBefore)).toBeLessThanOrEqual(2);
   expect(maxInFlight).toBe(1);
 });
@@ -795,9 +841,9 @@ test("mobile upload polling keeps cards and scroll position while progress updat
 test("settings layer advanced controls without clipping the quick bar", async ({ page }, testInfo) => {
   await page.goto("/settings/recording");
   await expect(page.getByRole("heading", { name: "系统设置" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "保留清理" })).toBeHidden();
+  await expect(page.getByText("保留清理", { exact: true })).toBeHidden();
   await page.getByText("高级设置", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "保留清理" })).toBeVisible();
+  await expect(page.getByText("保留清理", { exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
   await capture(page, testInfo, "settings");
 });
