@@ -92,13 +92,13 @@ import {
   taskStatusLabelMap
 } from '@/types'
 import {
-  EMAIL_TEMPLATE_TOKENS,
+  EMAIL_TEMPLATE_TOKEN_GROUPS,
   EVENT_SCRIPT_MODE_OPTIONS,
   OUTPUT_TEMPLATE_TOKENS,
   RETENTION_VIDEO_FILE_OPTIONS,
   SETTING_SECTIONS,
   UPLOAD_TARGET_OPTIONS,
-  WEBHOOK_TEMPLATE_TOKENS,
+  WEBHOOK_TEMPLATE_TOKEN_GROUPS,
   createDefaultSettingsForm,
   createDefaultSsoSettings,
   normalizeSettingSection,
@@ -106,7 +106,7 @@ import {
   type SettingSection,
   type SettingsFormModel
 } from './defaults'
-import { Field, SwitchField, TestResultBox, TokenChips } from './fields'
+import { Field, SwitchField, TestResultBox, TokenChipGroups, TokenChips } from './fields'
 import { ApiKeysSection } from './api-keys-section'
 
 const RETENTION_CLEANUP_STORAGE_KEY = 'live-recorder-settings-retention-cleanup-operation-id'
@@ -2678,9 +2678,14 @@ export function SettingsPage({ section }: { section?: string }) {
                       />
                     </Field>
 
-                    <div className='grid gap-2'>
-                      <div className='text-xs font-medium text-muted-foreground'>Webhook 变量（点击复制）</div>
-                      <TokenChips tokens={WEBHOOK_TEMPLATE_TOKENS} />
+                    <div className='grid min-w-0 gap-2'>
+                      <div className='text-xs font-medium text-muted-foreground'>
+                        Webhook 变量（点击复制）
+                      </div>
+                      <TokenChipGroups groups={WEBHOOK_TEMPLATE_TOKEN_GROUPS} />
+                      <p className='text-[11px] leading-relaxed text-muted-foreground'>
+                        时间拆分变量均为北京时间（UTC+8）；头像与封面为平台原始链接（抖音/B站/虎牙/斗鱼/Twitch 同时提供，其余平台优先提供封面，无值时为空）。
+                      </p>
                     </div>
 
                     <div className='flex justify-end'>
@@ -2935,11 +2940,14 @@ export function SettingsPage({ section }: { section?: string }) {
                             </Field>
                           </section>
 
-                          <div className='grid gap-2'>
+                          <div className='grid min-w-0 gap-2'>
                             <div className='text-xs font-medium text-muted-foreground'>
                               可用占位符（点击复制）
                             </div>
-                            <TokenChips tokens={EMAIL_TEMPLATE_TOKENS} />
+                            <TokenChipGroups groups={EMAIL_TEMPLATE_TOKEN_GROUPS} />
+                            <p className='text-[11px] leading-relaxed text-muted-foreground'>
+                              时间拆分变量均为北京时间（UTC+8）；头像与封面为平台原始链接（抖音/B站/虎牙/斗鱼/Twitch 同时提供，其余平台优先提供封面，无值时为空）。
+                            </p>
                           </div>
                         </div>
                       </CollapsibleContent>

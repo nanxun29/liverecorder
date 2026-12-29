@@ -1237,7 +1237,7 @@ export function RecordTasksPage() {
           ) : isMobile ? (
             <div className='session-card-list space-y-3 p-4'>
               {sessions.map((session) => (
-                <article key={session.id} className='session-card rounded-xl border bg-card p-4'>
+                <article key={session.id} className='session-card min-w-0 overflow-hidden rounded-xl border bg-card p-3.5 sm:p-4'>
                   <div className='flex items-start gap-3'>
                     <Checkbox
                       className='mt-0.5'

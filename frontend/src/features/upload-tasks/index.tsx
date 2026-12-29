@@ -746,15 +746,15 @@ export function UploadTasksPage() {
         ) : (
           <>
             {!isWideDesktop ? (
-              <div className='grid gap-3 p-4'>
+              <div className='grid min-w-0 gap-3 p-3 sm:p-4'>
                 {filteredItems.map((row) => {
                   const isRowUploading = uploadingTaskId === row.recordTaskId
                   return (
                   <article
                     key={row.recordTaskId}
-                    className='upload-item-card grid gap-3 rounded-xl border bg-card p-4'
+                    className='upload-item-card grid min-w-0 gap-3 overflow-hidden rounded-xl border bg-card p-3.5 sm:p-4'
                   >
-                    <div className='flex items-start justify-between gap-3'>
+                    <div className='flex min-w-0 items-start justify-between gap-3'>
                       <div className='grid min-w-0 gap-0.5'>
                         <strong className='truncate text-sm font-semibold'>{row.liveRoomTitle}</strong>
                         <span className='inline-flex flex-wrap items-center gap-1 text-xs text-muted-foreground'>
@@ -770,7 +770,7 @@ export function UploadTasksPage() {
                       />
                     </div>
 
-                    <div className='rounded-lg bg-muted/40 p-2.5'>
+                    <div className='min-w-0 overflow-hidden rounded-lg bg-muted/40 p-2.5'>
                       <div className='font-mono text-xs break-all text-muted-foreground'>
                         {row.filePath || '--'}
                       </div>
@@ -780,7 +780,7 @@ export function UploadTasksPage() {
                     </div>
 
                     {isUploadInProgress(row) && (
-                      <div className='grid gap-1.5'>
+                      <div className='grid min-w-0 gap-1.5'>
                         <div className='h-1.5 w-full overflow-hidden rounded-full bg-muted'>
                           <div
                             className='h-full rounded-full bg-primary transition-all'
@@ -797,7 +797,7 @@ export function UploadTasksPage() {
                     )}
 
                     {shouldShowRowError(row) && (
-                      <div className='rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive'>
+                      <div className='min-w-0 overflow-hidden rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive'>
                         {row.uploadErrorMessage}
                       </div>
                     )}

@@ -232,52 +232,111 @@ export const OUTPUT_TEMPLATE_TOKENS = [
   '{segmentSuffix}'
 ]
 
-export const EMAIL_TEMPLATE_TOKENS = [
-  '{{appName}}',
-  '{{platform}}',
-  '{{roomId}}',
-  '{{title}}',
-  '{{anchor}}',
-  '{{sourceUrl}}',
-  '{{detectedAtUtc}}',
-  '{{source}}',
-  '{{summary}}',
-  '{{detail}}',
-  '{{liveRoomId}}',
-  '{{recordTaskId}}',
-  '{{taskStatus}}',
-  '{{occurredAtUtc}}',
-  '{{eventScriptOutput}}'
+export interface TemplateTokenGroup {
+  label: string
+  tokens: string[]
+}
+
+export const EMAIL_TEMPLATE_TOKEN_GROUPS: TemplateTokenGroup[] = [
+  {
+    label: '基础与直播间',
+    tokens: [
+      '{{appName}}',
+      '{{platform}}',
+      '{{roomId}}',
+      '{{title}}',
+      '{{anchor}}',
+      '{{avatarUrl}}',
+      '{{coverUrl}}',
+      '{{sourceUrl}}',
+      '{{eventScriptOutput}}'
+    ]
+  },
+  {
+    label: '时间拆解（北京时间）',
+    tokens: [
+      '{{year}}',
+      '{{month}}',
+      '{{day}}',
+      '{{hour}}',
+      '{{minute}}',
+      '{{second}}',
+      '{{date}}',
+      '{{time}}',
+      '{{dateTime}}',
+      '{{weekday}}',
+      '{{unixTimestamp}}',
+      '{{detectedAtUtc}}',
+      '{{occurredAtUtc}}'
+    ]
+  },
+  {
+    label: '异常与录制任务',
+    tokens: ['{{source}}', '{{summary}}', '{{detail}}', '{{liveRoomId}}', '{{recordTaskId}}', '{{taskStatus}}']
+  }
 ]
 
-export const WEBHOOK_TEMPLATE_TOKENS = [
-  '{{appName}}',
-  '{{eventType}}',
-  '{{sentAtUtc}}',
-  '{{summary}}',
-  '{{detail}}',
-  '{{source}}',
-  '{{liveRoom.id}}',
-  '{{liveRoom.platform}}',
-  '{{liveRoom.roomId}}',
-  '{{liveRoom.title}}',
-  '{{liveRoom.anchorName}}',
-  '{{liveRoom.sourceUrl}}',
-  '{{recordTask.id}}',
-  '{{recordTask.recordSessionId}}',
-  '{{recordTask.status}}',
-  '{{recordTask.segmentIndex}}',
-  '{{recordTask.outputFilePath}}',
-  '{{eventScriptOutput}}',
-  '{{report.date}}',
-  '{{report.summary.activeLiveRoomCount}}',
-  '{{report.summary.sessionCount}}',
-  '{{report.summary.segmentCount}}',
-  '{{report.summary.totalDurationSeconds}}',
-  '{{report.summary.warningCount}}',
-  '{{report.summary.errorCount}}',
-  '{{report.summary.totalDanmakuCount}}'
+export const EMAIL_TEMPLATE_TOKENS = EMAIL_TEMPLATE_TOKEN_GROUPS.flatMap((group) => group.tokens)
+
+export const WEBHOOK_TEMPLATE_TOKEN_GROUPS: TemplateTokenGroup[] = [
+  {
+    label: '基础与直播间',
+    tokens: [
+      '{{appName}}',
+      '{{eventType}}',
+      '{{summary}}',
+      '{{detail}}',
+      '{{source}}',
+      '{{liveRoom.id}}',
+      '{{liveRoom.platform}}',
+      '{{liveRoom.roomId}}',
+      '{{liveRoom.title}}',
+      '{{liveRoom.anchorName}}',
+      '{{liveRoom.avatarUrl}}',
+      '{{liveRoom.coverUrl}}',
+      '{{liveRoom.sourceUrl}}',
+      '{{eventScriptOutput}}'
+    ]
+  },
+  {
+    label: '时间拆解（北京时间，也支持 {{sentAt.year}} 等嵌套写法）',
+    tokens: [
+      '{{year}}',
+      '{{month}}',
+      '{{day}}',
+      '{{hour}}',
+      '{{minute}}',
+      '{{second}}',
+      '{{date}}',
+      '{{time}}',
+      '{{dateTime}}',
+      '{{weekday}}',
+      '{{unixTimestamp}}',
+      '{{sentAt.iso}}',
+      '{{sentAtUtc}}'
+    ]
+  },
+  {
+    label: '录制任务与日报',
+    tokens: [
+      '{{recordTask.id}}',
+      '{{recordTask.recordSessionId}}',
+      '{{recordTask.status}}',
+      '{{recordTask.segmentIndex}}',
+      '{{recordTask.outputFilePath}}',
+      '{{report.date}}',
+      '{{report.summary.activeLiveRoomCount}}',
+      '{{report.summary.sessionCount}}',
+      '{{report.summary.segmentCount}}',
+      '{{report.summary.totalDurationSeconds}}',
+      '{{report.summary.warningCount}}',
+      '{{report.summary.errorCount}}',
+      '{{report.summary.totalDanmakuCount}}'
+    ]
+  }
 ]
+
+export const WEBHOOK_TEMPLATE_TOKENS = WEBHOOK_TEMPLATE_TOKEN_GROUPS.flatMap((group) => group.tokens)
 
 export const EVENT_SCRIPT_MODE_OPTIONS = [
   { label: '路径', value: 'path' },

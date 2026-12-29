@@ -883,7 +883,7 @@ export const availabilityLabelMap: Record<number, string> = {
 
 export const currentRecordingStateLabelMap: Record<number, string> = {
   0: "未开播",
-  1: "已开播（未录制）",
+  1: "直播中",
   2: "录制中"
 };
 

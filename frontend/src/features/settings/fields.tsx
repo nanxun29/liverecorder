@@ -106,6 +106,23 @@ export function TokenChips({ tokens }: { tokens: string[] }) {
   )
 }
 
+export function TokenChipGroups({
+  groups
+}: {
+  groups: Array<{ label: string; tokens: string[] }>
+}) {
+  return (
+    <div className='grid min-w-0 gap-2.5'>
+      {groups.map((group) => (
+        <div key={group.label} className='grid min-w-0 gap-1.5'>
+          <div className='text-[11px] font-medium text-muted-foreground/80'>{group.label}</div>
+          <TokenChips tokens={group.tokens} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function TestResultBox({
   tone,
   title,

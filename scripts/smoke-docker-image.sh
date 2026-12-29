@@ -36,11 +36,11 @@ for attempt in $(seq 1 90); do
   sleep 2
 done
 test "$ready" = 1
-docker exec "$APP" curl -fsS http://localhost:8080/health | grep -q '"status":"healthy"'
+docker exec "$APP" curl -fsS http://localhost:8080/health | grep '"status":"healthy"' >/dev/null
 docker exec "$APP" curl -fsS http://localhost:8080/api/auth/oauth/provider >/dev/null
-docker exec "$APP" curl -fsS http://localhost:8080/api/openapi/ai.json | grep -q '"openapi"'
-docker exec "$APP" curl -fsS http://localhost:8080/ | grep -qi '<!doctype html>'
-docker exec "$APP" curl -fsS http://localhost:8080/record-tasks | grep -qi '<!doctype html>'
+docker exec "$APP" curl -fsS http://localhost:8080/api/openapi/ai.json | grep '"openapi"' >/dev/null
+docker exec "$APP" curl -fsS http://localhost:8080/ | grep -i '<!doctype html>' >/dev/null
+docker exec "$APP" curl -fsS http://localhost:8080/record-tasks | grep -i '<!doctype html>' >/dev/null
 docker exec "$APP" ffmpeg -version >/dev/null
 docker exec "$APP" node --version
 docker exec "$APP" test -s /app/wwwroot/index.html

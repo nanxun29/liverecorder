@@ -4,8 +4,34 @@ import * as React from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { cn } from '@/lib/utils'
 
+const HOVER_CAPABLE_MEDIA_QUERY = '(hover: hover) and (pointer: fine)'
+
+function getInitialHoverCapable() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return true
+  }
+  return window.matchMedia(HOVER_CAPABLE_MEDIA_QUERY).matches
+}
+
+function useHoverCapable() {
+  const [canHover, setCanHover] = React.useState(getInitialHoverCapable)
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return
+    }
+    const mql = window.matchMedia(HOVER_CAPABLE_MEDIA_QUERY)
+    const onChange = (event: MediaQueryListEvent) => setCanHover(event.matches)
+    setCanHover(mql.matches)
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
+
+  return canHover
+}
+
 function TooltipProvider({
-  delayDuration = 0,
+  delayDuration = 250,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
   return (
@@ -18,11 +44,17 @@ function TooltipProvider({
 }
 
 function Tooltip({
+  open,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
+  const canHover = useHoverCapable()
   return (
     <TooltipProvider>
-      <TooltipPrimitive.Root data-slot='tooltip' {...props} />
+      <TooltipPrimitive.Root
+        data-slot='tooltip'
+        open={canHover ? open : false}
+        {...props}
+      />
     </TooltipProvider>
   )
 }
@@ -39,6 +71,11 @@ function TooltipContent({
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
+  const canHover = useHoverCapable()
+  if (!canHover) {
+    return null
+  }
+
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content

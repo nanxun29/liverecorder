@@ -39,21 +39,65 @@ public sealed class EmailNotificationService : IEmailNotificationService
             return;
         }
 
-        var tokens = CreateTokenMap(new Dictionary<string, string?>
-        {
-            ["platform"] = liveRoom.Platform.ToString(),
-            ["roomId"] = liveRoom.RoomId,
-            ["title"] = liveRoom.Title,
-            ["anchor"] = liveRoom.AnchorName,
-            ["sourceUrl"] = liveRoom.SourceUrl,
-            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
-            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput)
-        });
+        var nowUtc = DateTimeOffset.UtcNow;
+        var tokens = BuildLiveStartedTokens(liveRoom, nowUtc, eventScriptOutput);
 
         var subject = RenderSubject(settings.EmailLiveStartedSubjectTemplate, tokens);
         var body = RenderHtml(settings.EmailLiveStartedBodyTemplateHtml, tokens);
 
         await SendAsync(settings, subject, body, cancellationToken);
+    }
+
+    internal static Dictionary<string, string> BuildLiveStartedTokens(
+        LiveRoom liveRoom,
+        DateTimeOffset utcNow,
+        string? eventScriptOutput = null)
+    {
+        var raw = new Dictionary<string, string?>
+        {
+            ["platform"] = liveRoom.Platform.ToString(),
+            ["roomId"] = liveRoom.RoomId,
+            ["title"] = liveRoom.Title,
+            ["anchor"] = liveRoom.AnchorName,
+            ["avatarUrl"] = liveRoom.AvatarUrl,
+            ["coverUrl"] = liveRoom.CoverUrl,
+            ["sourceUrl"] = liveRoom.SourceUrl,
+            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(utcNow).ToString("O"),
+            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput)
+        };
+        NotificationTemplateTime.AppendToStringMap(raw, utcNow);
+        return CreateTokenMap(raw);
+    }
+
+    internal static Dictionary<string, string> BuildExceptionTokens(
+        string source,
+        string summary,
+        string? detail,
+        LiveRoom? liveRoom,
+        RecordTask? recordTask,
+        DateTimeOffset utcNow,
+        string? eventScriptOutput = null)
+    {
+        var raw = new Dictionary<string, string?>
+        {
+            ["source"] = source,
+            ["summary"] = summary,
+            ["detail"] = detail,
+            ["liveRoomId"] = liveRoom?.Id.ToString(),
+            ["platform"] = liveRoom?.Platform.ToString(),
+            ["roomId"] = liveRoom?.RoomId,
+            ["title"] = liveRoom?.Title,
+            ["anchor"] = liveRoom?.AnchorName,
+            ["avatarUrl"] = liveRoom?.AvatarUrl,
+            ["coverUrl"] = liveRoom?.CoverUrl,
+            ["sourceUrl"] = liveRoom?.SourceUrl,
+            ["recordTaskId"] = recordTask?.Id.ToString(),
+            ["taskStatus"] = recordTask?.Status.ToString(),
+            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(utcNow).ToString("O"),
+            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput)
+        };
+        NotificationTemplateTime.AppendToStringMap(raw, utcNow);
+        return CreateTokenMap(raw);
     }
 
     public async Task SendExceptionAsync(
@@ -71,18 +115,14 @@ public sealed class EmailNotificationService : IEmailNotificationService
             return;
         }
 
-        var tokens = CreateTokenMap(new Dictionary<string, string?>
-        {
-            ["source"] = source,
-            ["summary"] = summary,
-            ["detail"] = detail,
-            ["liveRoomId"] = liveRoom?.Id.ToString(),
-            ["roomId"] = liveRoom?.RoomId,
-            ["recordTaskId"] = recordTask?.Id.ToString(),
-            ["taskStatus"] = recordTask?.Status.ToString(),
-            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
-            ["eventScriptOutput"] = NormalizeNotificationText(eventScriptOutput)
-        });
+        var tokens = BuildExceptionTokens(
+            source,
+            summary,
+            detail,
+            liveRoom,
+            recordTask,
+            DateTimeOffset.UtcNow,
+            eventScriptOutput);
 
         var subject = RenderSubject(settings.EmailExceptionSubjectTemplate, tokens);
         var body = RenderHtml(settings.EmailExceptionBodyTemplateHtml, tokens);
@@ -113,28 +153,42 @@ public sealed class EmailNotificationService : IEmailNotificationService
             EmailExceptionBodyTemplateHtml = request.EmailExceptionBodyTemplateHtml
         };
 
-        var sampleLiveTokens = CreateTokenMap(new Dictionary<string, string?>
+        var nowUtc = DateTimeOffset.UtcNow;
+        var sampleLiveRaw = new Dictionary<string, string?>
         {
             ["platform"] = "Douyin",
             ["roomId"] = "123456789",
             ["title"] = "Sample Live Title",
             ["anchor"] = "Sample Anchor",
+            ["avatarUrl"] = "https://example.com/sample-avatar.jpg",
+            ["coverUrl"] = "https://example.com/sample-cover.jpg",
             ["sourceUrl"] = "https://live.douyin.com/123456789",
-            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
+            ["detectedAtUtc"] = ChinaTime.ToBeijingTime(nowUtc).ToString("O"),
             ["eventScriptOutput"] = "line one from script\nline two from script"
-        });
-        var sampleExceptionTokens = CreateTokenMap(new Dictionary<string, string?>
+        };
+        NotificationTemplateTime.AppendToStringMap(sampleLiveRaw, nowUtc);
+        var sampleLiveTokens = CreateTokenMap(sampleLiveRaw);
+
+        var sampleExceptionRaw = new Dictionary<string, string?>
         {
             ["source"] = "Scheduler",
             ["summary"] = "Background polling failed for a live room.",
             ["detail"] = "Sample stack trace or diagnostic detail goes here.",
             ["liveRoomId"] = Guid.NewGuid().ToString(),
+            ["platform"] = "Douyin",
             ["roomId"] = "123456789",
+            ["title"] = "Sample Live Title",
+            ["anchor"] = "Sample Anchor",
+            ["avatarUrl"] = "https://example.com/sample-avatar.jpg",
+            ["coverUrl"] = "https://example.com/sample-cover.jpg",
+            ["sourceUrl"] = "https://live.douyin.com/123456789",
             ["recordTaskId"] = Guid.NewGuid().ToString(),
             ["taskStatus"] = "Running",
-            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(DateTimeOffset.UtcNow).ToString("O"),
+            ["occurredAtUtc"] = ChinaTime.ToBeijingTime(nowUtc).ToString("O"),
             ["eventScriptOutput"] = "line one from script\nline two from script"
-        });
+        };
+        NotificationTemplateTime.AppendToStringMap(sampleExceptionRaw, nowUtc);
+        var sampleExceptionTokens = CreateTokenMap(sampleExceptionRaw);
 
         var body = $$"""
 <!DOCTYPE html>
@@ -301,14 +355,14 @@ public sealed class EmailNotificationService : IEmailNotificationService
         return string.Concat(trimmed[..(maxLength - suffix.Length)], suffix);
     }
 
-    private static string RenderSubject(string template, IReadOnlyDictionary<string, string> tokens)
+    internal static string RenderSubject(string template, IReadOnlyDictionary<string, string> tokens)
     {
         var rendered = RenderTemplate(template, tokens, htmlEncodeValues: false);
         rendered = rendered.Replace("\r", " ").Replace("\n", " ").Trim();
         return string.IsNullOrWhiteSpace(rendered) ? $"[{AppName}] Notification" : rendered;
     }
 
-    private static string RenderHtml(string template, IReadOnlyDictionary<string, string> tokens)
+    internal static string RenderHtml(string template, IReadOnlyDictionary<string, string> tokens)
     {
         var rendered = RenderTemplate(template, tokens, htmlEncodeValues: true).Trim();
         return string.IsNullOrWhiteSpace(rendered) ? "<div></div>" : rendered;

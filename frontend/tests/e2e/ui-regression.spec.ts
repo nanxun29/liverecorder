@@ -1275,4 +1275,128 @@ test("round 4 settings API keys tab supports AI OpenAPI card, create with one-ti
   await expectNoDocumentOverflow(page);
 });
 
+test("round 5 mobile transcode cards wrap long paths and errors without overflowing", async ({ page }) => {
+  await page.route("**/api/transcode-tasks**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          task: {
+            ...task,
+            id: "transcode-long-1",
+            liveRoomTitle: "小丸子深夜音乐电台超长标题测试",
+            status: 5,
+            errorMessage:
+              "Process failed with exit code 187. StandardError: [mov,mp4,m4a,3gp,3g2,mj2 @ 0x7f9a0c001800] moov atom not found /vol00/TOSHIBA MQ01ABF050/Record/Douyin/xiaowanzi/2026-12-30/20261230_030305_segment_001.flv",
+            outputFilePath:
+              "/vol00/TOSHIBA MQ01ABF050/Record/Douyin/xiaowanzi/2026-12-30/20261230_030305_segment_001.mp4",
+            postProcessStage: "转码失败"
+          },
+          result: {
+            id: "res-1",
+            filePath:
+              "/vol00/TOSHIBA MQ01ABF050/Record/Douyin/xiaowanzi/2026-12-30/20261230_030305_segment_001.mp4",
+            fileSizeBytes: 1_234_567_890,
+            danmakuMessageCount: 0,
+            finalStatus: 5,
+            uploadStatus: 0,
+            deletedLocalFilesAfterUpload: false,
+            createdAt: now
+          },
+          sourceFilePath:
+            "/vol00/TOSHIBA MQ01ABF050/Record/Douyin/xiaowanzi/2026-12-30/20261230_030305_segment_001.flv",
+          canManualTranscode: true
+        }
+      ])
+    });
+  });
+
+  await page.goto("/transcode-tasks");
+  await expect(page.getByRole("heading", { name: "转码任务" })).toBeVisible();
+  await expectNoDocumentOverflow(page);
+
+  if ((page.viewportSize()?.width ?? 0) <= 768) {
+    const card = page.locator(".transcode-card").first();
+    await expect(card).toBeVisible();
+    const dims = await card.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      right: el.getBoundingClientRect().right,
+      viewportWidth: window.innerWidth
+    }));
+    expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth + 1);
+    expect(dims.right).toBeLessThanOrEqual(dims.viewportWidth + 1);
+  }
+});
+
+test("round 5 live room online without recording shows single live badge and suppresses touch tooltips", async ({ page, browser }) => {
+  const onlineNotRecordingRoom = {
+    ...room,
+    id: "room-online-idle",
+    title: "已开播未开启自动录制房间",
+    anchorName: "晚间测试主播",
+    isEnabled: false,
+    availabilityStatus: 2,
+    currentRecordingState: 1
+  };
+
+  await page.route("**/api/live-rooms", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([onlineNotRecordingRoom])
+    });
+  });
+
+  await page.goto("/live-rooms");
+  await expect(page.getByText("直播中", { exact: true }).locator("visible=true").first()).toBeVisible();
+  await expect(page.getByText("已开播（未录制）")).toHaveCount(0);
+  await expectNoDocumentOverflow(page);
+
+  if ((page.viewportSize()?.width ?? 0) <= 390) {
+    const touchContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true
+    });
+    try {
+      const touchPage = await touchContext.newPage();
+      await mockApi(touchPage);
+      await touchPage.route("**/api/live-rooms", async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify([onlineNotRecordingRoom])
+        });
+      });
+      await touchPage.goto("http://127.0.0.1:47173/live-rooms");
+      const moreBtn = touchPage.locator(".room-card").first().getByRole("button", { name: "更多操作" });
+      await moreBtn.tap();
+      await expect(touchPage.locator('[data-slot="dropdown-menu-content"]')).toBeVisible();
+      await expect(touchPage.locator('[data-slot="tooltip-content"]')).toHaveCount(0);
+      await touchPage.keyboard.press("Escape");
+    } finally {
+      await touchContext.close();
+    }
+  }
+});
+
+test("round 5 settings notifications displays grouped Beijing time and avatar/cover tokens", async ({ page }) => {
+  await page.goto("/settings/notifications");
+  await expect(page.getByText("Webhook 变量（点击复制）")).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{year}}", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{month}}", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{day}}", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{liveRoom.avatarUrl}}", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{liveRoom.coverUrl}}", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: /邮件通知/ }).click();
+  await page.getByRole("button", { name: /邮件内容模板/ }).click();
+  await expect(page.getByRole("button", { name: "{{avatarUrl}}", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{coverUrl}}", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "{{weekday}}", exact: true }).last()).toBeVisible();
+  await expectNoDocumentOverflow(page);
+});
+
 

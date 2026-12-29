@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Abstractions.Settings;
+using LiveRecorder.Application.Common;
 using LiveRecorder.Application.Models.Reports;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Domain.Entities;
@@ -156,8 +157,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             title: "Sample Live Title",
             anchorName: "Sample Anchor",
             anchorId: "anchor-123",
-            avatarUrl: null,
-            coverUrl: null,
+            avatarUrl: "https://example.com/sample-avatar.jpg",
+            coverUrl: "https://example.com/sample-cover.jpg",
             updatedAt: DateTimeOffset.UtcNow);
 
         var payload = BuildDefaultPayload(
@@ -281,7 +282,7 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         }
     }
 
-    private static string BuildRequestBody(
+    internal static string BuildRequestBody(
         string? template,
         IReadOnlyDictionary<string, object?> payload,
         IReadOnlyDictionary<string, object?> variables)
@@ -340,7 +341,7 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         return JsonEncodedText.Encode(Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty).ToString();
     }
 
-    private static Dictionary<string, object?> BuildDefaultPayload(
+    internal static Dictionary<string, object?> BuildDefaultPayload(
         string eventType,
         string summary,
         string? detail,
@@ -348,13 +349,17 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         LiveRoom? liveRoom,
         RecordTask? recordTask,
         DailyReviewReportDto? report,
-        string? eventScriptOutput)
+        string? eventScriptOutput,
+        DateTimeOffset? utcNow = null)
     {
+        var timestampUtc = utcNow ?? DateTimeOffset.UtcNow;
+        var sentAt = NotificationTemplateTime.ToObjectDictionary(timestampUtc);
         var payload = new Dictionary<string, object?>
         {
             ["appName"] = AppName,
             ["eventType"] = eventType,
-            ["sentAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["sentAtUtc"] = timestampUtc.ToString("O"),
+            ["sentAt"] = sentAt,
             ["summary"] = summary,
             ["detail"] = detail,
             ["source"] = source,
@@ -366,6 +371,8 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
                 ["roomId"] = liveRoom.RoomId,
                 ["title"] = liveRoom.Title,
                 ["anchorName"] = liveRoom.AnchorName,
+                ["avatarUrl"] = liveRoom.AvatarUrl,
+                ["coverUrl"] = liveRoom.CoverUrl,
                 ["sourceUrl"] = liveRoom.SourceUrl
             },
             ["recordTask"] = recordTask is null ? null : new Dictionary<string, object?>
@@ -399,7 +406,7 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         return payload;
     }
 
-    private static IReadOnlyDictionary<string, object?> BuildTemplateVariables(
+    internal static IReadOnlyDictionary<string, object?> BuildTemplateVariables(
         IReadOnlyDictionary<string, object?> payload,
         DailyReviewReportDto? report)
     {
@@ -412,6 +419,19 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             ["detail"] = payload["detail"],
             ["source"] = payload["source"]
         };
+
+        if (payload.TryGetValue("sentAt", out var sentAtPayload) &&
+            sentAtPayload is IReadOnlyDictionary<string, object?> sentAt)
+        {
+            foreach (var pair in sentAt)
+            {
+                variables[$"sentAt.{pair.Key}"] = pair.Value;
+                if (!string.Equals(pair.Key, "iso", StringComparison.OrdinalIgnoreCase))
+                {
+                    variables[pair.Key] = pair.Value;
+                }
+            }
+        }
 
         if (payload.TryGetValue("eventScriptOutput", out var eventScriptOutput))
         {

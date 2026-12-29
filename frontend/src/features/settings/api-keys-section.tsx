@@ -458,15 +458,18 @@ export function ApiKeysSection({ active }: { active: boolean }) {
                 </Table>
               </div>
 
-              <div className='grid gap-2.5 md:hidden'>
+              <div className='grid min-w-0 gap-2.5 md:hidden'>
                 {keys.map((item) => {
                   const expired = isKeyExpired(item)
                   return (
-                    <div key={item.id} className='rounded-xl border bg-card p-3.5'>
-                      <div className='flex items-start justify-between gap-2'>
-                        <div className='min-w-0'>
+                    <div
+                      key={item.id}
+                      className='min-w-0 overflow-hidden rounded-xl border bg-card p-3.5'
+                    >
+                      <div className='flex min-w-0 items-start justify-between gap-2'>
+                        <div className='min-w-0 flex-1'>
                           <div className='truncate text-sm font-medium'>{item.name}</div>
-                          <code className='mt-1 inline-block rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]'>
+                          <code className='mt-1 inline-block max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]'>
                             {item.keyPrefix}
                           </code>
                         </div>

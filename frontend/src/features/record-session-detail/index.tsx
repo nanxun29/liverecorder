@@ -674,7 +674,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                   {segmentItems.map((row) => (
                     <article
                       key={row.recordTaskId}
-                      className='segment-card grid gap-3 rounded-xl border bg-card p-3.5'
+                      className='segment-card grid min-w-0 gap-3 overflow-hidden rounded-xl border bg-card p-3.5'
                     >
                       <div className='flex items-start justify-between gap-3'>
                         <span className='grid min-w-0 gap-1'>

@@ -251,7 +251,7 @@ export function TranscodeTasksPage() {
               className='min-w-0 flex-1 sm:w-80 sm:flex-none'
             />
             <Select value={taskState} onValueChange={setTaskState}>
-              <SelectTrigger className='w-[96px] shrink-0 sm:w-[132px]' aria-label='转码状态筛选'>
+              <SelectTrigger className='w-[106px] shrink-0 sm:w-[132px]' aria-label='转码状态筛选'>
                 <SelectValue placeholder='全部状态' />
               </SelectTrigger>
               <SelectContent>
@@ -292,15 +292,18 @@ export function TranscodeTasksPage() {
             />
           </div>
         ) : isMobile ? (
-          <div className='grid gap-3 p-4'>
+          <div className='grid min-w-0 gap-3 p-3 sm:p-4'>
             {filteredItems.map((row) => {
               const progress = row.task.postProcessProgressPercent
               const hasProgress = typeof progress === 'number' && Number.isFinite(progress)
               const errorText = row.task.errorMessage || row.result?.errorMessage
               const starting = transcodeStartingTaskId === row.task.id
               return (
-                <article key={row.task.id} className='grid gap-3 rounded-xl border bg-card p-4'>
-                  <div className='flex items-start justify-between gap-2'>
+                <article
+                  key={row.task.id}
+                  className='transcode-card grid min-w-0 gap-3 overflow-hidden rounded-xl border bg-card p-3.5 sm:p-4'
+                >
+                  <div className='flex min-w-0 items-start justify-between gap-2'>
                     <div className='min-w-0 flex-1'>
                       <div className='text-sm font-semibold break-words'>
                         {row.task.liveRoomTitle}
@@ -318,11 +321,11 @@ export function TranscodeTasksPage() {
                     </div>
                   </div>
 
-                  <div className='space-y-1.5'>
-                    <div className='flex items-center justify-between gap-2 text-xs'>
-                      <span className='font-medium'>{resolveStageLabel(row)}</span>
+                  <div className='min-w-0 space-y-1.5'>
+                    <div className='flex min-w-0 items-center justify-between gap-2 text-xs'>
+                      <span className='min-w-0 truncate font-medium'>{resolveStageLabel(row)}</span>
                       {hasProgress && (
-                        <span className='text-muted-foreground tabular-nums'>
+                        <span className='shrink-0 text-muted-foreground tabular-nums'>
                           {progress!.toFixed(0)}%
                         </span>
                       )}
@@ -342,40 +345,40 @@ export function TranscodeTasksPage() {
                           )}
                         </div>
                         {row.task.postProcessDetail && (
-                          <div className='text-xs text-muted-foreground'>
+                          <div className='text-xs break-words text-muted-foreground'>
                             {row.task.postProcessDetail}
                           </div>
                         )}
                       </>
                     )}
                     {errorText && (
-                      <div className='rounded-lg bg-destructive/10 px-2.5 py-1.5 text-xs break-words text-destructive'>
+                      <div className='min-w-0 overflow-hidden rounded-lg bg-destructive/10 px-2.5 py-1.5 text-xs break-words text-destructive'>
                         {errorText}
                       </div>
                     )}
                   </div>
 
-                  <div className='space-y-1.5 rounded-lg bg-muted/40 p-3 font-mono text-xs'>
-                    <div className='flex items-start gap-1.5 text-muted-foreground'>
+                  <div className='min-w-0 space-y-1.5 overflow-hidden rounded-lg bg-muted/40 p-3 font-mono text-xs'>
+                    <div className='flex min-w-0 items-start gap-1.5 text-muted-foreground'>
                       <span className='mt-0.5 shrink-0 rounded bg-muted px-1 font-sans text-xs'>
                         入
                       </span>
-                      <span className='min-w-0 break-all'>{row.sourceFilePath || '--'}</span>
+                      <span className='min-w-0 flex-1 break-all'>{row.sourceFilePath || '--'}</span>
                     </div>
-                    <div className='flex items-start gap-1.5'>
+                    <div className='flex min-w-0 items-start gap-1.5'>
                       <span className='mt-0.5 shrink-0 rounded bg-primary/10 px-1 font-sans text-xs text-primary'>
                         出
                       </span>
-                      <span className='min-w-0 break-all'>
+                      <span className='min-w-0 flex-1 break-all'>
                         {row.result?.filePath || row.task.outputFilePath || '--'}
                       </span>
                     </div>
-                    <div className='flex items-center justify-between pt-0.5 font-sans text-xs text-muted-foreground'>
+                    <div className='flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-0.5 font-sans text-xs text-muted-foreground'>
                       <span className='inline-flex items-center gap-1'>
                         <ArrowRight className='size-3' />
                         {formatFileSize(row.result?.fileSizeBytes)}
                       </span>
-                      <span>
+                      <span className='tabular-nums'>
                         {formatDate(row.task.endedAt || row.task.startedAt || row.task.createdAt)}
                       </span>
                     </div>

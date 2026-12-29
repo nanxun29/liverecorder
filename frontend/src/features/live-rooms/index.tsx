@@ -154,9 +154,7 @@ function RoomStatusBadges({ room, size = 'sm' }: { room: LiveRoom; size?: 'sm' |
     )
   }
 
-  const showSecondaryRecording =
-    room.currentRecordingState === 3 ||
-    (room.availabilityStatus === 2 && room.currentRecordingState === 1)
+  const showSecondaryRecording = room.currentRecordingState === 3
 
   return (
     <>
@@ -850,7 +848,7 @@ export function LiveRoomsPage() {
         ) : isMobile ? (
           <div className='space-y-3 p-4'>
             {paginatedMobileRooms.map((room) => (
-              <article key={room.id} className='room-card rounded-xl border bg-card p-4'>
+              <article key={room.id} className='room-card min-w-0 overflow-hidden rounded-xl border bg-card p-3.5 sm:p-4'>
                 <div className='flex items-start gap-3'>
                   <RoomAvatar room={room} size={44} />
                   <div className='min-w-0 flex-1'>

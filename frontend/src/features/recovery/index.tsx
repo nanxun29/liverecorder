@@ -386,18 +386,18 @@ export function RecoveryPage() {
                 />
               </div>
             ) : isMobile ? (
-              <div className='grid gap-3 p-4'>
+              <div className='grid min-w-0 gap-3 p-3 sm:p-4'>
                 {recordingFailures.map((row) => (
                   <article
                     key={row.recordTaskId}
-                    className='failure-card grid gap-3 rounded-xl border bg-card p-4'
+                    className='failure-card grid min-w-0 gap-3 overflow-hidden rounded-xl border bg-card p-3.5 sm:p-4'
                   >
-                    <div className='flex items-start justify-between gap-3'>
+                    <div className='flex min-w-0 items-start justify-between gap-3'>
                       <div className='min-w-0'>
                         <Link
                           to='/record-tasks/$id'
                           params={{ id: row.recordTaskId }}
-                          className='text-sm font-semibold hover:text-primary hover:underline'
+                          className='text-sm font-semibold break-words hover:text-primary hover:underline'
                         >
                           {row.liveRoomTitle}
                         </Link>
@@ -412,10 +412,10 @@ export function RecoveryPage() {
                       />
                     </div>
 
-                    <p className='m-0 text-xs leading-relaxed text-muted-foreground'>
+                    <p className='m-0 text-xs leading-relaxed break-words text-muted-foreground'>
                       {row.recommendedAction}
                     </p>
-                    <div className='grid grid-cols-2 gap-2.5 rounded-lg bg-muted/40 p-3 text-xs'>
+                    <div className='grid min-w-0 grid-cols-2 gap-2.5 overflow-hidden rounded-lg bg-muted/40 p-3 text-xs'>
                       <div className='min-w-0'>
                         <div className='text-xs text-muted-foreground'>媒体状态</div>
                         <div className='mt-0.5'>
@@ -636,15 +636,18 @@ export function RecoveryPage() {
                 <EmptyState title='暂无可重试的直播间' />
               </div>
             ) : isMobile ? (
-              <div className='grid gap-3 p-4'>
+              <div className='grid min-w-0 gap-3 p-3 sm:p-4'>
                 {liveRooms.map((row) => (
-                  <article key={row.liveRoomId} className='grid gap-3 rounded-xl border bg-card p-4'>
-                    <div className='flex items-start justify-between gap-3'>
+                  <article
+                    key={row.liveRoomId}
+                    className='grid min-w-0 gap-3 overflow-hidden rounded-xl border bg-card p-3.5 sm:p-4'
+                  >
+                    <div className='flex min-w-0 items-start justify-between gap-3'>
                       <div className='min-w-0'>
                         <Link
                           to='/live-rooms'
                           search={{ q: liveRoomTitle(row) }}
-                          className='text-sm font-semibold hover:text-primary hover:underline'
+                          className='text-sm font-semibold break-words hover:text-primary hover:underline'
                         >
                           {liveRoomTitle(row)}
                         </Link>
@@ -666,7 +669,7 @@ export function RecoveryPage() {
                       </span>
                     </div>
 
-                    <div className='rounded-lg bg-muted/40 p-3 text-xs'>
+                    <div className='min-w-0 overflow-hidden rounded-lg bg-muted/40 p-3 text-xs'>
                       <div className='text-xs text-muted-foreground'>最近决策</div>
                       <div className='mt-0.5 break-words'>{autoStartDecisionSummary(row)}</div>
                       {row.lastAutoStartDecisionDetail && (
