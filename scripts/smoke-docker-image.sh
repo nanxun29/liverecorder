@@ -37,6 +37,8 @@ for attempt in $(seq 1 90); do
 done
 test "$ready" = 1
 docker exec "$APP" curl -fsS http://localhost:8080/health | grep -q '"status":"healthy"'
+docker exec "$APP" curl -fsS http://localhost:8080/api/auth/oauth/provider >/dev/null
+docker exec "$APP" curl -fsS http://localhost:8080/api/openapi/ai.json | grep -q '"openapi"'
 docker exec "$APP" curl -fsS http://localhost:8080/ | grep -qi '<!doctype html>'
 docker exec "$APP" curl -fsS http://localhost:8080/record-tasks | grep -qi '<!doctype html>'
 docker exec "$APP" ffmpeg -version >/dev/null
