@@ -80,7 +80,7 @@ function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
     <td
       data-slot='table-cell'
       className={cn(
-        'p-3 align-middle whitespace-nowrap *:[[role=checkbox]]:translate-y-0.5',
+        'p-3 align-middle *:[[role=checkbox]]:translate-y-0.5',
         className
       )}
       {...props}

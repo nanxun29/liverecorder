@@ -11,13 +11,19 @@ import { AuthLayout } from '../auth-layout'
 function readHashParams(): Record<string, string> {
   const raw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash
   const params: Record<string, string> = {}
-  for (const pair of raw.split('&')) {
-    if (!pair) continue
-    const [key, value] = pair.split('=')
-    if (!key) continue
-    params[decodeURIComponent(key)] = decodeURIComponent(value ?? '')
+  try {
+    const search = new URLSearchParams(raw)
+    search.forEach((value, key) => {
+      params[key] = value
+    })
+  } catch {
+    // Ignore malformed hash fragments.
   }
   return params
+}
+
+function sanitizeReturnUrl(value?: string) {
+  return value && value.startsWith('/') && !value.startsWith('//') ? value : ''
 }
 
 export function AuthCallbackPage({ fallbackReturnUrl = '' }: { fallbackReturnUrl?: string }) {
@@ -59,12 +65,7 @@ export function AuthCallbackPage({ fallbackReturnUrl = '' }: { fallbackReturnUrl
           )
         if (cancelled) return
         toast.success('单点登录成功')
-        const returnUrl =
-          params.returnUrl && params.returnUrl.startsWith('/')
-            ? params.returnUrl
-            : fallbackReturnUrl.startsWith('/')
-              ? fallbackReturnUrl
-              : ''
+        const returnUrl = sanitizeReturnUrl(params.returnUrl) || sanitizeReturnUrl(fallbackReturnUrl)
         if (returnUrl) {
           router.history.replace(returnUrl)
         } else {
@@ -97,7 +98,7 @@ export function AuthCallbackPage({ fallbackReturnUrl = '' }: { fallbackReturnUrl
             </div>
             <div className='flex items-center gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground'>
               <Loader2 className='size-4 animate-spin text-primary' />
-              <span>正在连接身份提供方</span>
+              <span>正在验证登录状态</span>
             </div>
           </>
         ) : (
@@ -112,7 +113,16 @@ export function AuthCallbackPage({ fallbackReturnUrl = '' }: { fallbackReturnUrl
                 <AlertDescription>{errorMessage}</AlertDescription>
               </Alert>
             )}
-            <Button className='h-10 w-full' onClick={() => void router.navigate({ to: '/login' })}>
+            <Button
+              className='h-10 w-full'
+              onClick={() =>
+                void router.navigate({
+                  to: '/login',
+                  search: { ssoError: '1' },
+                  replace: true,
+                })
+              }
+            >
               返回登录页
             </Button>
           </>

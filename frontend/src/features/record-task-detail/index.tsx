@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { AlertCircle, ArrowLeft, RefreshCw, Upload, Zap } from 'lucide-react'
+import { ArrowLeft, Loader2, RefreshCw, Upload, Zap } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useDanmakuPlayer } from '@/hooks/use-danmaku-player'
 import { DanmakuPlayer } from '@/components/player/danmaku-player'
 import { Main } from '@/components/layout/main'
 import { PageHeader } from '@/components/page-header'
+import { LoadErrorAlert } from '@/components/page-error-alert'
 import { StatusBadge } from '@/components/status-badge'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle } from '@/components/ui/card'
@@ -31,7 +31,7 @@ import {
   taskStatusLabelMap,
   uploadStatusLabelMap
 } from '@/types'
-import { formatDate, formatFileSize } from '@/lib/format'
+import { formatDate, formatDurationSeconds, formatFileSize } from '@/lib/format'
 
 const activeTaskStatuses = new Set([1, 2, 3, 7])
 
@@ -42,7 +42,7 @@ function logLevelStatus(level: number) {
 }
 
 function formatProgress(value?: number) {
-  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(0)}%` : '-'
+  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(0)}%` : '--'
 }
 
 function Info({
@@ -81,7 +81,6 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
   const {
     danmakuEvents,
     loading: danmakuLoading,
-    error: danmakuError,
     loadTaskDanmaku,
     clear: clearDanmaku
   } = useDanmakuPlayer()
@@ -217,9 +216,9 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
     }
 
     if (!danmakuLoaded) {
-      const hasEvents = await loadTaskDanmaku(id)
-      if (!hasEvents && danmakuError) {
-        toast.warning(danmakuError)
+      const res = await loadTaskDanmaku(id)
+      if (!res.ok) {
+        if (res.error) toast.warning(res.error)
         return
       }
       setDanmakuLoaded(true)
@@ -233,7 +232,7 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
 
     try {
       await submitJob(`/record-tasks/${id}/transcode`, undefined, {
-        successMessage: '手动转码已提交到后台，可在进度卡片中查看进度或取消。',
+        successMessage: '手动转码已提交，可在顶部进度栏查看进度或取消',
         onSettled: () => {
           void loadDetailAndPreview()
         }
@@ -249,7 +248,7 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
 
     try {
       await submitJob(`/record-tasks/${id}/upload`, undefined, {
-        successMessage: '上传已提交到后台，可在进度卡片中查看进度或取消。',
+        successMessage: '上传已提交，可在顶部进度栏查看进度或取消',
         onSettled: () => {
           void loadDetailAndPreview()
         }
@@ -264,7 +263,7 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
 
     try {
       await submitJob(`/record-tasks/${id}/trigger-segment-completed`, undefined, {
-        successMessage: '事件脚本已在后台执行。',
+        successMessage: '事件脚本已在后台执行',
         onSettled: () => {
           void loadDetailAndPreview()
         }
@@ -274,41 +273,51 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
     }
   }
 
+  function handleBack() {
+    if (window.history.length > 1) {
+      window.history.back()
+    } else {
+      void navigate({ to: '/record-tasks' })
+    }
+  }
+
   return (
     <Main className='space-y-6'>
       <PageHeader
         title='分片任务详情'
         actions={
           <>
-            <Button
-              variant='outline'
-              size='sm'
-              onClick={() => void navigate({ to: '/record-tasks' })}
-            >
+            <Button variant='outline' onClick={handleBack}>
               <ArrowLeft className='size-4' />
               返回
             </Button>
-            <Button variant='outline' size='sm' onClick={() => void loadDetailAndPreview()}>
-              <RefreshCw className='size-4' />
+            <Button variant='outline' disabled={loading} onClick={() => void loadDetailAndPreview()}>
+              <RefreshCw className={cn('size-4', loading && 'animate-spin')} />
               刷新
             </Button>
             {canTriggerSegmentCompleted && (
               <Button
                 variant='outline'
-                size='sm'
                 disabled={triggerEventLoading}
                 onClick={() => void triggerSegmentCompleted()}
               >
-                <Zap className='size-4' />
+                {triggerEventLoading ? (
+                  <Loader2 className='size-4 animate-spin' />
+                ) : (
+                  <Zap className='size-4' />
+                )}
                 触发完成事件
               </Button>
             )}
             <Button
-              size='sm'
               disabled={uploadLoading}
               onClick={() => void uploadTaskArtifacts()}
             >
-              <Upload className='size-4' />
+              {uploadLoading ? (
+                <Loader2 className='size-4 animate-spin' />
+              ) : (
+                <Upload className='size-4' />
+              )}
               上传文件
             </Button>
           </>
@@ -316,11 +325,11 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
       />
 
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertCircle className='size-4' />
-          <AlertTitle>加载失败</AlertTitle>
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={() => void loadDetailAndPreview()}
+          retrying={loading}
+        />
       )}
 
       {loading && !detail ? (
@@ -356,7 +365,8 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
                       disabled={danmakuLoading}
                       onClick={() => void toggleDanmaku()}
                     >
-                      {showDanmaku ? '关闭弹幕' : '弹幕回放'}
+                      {danmakuLoading && <Loader2 className='size-3.5 animate-spin' />}
+                      {danmakuLoading ? '加载弹幕中…' : showDanmaku ? '关闭弹幕' : '弹幕回放'}
                     </Button>
                   )}
                   {canManualTranscode && (
@@ -366,25 +376,22 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
                       disabled={manualTranscodeLoading}
                       onClick={() => void startManualTranscode()}
                     >
+                      {manualTranscodeLoading && <Loader2 className='size-3.5 animate-spin' />}
                       手动转码
                     </Button>
                   )}
                 </div>
               </div>
               <div className='bg-muted/20 p-3 sm:p-4'>
-                {previewLoading || danmakuLoading ? (
+                {previewLoading ? (
                   <div className='grid aspect-video min-h-[220px] place-items-center rounded-lg border border-dashed bg-card text-sm text-muted-foreground'>
                     正在准备预览资源…
                   </div>
-                ) : previewUrl && showDanmaku ? (
-                  <DanmakuPlayer videoSrc={previewUrl} danmakuEvents={danmakuEvents} />
-                ) : previewUrl && !showDanmaku ? (
-                  <video
-                    key={previewUrl}
-                    className='max-h-[560px] w-full rounded-lg bg-black shadow-sm'
-                    src={previewUrl}
-                    controls
-                    preload='metadata'
+                ) : previewUrl ? (
+                  <DanmakuPlayer
+                    videoSrc={previewUrl}
+                    danmakuEvents={danmakuEvents}
+                    showDanmaku={showDanmaku}
                   />
                 ) : (
                   <div className='grid aspect-video min-h-[220px] place-items-center rounded-lg border border-dashed bg-card px-6 text-center text-sm text-muted-foreground'>
@@ -433,7 +440,7 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
                           <TableCell className='text-xs text-muted-foreground'>{row.category}</TableCell>
                           <TableCell className='text-[13px]'>{row.message}</TableCell>
                           <TableCell className='font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground'>
-                            {row.detail || '-'}
+                            {row.detail || '--'}
                           </TableCell>
                           <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
                             {formatDate(row.createdAt)}
@@ -488,19 +495,25 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
                 <Info label='直播间' className='col-span-2'>
                   <span className='font-medium'>{detail.task.liveRoomTitle}</span>
                 </Info>
-                <Info label='会话 ID'>
-                  <span className='font-mono text-xs break-all'>{detail.task.recordSessionId}</span>
+                <Info label='所属会话'>
+                  <Link
+                    to='/record-sessions/$id'
+                    params={{ id: detail.task.recordSessionId }}
+                    className='font-mono text-xs break-all text-primary hover:underline'
+                  >
+                    {detail.task.recordSessionId}
+                  </Link>
                 </Info>
-                <Info label='Room ID'>
+                <Info label='房间号'>
                   <span className='font-mono text-xs'>{detail.task.roomId}</span>
                 </Info>
-                <Info label='清晰度'>{formatQualityLabel(detail.task.preferredQuality)}</Info>
+                <Info label='画质'>{formatQualityLabel(detail.task.preferredQuality)}</Info>
                 <Info label='输出格式'>{outputFormatLabelMap[detail.task.outputFormat]}</Info>
                 <Info label='开始时间'>{formatDate(detail.task.startedAt)}</Info>
                 <Info label='结束时间'>{formatDate(detail.task.endedAt)}</Info>
                 <Info label='输出文件' className='col-span-2'>
                   <span className='font-mono text-xs break-all text-muted-foreground'>
-                    {detail.task.outputFilePath || '-'}
+                    {detail.task.outputFilePath || '--'}
                   </span>
                 </Info>
                 <Info label='后处理状态' className='col-span-2'>
@@ -551,7 +564,7 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
                 {detail.result && (
                   <>
                     <Info label='视频大小'>{formatFileSize(detail.result.fileSizeBytes)}</Info>
-                    <Info label='录制时长'>{detail.result.durationSeconds ?? '--'}</Info>
+                    <Info label='录制时长'>{formatDurationSeconds(detail.result.durationSeconds)}</Info>
                     <Info label='弹幕事件'>{detail.result.danmakuMessageCount}</Info>
                     <Info label='最终状态'>{sessionStatusLabelMap[detail.result.finalStatus]}</Info>
                     <Info label='上传状态'>{uploadStatusLabelMap[detail.result.uploadStatus]}</Info>

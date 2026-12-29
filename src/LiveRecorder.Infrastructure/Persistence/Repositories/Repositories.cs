@@ -874,3 +874,31 @@ public sealed class UserSessionRepository : IUserSessionRepository
 
     public void Update(UserSession session) => _dbContext.UserSessions.Update(session);
 }
+
+public sealed class ApiKeyRepository : IApiKeyRepository
+{
+    private readonly LiveRecorderDbContext _dbContext;
+
+    public ApiKeyRepository(LiveRecorderDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public async Task<IReadOnlyList<ApiKey>> ListByUserIdAsync(Guid userId, CancellationToken cancellationToken = default) =>
+        await _dbContext.ApiKeys
+            .AsNoTracking()
+            .Where(item => item.UserAccountId == userId && item.RevokedAt == null)
+            .OrderByDescending(static item => item.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+    public Task<ApiKey?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+        _dbContext.ApiKeys.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+    public Task<ApiKey?> GetByKeyHashAsync(string keyHash, CancellationToken cancellationToken = default) =>
+        _dbContext.ApiKeys.FirstOrDefaultAsync(item => item.KeyHash == keyHash, cancellationToken);
+
+    public Task AddAsync(ApiKey apiKey, CancellationToken cancellationToken = default) =>
+        _dbContext.ApiKeys.AddAsync(apiKey, cancellationToken).AsTask();
+
+    public void Update(ApiKey apiKey) => _dbContext.ApiKeys.Update(apiKey);
+}

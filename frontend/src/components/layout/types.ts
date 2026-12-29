@@ -20,6 +20,7 @@ type BaseNavItem = {
 
 type NavLink = BaseNavItem & {
   url: LinkProps['to'] | (string & {})
+  activePrefixes?: string[]
   items?: never
 }
 

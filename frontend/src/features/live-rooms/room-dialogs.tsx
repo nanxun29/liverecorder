@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
+import { Info, Loader2 } from 'lucide-react'
 import apiClient from '@/api/client'
 import { useOperationsStore } from '@/stores/operations-store'
 import type { ImportLiveRoomsRequest, ImportLiveRoomsResult, LiveRoom } from '@/types'
@@ -16,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -26,7 +27,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { roomError, roomTitle } from './utils'
+import { outputFormatOptions, qualityOptions, roomError, roomTitle } from './utils'
 
 function PlatformOverrideSelect({
   value,
@@ -55,11 +56,13 @@ function PlatformOverrideSelect({
 export function CreateRoomDialog({
   open,
   onOpenChange,
-  onCreated
+  onCreated,
+  onTracked
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: () => Promise<void> | void
+  onTracked?: () => Promise<void> | void
 }) {
   const [url, setUrl] = useState('')
   const [platformOverride, setPlatformOverride] = useState('auto')
@@ -74,25 +77,39 @@ export function CreateRoomDialog({
     onOpenChange(next)
   }
 
-  const submit = async () => {
-    if (!url.trim()) {
-      toast.warning('请输入直播间链接或 roomId。')
+  const submit = async (event?: React.FormEvent) => {
+    event?.preventDefault()
+    const trimmed = url.trim()
+    if (!trimmed) {
+      toast.warning('请输入直播间链接或房间号')
       return
     }
 
     setLoading(true)
     try {
-      await apiClient.post<LiveRoom>('/live-rooms', {
-        url,
+      const response = await apiClient.post<LiveRoom | OperationJob>('/live-rooms', {
+        url: trimmed,
         platformOverride: platformOverride === 'auto' ? null : Number(platformOverride)
       })
-      toast.success('直播间已创建。')
+      if (response.status === 202 && 'kind' in response.data) {
+        useOperationsStore.getState().track(response.data, (job) => {
+          if (job.status === 'succeeded') {
+            toast.success('直播间解析完成并已添加')
+          } else if (job.status === 'failed') {
+            toast.error(job.errorMessage || '短链解析失败，请检查链接后重试')
+          }
+          void (onTracked ?? onCreated)()
+        })
+        toast.success('短链已提交后台解析，可在顶部进度栏查看')
+      } else {
+        toast.success('直播间已添加，正在后台检测状态')
+        await onCreated()
+      }
       setUrl('')
       setPlatformOverride('auto')
       onOpenChange(false)
-      await onCreated()
     } catch (error) {
-      toast.error(roomError(error, '创建直播间失败，请稍后重试。'))
+      toast.error(roomError(error, '添加直播间失败，请稍后重试'))
     } finally {
       setLoading(false)
     }
@@ -103,32 +120,38 @@ export function CreateRoomDialog({
       <DialogContent className='sm:max-w-[560px]'>
         <DialogHeader>
           <DialogTitle>新增直播间</DialogTitle>
+          <DialogDescription>输入直播间链接或房间号，系统将快速入库并在后台自动检测开播状态。</DialogDescription>
         </DialogHeader>
-        <div className='space-y-4'>
+        <form onSubmit={(event) => void submit(event)} className='space-y-4'>
           <div className='space-y-2'>
-            <Label htmlFor='create-room-url'>直播间链接 / roomId</Label>
-            <Textarea
+            <Label htmlFor='create-room-url'>直播间链接 / 房间号</Label>
+            <Input
               id='create-room-url'
-              rows={5}
               value={url}
               onChange={(event) => setUrl(event.target.value)}
-              placeholder='粘贴直播间链接或输入 roomId'
+              placeholder='粘贴直播间链接或输入房间号'
+              autoFocus
             />
           </div>
           <div className='space-y-2'>
             <Label>平台覆盖</Label>
             <PlatformOverrideSelect value={platformOverride} onChange={setPlatformOverride} />
           </div>
-        </div>
-        <DialogFooter>
-          <Button variant='outline' disabled={loading} onClick={() => handleOpenChange(false)}>
-            取消
-          </Button>
-          <Button disabled={loading} onClick={() => void submit()}>
-            {loading && <Loader2 className='animate-spin' />}
-            创建直播间
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={loading}
+              onClick={() => handleOpenChange(false)}
+            >
+              取消
+            </Button>
+            <Button type='submit' disabled={loading || !url.trim()}>
+              {loading && <Loader2 className='animate-spin' />}
+              添加直播间
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )
@@ -148,6 +171,7 @@ export function ImportRoomsDialog({
   const [detectRoomMetadata, setDetectRoomMetadata] = useState(true)
   const [detectLiveStatus, setDetectLiveStatus] = useState(true)
   const [loading, setLoading] = useState(false)
+  const [submittedJobId, setSubmittedJobId] = useState<string | null>(null)
   const [result, setResult] = useState<ImportLiveRoomsResult | null>(null)
 
   const handleOpenChange = (next: boolean) => {
@@ -157,14 +181,16 @@ export function ImportRoomsDialog({
       setPlatformOverride('auto')
       setDetectRoomMetadata(true)
       setDetectLiveStatus(true)
+      setSubmittedJobId(null)
       setResult(null)
     }
     onOpenChange(next)
   }
 
   const submit = async () => {
+    if (loading || submittedJobId) return
     if (!content.trim()) {
-      toast.warning('请输入要导入的直播间列表。')
+      toast.warning('请输入要导入的直播间列表')
       return
     }
 
@@ -178,7 +204,9 @@ export function ImportRoomsDialog({
         detectLiveStatus
       }
       const { data } = await apiClient.post<OperationJob>('/live-rooms/import', payload)
+      setSubmittedJobId(data.id)
       useOperationsStore.getState().track(data, (job) => {
+        setSubmittedJobId(null)
         const jobResult = job.result as
           | {
               successCount?: number
@@ -188,23 +216,28 @@ export function ImportRoomsDialog({
             }
           | undefined
         if (job.status === 'succeeded') {
+          const successCount = jobResult?.successCount ?? 0
+          const failedCount = jobResult?.failedCount ?? 0
           setResult({
-            totalCount: (jobResult?.successCount ?? 0) + (jobResult?.failedCount ?? 0),
-            successCount: jobResult?.successCount ?? 0,
-            failedCount: jobResult?.failedCount ?? 0,
+            totalCount: successCount + failedCount,
+            successCount,
+            failedCount,
             createdCount: jobResult?.createdCount ?? 0,
             updatedCount: jobResult?.updatedCount ?? 0,
             items: []
           })
-          toast.success(
-            `导入完成：成功 ${jobResult?.successCount ?? 0} 条，失败 ${jobResult?.failedCount ?? 0} 条。`
-          )
+          const summary = `导入完成：成功 ${successCount} 条，失败 ${failedCount} 条`
+          if (failedCount > 0) {
+            toast.warning(summary)
+          } else {
+            toast.success(summary)
+          }
         }
         void onTracked()
       })
-      toast.success('导入已提交到后台，可在任务进度卡片中查看或取消。')
+      toast.success('导入已提交到后台，可在顶部进度栏查看或取消')
     } catch (error) {
-      toast.error(roomError(error, '提交导入任务失败，请稍后重试。'))
+      toast.error(roomError(error, '提交导入任务失败，请稍后重试'))
     } finally {
       setLoading(false)
     }
@@ -212,21 +245,25 @@ export function ImportRoomsDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className='max-h-[90svh] overflow-y-auto sm:max-w-[720px]'>
-        <DialogHeader>
+      <DialogContent className='flex max-h-[90svh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[720px]'>
+        <DialogHeader className='shrink-0 border-b px-6 py-4'>
           <DialogTitle>批量导入直播间</DialogTitle>
+          <DialogDescription>每行一条直播间链接，可选附带备注信息。</DialogDescription>
         </DialogHeader>
 
-        <div className='space-y-4'>
+        <div className='flex-1 space-y-4 overflow-y-auto px-6 py-4'>
           <div className='space-y-2'>
             <Label htmlFor='import-room-content'>直播间列表</Label>
             <Textarea
               id='import-room-content'
-              rows={10}
+              rows={9}
               value={content}
-              onChange={(event) => setContent(event.target.value)}
+              onChange={(event) => {
+                setContent(event.target.value)
+                if (submittedJobId) setSubmittedJobId(null)
+              }}
               placeholder={
-                'https://live.douyin.com/845878323112,主播: 熊宇一\nhttps://www.twitch.tv/example_channel\nhttps://www.youtube.com/watch?v=example12345'
+                'https://live.douyin.com/845878323112,主播: 示例\nhttps://www.twitch.tv/example_channel\nhttps://www.youtube.com/watch?v=example12345'
               }
             />
           </div>
@@ -258,7 +295,8 @@ export function ImportRoomsDialog({
           </div>
 
           {result && (
-            <Alert>
+            <Alert variant={result.failedCount > 0 ? 'warning' : 'success'}>
+              <Info />
               <AlertTitle>导入结果</AlertTitle>
               <AlertDescription>
                 共 {result.totalCount} 条，成功 {result.successCount} 条，新增 {result.createdCount}{' '}
@@ -268,13 +306,16 @@ export function ImportRoomsDialog({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className='shrink-0 border-t px-6 py-3.5'>
           <Button variant='outline' disabled={loading} onClick={() => handleOpenChange(false)}>
             关闭
           </Button>
-          <Button disabled={loading || !content.trim()} onClick={() => void submit()}>
+          <Button
+            disabled={loading || Boolean(submittedJobId) || !content.trim()}
+            onClick={() => void submit()}
+          >
             {loading && <Loader2 className='animate-spin' />}
-            开始导入
+            {submittedJobId ? '导入中…' : '开始导入'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -285,11 +326,13 @@ export function ImportRoomsDialog({
 export function StartRecordingDialog({
   open,
   onOpenChange,
-  room
+  room,
+  onStarted
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   room: LiveRoom | null
+  onStarted?: () => Promise<void> | void
 }) {
   const [preferredQuality, setPreferredQuality] = useState('origin')
   const [outputFormat, setOutputFormat] = useState('0')
@@ -302,6 +345,11 @@ export function StartRecordingDialog({
     }
   }, [room])
 
+  const handleOpenChange = (next: boolean) => {
+    if (!next && loading) return
+    onOpenChange(next)
+  }
+
   const submit = async () => {
     if (!room) return
     setLoading(true)
@@ -311,17 +359,18 @@ export function StartRecordingDialog({
         preferredQuality,
         outputFormat: Number(outputFormat)
       })
-      toast.success('录制任务已启动。')
+      toast.success('录制任务已启动')
       onOpenChange(false)
+      await onStarted?.()
     } catch (error) {
-      toast.error(roomError(error, '启动录制失败，请稍后重试。'))
+      toast.error(roomError(error, '启动录制失败，请稍后重试'))
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className='sm:max-w-[460px]'>
         <DialogHeader>
           <DialogTitle>启动录制任务</DialogTitle>
@@ -329,15 +378,15 @@ export function StartRecordingDialog({
         </DialogHeader>
         <div className='space-y-4'>
           <div className='space-y-2'>
-            <Label>清晰度</Label>
+            <Label>画质</Label>
             <Select value={preferredQuality} onValueChange={setPreferredQuality}>
               <SelectTrigger className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {['原画', '超清', '高清', '标清'].map((label, index) => (
-                  <SelectItem key={label} value={['origin', 'FULL_HD', 'HD', 'SD'][index]}>
-                    {label}
+                {qualityOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -350,14 +399,17 @@ export function StartRecordingDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value='0'>MP4</SelectItem>
-                <SelectItem value='1'>TS</SelectItem>
+                {outputFormatOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
         </div>
         <DialogFooter>
-          <Button variant='outline' disabled={loading} onClick={() => onOpenChange(false)}>
+          <Button variant='outline' disabled={loading} onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button disabled={loading} onClick={() => void submit()}>

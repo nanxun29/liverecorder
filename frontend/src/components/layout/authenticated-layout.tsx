@@ -40,6 +40,7 @@ export function AuthenticatedLayout() {
             className={cn(
               '@container/content',
               'bg-background',
+              'md:peer-data-[variant=inset]:border md:peer-data-[variant=inset]:border-border/70',
               'has-data-[layout=fixed]:h-svh',
               'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100svh-(var(--spacing)*4))]'
             )}
@@ -48,9 +49,12 @@ export function AuthenticatedLayout() {
               <Search placeholder='搜索页面或命令…' className='sm:w-64 lg:w-72' />
               <div className='ms-auto flex items-center gap-0.5 sm:gap-1.5'>
                 <ThemeSwitch />
-                <ConfigDrawer />
-                <span className='mx-1 hidden h-5 w-px bg-border sm:block' />
-                <ProfileDropdown />
+                <div className='hidden min-[769px]:block'>
+                  <ConfigDrawer />
+                </div>
+                <div className='min-[769px]:hidden'>
+                  <ProfileDropdown />
+                </div>
               </div>
             </Header>
             <GlobalStatusBanners />

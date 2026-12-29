@@ -48,7 +48,6 @@ interface AuthState {
     rememberMe: boolean
   ) => Promise<LoginResponse>;
   fetchCurrentUser: () => Promise<AuthenticatedUser>;
-  restoreWhileOffline: () => void;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
 }
@@ -85,38 +84,26 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     storage.setItem(TOKEN_STORAGE_KEY, accessToken);
     set({ token: accessToken });
 
-    const profile = await get().fetchCurrentUser();
-    const session: LoginResponse = {
-      token: accessToken,
-      expiresAt,
-      user: profile
-    };
-    persistSession(session, rememberMe);
-    set({ token: session.token, user: session.user });
-    return session;
+    try {
+      const profile = await get().fetchCurrentUser();
+      const session: LoginResponse = {
+        token: accessToken,
+        expiresAt,
+        user: profile
+      };
+      persistSession(session, rememberMe);
+      set({ token: session.token, user: session.user });
+      return session;
+    } catch (error) {
+      get().clearSession();
+      throw error;
+    }
   },
 
   fetchCurrentUser: async () => {
     const { data } = await apiClient.get<AuthenticatedUser>("/auth/me");
     set({ user: data });
     return data;
-  },
-
-  restoreWhileOffline: () => {
-    const storedToken = readStoredValue(TOKEN_STORAGE_KEY) ?? "";
-    const rawUser = readStoredValue(USER_STORAGE_KEY);
-    set({ token: storedToken });
-    if (!rawUser) {
-      return;
-    }
-
-    try {
-      set({ user: JSON.parse(rawUser) as AuthenticatedUser });
-    } catch {
-      // Corrupted storage must not break app start.
-      clearStoredSession();
-      set({ token: "", user: null });
-    }
   },
 
   logout: async () => {

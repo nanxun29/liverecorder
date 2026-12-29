@@ -15,6 +15,7 @@ public sealed class UploadQueueController : ControllerBase
         _queue = queue;
     }
 
+    /// <summary>验证 OpenList 连接状态并立即恢复已暂停的上传队列。</summary>
     [HttpPost("openlist/resume")]
     public async Task<ActionResult<UploadQueueHealthDto>> ResumeOpenList(CancellationToken cancellationToken)
     {

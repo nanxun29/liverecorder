@@ -29,29 +29,28 @@ function joinApiUrl(path: string) {
 
 function getStatusFallbackMessage(status?: number) {
   switch (status) {
-    case 400:
-      return "请求参数有误，请检查后重试。";
     case 401:
       return "登录状态已失效，请重新登录。";
     case 403:
       return "当前没有权限执行该操作。";
     case 404:
-      return "请求的接口不存在，请确认前后端版本一致。";
+      return "请求的资源或服务暂不可用，请刷新后重试。";
     case 409:
-      return "请求发生冲突，请刷新后重试。";
-    case 422:
-      return "提交的数据格式不正确，请检查后重试。";
-    case 500:
-      return "后端服务发生内部错误（500），请查看后端日志。";
+      return "操作发生冲突，请刷新当前状态后重试。";
     case 502:
     case 503:
     case 504:
       return "后端服务暂时不可用，请稍后重试。";
     default:
       return status && status >= 500
-        ? `后端服务发生异常（${status}），请查看后端日志。`
-        : "请求失败，请稍后重试。";
+        ? "服务处理异常，请稍后重试或查看系统日志。"
+        : "";
   }
+}
+
+function isHtmlPayload(value: string) {
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || /<\/(html|body|head)>/i.test(trimmed);
 }
 
 export function isBackendUnavailableError(error: unknown) {
@@ -93,7 +92,7 @@ export function getCancelledMessage() {
 }
 
 export function getTimeoutMessage() {
-  return "请求超时：后端可能在处理耗时较长，请稍后重试或改用后台任务。";
+  return "请求超时，服务处理耗时较长，请稍后刷新查看状态。";
 }
 
 export interface RequestExtras {
@@ -118,7 +117,7 @@ export function requestOptions(extras?: RequestExtras): { signal?: AbortSignal; 
 }
 
 export function getBackendUnavailableMessage() {
-  return "无法连接后端服务，请确认后端已启动后再重试。";
+  return "无法连接后端服务，请确认服务已启动后再重试。";
 }
 
 export function buildApiUrl(
@@ -140,7 +139,9 @@ export function buildApiUrl(
   return url.toString();
 }
 
-export function getApiErrorMessage(error: unknown, fallback = "请求失败，请稍后重试。") {
+const DEFAULT_FALLBACK_MESSAGE = "请求失败，请稍后重试。";
+
+export function getApiErrorMessage(error: unknown, fallback = DEFAULT_FALLBACK_MESSAGE) {
   if (isRequestCancelled(error)) {
     return getCancelledMessage();
   }
@@ -153,6 +154,8 @@ export function getApiErrorMessage(error: unknown, fallback = "请求失败，�
     return getBackendUnavailableMessage();
   }
 
+  const hasCustomFallback = fallback !== DEFAULT_FALLBACK_MESSAGE;
+
   if (axios.isAxiosError(error)) {
     const status = error.response?.status;
     const responseData = error.response?.data as
@@ -160,14 +163,23 @@ export function getApiErrorMessage(error: unknown, fallback = "请求失败，�
       | string
       | undefined;
 
-    if (typeof responseData === "string" && responseData.trim().length > 0 && !isDefaultAxiosMessage(responseData)) {
-      return responseData;
+    if (
+      typeof responseData === "string" &&
+      responseData.trim().length > 0 &&
+      !isDefaultAxiosMessage(responseData) &&
+      !isHtmlPayload(responseData)
+    ) {
+      return responseData.trim();
     }
 
     if (responseData && typeof responseData === "object") {
       const candidates = [responseData.message, responseData.title, responseData.detail, responseData.error];
       const responseMessage = candidates.find(
-        (item): item is string => typeof item === "string" && item.trim().length > 0 && !isDefaultAxiosMessage(item)
+        (item): item is string =>
+          typeof item === "string" &&
+          item.trim().length > 0 &&
+          !isDefaultAxiosMessage(item) &&
+          !isHtmlPayload(item)
       );
 
       if (responseMessage) {
@@ -177,6 +189,10 @@ export function getApiErrorMessage(error: unknown, fallback = "请求失败，�
 
     if (typeof error.message === "string" && error.message.trim().length > 0 && !isDefaultAxiosMessage(error.message)) {
       return error.message;
+    }
+
+    if (hasCustomFallback && status && status >= 400 && status < 500) {
+      return fallback;
     }
 
     return getStatusFallbackMessage(status) || fallback;

@@ -21,10 +21,10 @@ export function useJobSubmission() {
     try {
       const { data } = await apiClient.post<OperationJob>(path, body);
       useOperationsStore.getState().track(data, options?.onSettled);
-      toast.success(options?.successMessage ?? "已提交后台任务，可在进度卡片中查看或取消。");
+      toast.success(options?.successMessage ?? "已提交后台任务，可在顶部进度栏查看或取消");
       return data;
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "提交后台任务失败，请稍后重试。"));
+      toast.error(getApiErrorMessage(error, "提交后台任务失败，请稍后重试"));
       return null;
     }
   }

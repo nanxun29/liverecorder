@@ -35,6 +35,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
 
     public DbSet<UserSession> UserSessions => Set<UserSession>();
 
+    public DbSet<ApiKey> ApiKeys => Set<ApiKey>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<LiveRoom>(builder =>
@@ -240,6 +242,24 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.HasKey(static x => x.Id);
             builder.Property(static x => x.Token).HasMaxLength(128);
             builder.HasIndex(static x => x.Token).IsUnique();
+            builder.HasOne(static x => x.UserAccount)
+                .WithMany()
+                .HasForeignKey(static x => x.UserAccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ApiKey>(builder =>
+        {
+            builder.ToTable("ApiKeys");
+            builder.HasKey(static x => x.Id);
+            builder.Property(static x => x.Name).HasMaxLength(128);
+            builder.Property(static x => x.KeyPrefix).HasMaxLength(32);
+            builder.Property(static x => x.KeyHash).HasMaxLength(64);
+            builder.Property(static x => x.Scope).HasConversion<int>();
+            builder.Property(static x => x.IsEnabled).HasDefaultValue(true);
+            builder.Property(static x => x.LastUsedIp).HasMaxLength(64);
+            builder.HasIndex(static x => x.KeyHash).IsUnique();
+            builder.HasIndex(static x => x.UserAccountId);
             builder.HasOne(static x => x.UserAccount)
                 .WithMany()
                 .HasForeignKey(static x => x.UserAccountId)

@@ -19,6 +19,8 @@ artifacts/
 data/
 !mobile/lib/features/live_recorder/data/
 !mobile/lib/features/live_recorder/data/**
+!frontend/src/components/layout/data/
+!frontend/src/components/layout/data/**
 records/
 docker-data/
 src/LiveRecorder.WebApi/data/

@@ -4,6 +4,7 @@ import { LiveRoomsPage } from '@/features/live-rooms'
 
 const searchSchema = z.object({
   action: z.string().optional(),
+  q: z.string().optional(),
 })
 
 export const Route = createFileRoute('/_authenticated/live-rooms')({

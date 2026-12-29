@@ -40,6 +40,7 @@ public sealed class LiveRoomService
     private readonly RecordService _recordService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ISystemLogService _systemLogService;
+    private readonly ILiveRoomPollingSignal? _liveRoomPollingSignal;
 
     public LiveRoomService(
         ILiveRoomRepository liveRoomRepository,
@@ -51,7 +52,8 @@ public sealed class LiveRoomService
         StoppedOrphanRecordSessionCleanupService stoppedOrphanRecordSessionCleanupService,
         RecordService recordService,
         IUnitOfWork unitOfWork,
-        ISystemLogService systemLogService)
+        ISystemLogService systemLogService,
+        ILiveRoomPollingSignal? liveRoomPollingSignal = null)
     {
         _liveRoomRepository = liveRoomRepository;
         _recordSessionRepository = recordSessionRepository;
@@ -63,6 +65,7 @@ public sealed class LiveRoomService
         _recordService = recordService;
         _unitOfWork = unitOfWork;
         _systemLogService = systemLogService;
+        _liveRoomPollingSignal = liveRoomPollingSignal;
     }
 
     public async Task<IReadOnlyList<LiveRoomDto>> ListAsync(CancellationToken cancellationToken = default)
@@ -92,15 +95,42 @@ public sealed class LiveRoomService
         return Map(room, effectiveSettings, hasActiveSession);
     }
 
+    public bool TryParseRoomLocally(string? rawInput, LivePlatformType? platformOverride, out ParsedLiveRoom? parsedRoom)
+    {
+        parsedRoom = null;
+        if (string.IsNullOrWhiteSpace(rawInput))
+        {
+            return false;
+        }
+
+        try
+        {
+            parsedRoom = ParseRoomLocally(rawInput.Trim(), platformOverride);
+            return true;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     public async Task<LiveRoomDto> CreateAsync(CreateLiveRoomRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var detectImmediately = request.DetectImmediately;
         var (liveRoom, effectiveSettings, _) = await CreateOrUpdateAsync(
             request.Url,
             request.PlatformOverride,
             request.AnchorName,
+            detectRoomMetadata: detectImmediately,
+            detectLiveStatus: detectImmediately,
             cancellationToken: cancellationToken);
+
+        if (!detectImmediately)
+        {
+            _liveRoomPollingSignal?.RequestImmediatePoll(liveRoom.Id, TimeSpan.Zero);
+        }
 
         var hasActiveSession = await _recordSessionRepository.GetActiveByLiveRoomIdAsync(liveRoom.Id, cancellationToken) is not null;
         return Map(liveRoom, effectiveSettings, hasActiveSession);
@@ -515,17 +545,47 @@ public sealed class LiveRoomService
         return BuildBatchResult(request.LiveRoomIds.Count, results);
     }
 
+    private static readonly string[] OpaqueShortLinkHosts =
+    [
+        "v.douyin.com",
+        "b23.tv",
+        "xhslink.com",
+        "v.kuaishou.com",
+        "vm.tiktok.com",
+        "vt.tiktok.com",
+        "t.co",
+        "bit.ly"
+    ];
+
+    private static bool IsOpaqueShortLink(string input)
+    {
+        if (!Uri.TryCreate(input.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return OpaqueShortLinkHosts.Any(host =>
+            uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase) ||
+            uri.Host.EndsWith("." + host, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static ParsedLiveRoom ParseRoomLocally(string input, LivePlatformType? platformOverride)
     {
+        if (IsOpaqueShortLink(input))
+        {
+            throw new InvalidOperationException(
+                "Short link requires online resolution before adding.");
+        }
+
         var platform = ResolvePlatformForLocalImport(input, platformOverride);
         return platform switch
         {
-            LivePlatformType.Douyin => ParseDouyinRoomLocally(input),
+            LivePlatformType.Douyin => ParseDouyinRoomLocally(input, platformOverride == LivePlatformType.Douyin),
             LivePlatformType.Bilibili => ParseBilibiliRoomLocally(input),
             LivePlatformType.Huya => ParsePathRoomLocally(input, platform, "https://www.huya.com/"),
             LivePlatformType.Douyu => ParsePathRoomLocally(input, platform, "https://www.douyu.com/"),
             LivePlatformType.Kuaishou => ParsePathRoomLocally(input, platform, "https://live.kuaishou.com/"),
-            LivePlatformType.TikTok => ParseTikTokRoomLocally(input),
+            LivePlatformType.TikTok => ParseTikTokRoomLocally(input, platformOverride == LivePlatformType.TikTok),
             LivePlatformType.Xiaohongshu => ParsePathRoomLocally(input, platform, "https://www.xiaohongshu.com/"),
             LivePlatformType.YouTube => ParseYouTubeRoomLocally(input),
             LivePlatformType.Twitch => ParseTwitchRoomLocally(input),
@@ -605,9 +665,18 @@ public sealed class LiveRoomService
             "Unable to infer the platform without detection. Please specify a platform override or keep detection enabled.");
     }
 
-    private static ParsedLiveRoom ParseDouyinRoomLocally(string input)
+    private static ParsedLiveRoom ParseDouyinRoomLocally(string input, bool allowDirectShortNumericId = false)
     {
-        var roomId = ExtractDouyinRoomId(input);
+        var trimmed = input.Trim();
+        var roomId = ExtractDouyinRoomId(trimmed);
+        if (string.IsNullOrWhiteSpace(roomId) &&
+            allowDirectShortNumericId &&
+            trimmed.Length >= 4 &&
+            trimmed.All(char.IsDigit))
+        {
+            roomId = trimmed;
+        }
+
         if (string.IsNullOrWhiteSpace(roomId))
         {
             throw new InvalidOperationException(
@@ -617,7 +686,7 @@ public sealed class LiveRoomService
         return new ParsedLiveRoom(
             LivePlatformType.Douyin,
             roomId,
-            input.Trim(),
+            trimmed,
             $"https://live.douyin.com/{roomId}");
     }
 
@@ -652,20 +721,30 @@ public sealed class LiveRoomService
             $"{rootUrl.TrimEnd('/')}/{roomId}");
     }
 
-    private static ParsedLiveRoom ParseTikTokRoomLocally(string input)
+    private static ParsedLiveRoom ParseTikTokRoomLocally(string input, bool allowBareHandle = false)
     {
-        var match = TikTokHandleRegex.Match(input.Trim());
-        if (!match.Success)
+        var trimmed = input.Trim();
+        var match = TikTokHandleRegex.Match(trimmed);
+        string? handle = match.Success ? match.Groups["handle"].Value : null;
+        if (string.IsNullOrWhiteSpace(handle) &&
+            allowBareHandle &&
+            !trimmed.Contains('/', StringComparison.Ordinal) &&
+            !trimmed.Contains(':', StringComparison.Ordinal) &&
+            trimmed.Length >= 2)
+        {
+            handle = trimmed.TrimStart('@');
+        }
+
+        if (string.IsNullOrWhiteSpace(handle))
         {
             throw new InvalidOperationException(
                 "Unable to extract the TikTok handle locally. Please keep detection enabled for this link.");
         }
 
-        var handle = match.Groups["handle"].Value;
         return new ParsedLiveRoom(
             LivePlatformType.TikTok,
             handle,
-            input.Trim(),
+            trimmed,
             $"https://www.tiktok.com/@{handle}/live");
     }
 

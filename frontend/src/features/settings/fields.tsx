@@ -1,6 +1,8 @@
-import { type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { AlertTriangle, Check, CheckCircle2, Copy, XCircle } from 'lucide-react'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 export function Field({
@@ -45,8 +47,8 @@ export function SwitchField({
   return (
     <Label
       className={cn(
-        'flex min-h-9 cursor-pointer items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2 font-normal',
-        disabled && 'cursor-not-allowed opacity-60',
+        'flex min-h-9 cursor-pointer items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2 font-normal transition-colors',
+        disabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-muted/40',
         className
       )}
     >
@@ -57,16 +59,49 @@ export function SwitchField({
 }
 
 export function TokenChips({ tokens }: { tokens: string[] }) {
+  const [copiedToken, setCopiedToken] = useState<string | null>(null)
+
+  const handleCopy = async (token: string) => {
+    try {
+      await navigator.clipboard.writeText(token)
+      setCopiedToken(token)
+      window.setTimeout(() => {
+        setCopiedToken((prev) => (prev === token ? null : prev))
+      }, 1500)
+    } catch {
+      // Clipboard may be unavailable in insecure contexts.
+    }
+  }
+
   return (
     <div className='flex flex-wrap gap-1.5'>
-      {tokens.map((token) => (
-        <span
-          key={token}
-          className='rounded-md border bg-muted/60 px-2 py-0.5 font-mono text-xs text-muted-foreground'
-        >
-          {token}
-        </span>
-      ))}
+      {tokens.map((token) => {
+        const isCopied = copiedToken === token
+        return (
+          <Tooltip key={token}>
+            <TooltipTrigger asChild>
+              <button
+                type='button'
+                onClick={() => void handleCopy(token)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md border bg-muted/60 px-2 py-0.5 font-mono text-xs transition-colors',
+                  isCopied
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'text-muted-foreground hover:border-foreground/30 hover:bg-accent hover:text-foreground'
+                )}
+              >
+                <span>{token}</span>
+                {isCopied ? (
+                  <Check className='size-3 shrink-0' />
+                ) : (
+                  <Copy className='size-3 shrink-0 opacity-60' />
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{isCopied ? '已复制' : '点击复制变量'}</TooltipContent>
+          </Tooltip>
+        )
+      })}
     </div>
   )
 }
@@ -76,21 +111,31 @@ export function TestResultBox({
   title,
   children
 }: {
-  tone: 'success' | 'warning'
+  tone: 'success' | 'warning' | 'error'
   title: ReactNode
   children?: ReactNode
 }) {
+  const Icon =
+    tone === 'success' ? CheckCircle2 : tone === 'error' ? XCircle : AlertTriangle
+  const toneClass =
+    tone === 'success'
+      ? 'border-l-emerald-500 [&_.result-icon]:text-emerald-600 dark:[&_.result-icon]:text-emerald-400'
+      : tone === 'error'
+        ? 'border-l-destructive [&_.result-icon]:text-destructive'
+        : 'border-l-amber-500 [&_.result-icon]:text-amber-600 dark:[&_.result-icon]:text-amber-400'
+
   return (
     <div
       className={cn(
-        'grid gap-1.5 rounded-lg border px-3.5 py-3 text-[13px]',
-        tone === 'success'
-          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-          : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+        'grid gap-1.5 rounded-lg border border-l-[3px] bg-card px-3.5 py-3 text-[13px] text-foreground',
+        toneClass
       )}
     >
-      <div className='font-semibold'>{title}</div>
-      {children}
+      <div className='flex items-start gap-2 font-semibold'>
+        <Icon className='result-icon mt-0.5 size-4 shrink-0' />
+        <span className='min-w-0 break-words'>{title}</span>
+      </div>
+      {children && <div className='grid gap-1.5 ps-6 text-muted-foreground'>{children}</div>}
     </div>
   )
 }

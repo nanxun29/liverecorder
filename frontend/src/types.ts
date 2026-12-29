@@ -631,17 +631,17 @@ export interface PlatformOption {
 }
 
 export const platformOptionList: PlatformOption[] = [
-  { key: "douyin", value: 1, label: "Douyin" },
-  { key: "bilibili", value: 2, label: "Bilibili" },
-  { key: "huya", value: 3, label: "Huya" },
-  { key: "douyu", value: 4, label: "Douyu" },
-  { key: "kuaishou", value: 5, label: "Kuaishou" },
+  { key: "douyin", value: 1, label: "抖音" },
+  { key: "bilibili", value: 2, label: "哔哩哔哩" },
+  { key: "huya", value: 3, label: "虎牙" },
+  { key: "douyu", value: 4, label: "斗鱼" },
+  { key: "kuaishou", value: 5, label: "快手" },
   { key: "tiktok", value: 6, label: "TikTok" },
-  { key: "xiaohongshu", value: 7, label: "Xiaohongshu" },
+  { key: "xiaohongshu", value: 7, label: "小红书" },
   { key: "youtube", value: 8, label: "YouTube" },
   { key: "twitch", value: 9, label: "Twitch" },
   { key: "pandatv", value: 10, label: "PandaTV" },
-  { key: "migu", value: 11, label: "Migu" }
+  { key: "migu", value: 11, label: "咪咕" }
 ];
 
 export function createDefaultPlatformRequestSettingsMap(): Record<string, PlatformRequestSettings> {
@@ -878,7 +878,7 @@ export interface TranscodeMediaFileResult {
 export const availabilityLabelMap: Record<number, string> = {
   0: "未知",
   1: "未开播",
-  2: "开播中"
+  2: "直播中"
 };
 
 export const currentRecordingStateLabelMap: Record<number, string> = {
@@ -923,13 +923,6 @@ export const recordingTemplateLabelMap: Record<number, string> = {
   2: "归档 TS"
 };
 
-export const qualityLabelMap: Record<string, string> = {
-  origin: "原画",
-  FULL_HD: "超清",
-  HD: "高清",
-  SD: "标清"
-};
-
 export const qualityDisplayLabelMap: Record<string, string> = {
   origin: "原画",
   FULL_HD: "超清",
@@ -946,7 +939,7 @@ export const qualityOptionList = [
 
 export function formatQualityLabel(value?: string | null) {
   if (!value) {
-    return "-";
+    return "--";
   }
 
   return qualityDisplayLabelMap[value] ?? value;
@@ -954,19 +947,19 @@ export function formatQualityLabel(value?: string | null) {
 
 export const autoStartDecisionLabelMap: Record<string, string> = {
   started: "已启动",
-  skipped_disabled: "已禁用",
+  skipped_disabled: "已停用",
   skipped_storage: "存储不足",
   skipped_active_session: "已有活动会话",
   skipped_offline: "房间未开播",
   skipped_debounce: "触发防抖中",
   failed_startup: "启动失败",
-  poll_failed_transient: "轮询临时失败",
-  poll_failed: "轮询失败"
+  poll_failed_transient: "巡检临时失败",
+  poll_failed: "巡检失败"
 };
 
 export const autoStartDecisionSummaryMap: Record<string, string> = {
   started: "自动开录已成功启动。",
-  skipped_disabled: "直播间已禁用，本次自动开录已跳过。",
+  skipped_disabled: "直播间已停用，本次自动开录已跳过。",
   skipped_storage: "存储空间不满足录制要求，本次自动开录已跳过。",
   skipped_active_session: "已有活动录制会话，本次自动开录已跳过。",
   skipped_offline: "直播间当前未开播，本次自动开录已跳过。",
@@ -982,28 +975,21 @@ export function formatAutoStartDecisionSummary(code?: string, fallback?: string)
 
 export const platformLabelMap: Record<number, string> = {
   0: "未知",
-  1: "Douyin",
-  2: "Bilibili",
-  3: "Huya",
-  4: "Douyu",
-  5: "Kuaishou",
+  1: "抖音",
+  2: "哔哩哔哩",
+  3: "虎牙",
+  4: "斗鱼",
+  5: "快手",
   6: "TikTok",
-  7: "Xiaohongshu",
+  7: "小红书",
   8: "YouTube",
   9: "Twitch",
   10: "PandaTV",
-  11: "Migu"
-};
-
-export const uploadTargetLabelMap: Record<number, string> = {
-  0: "不上传",
-  1: "WebDAV",
-  2: "S3",
-  3: "OpenList"
+  11: "咪咕"
 };
 
 export const uploadStatusLabelMap: Record<number, string> = {
-  0: "未上传",
+  0: "待上传",
   1: "已上传",
   2: "上传失败",
   3: "上传中",
@@ -1145,4 +1131,42 @@ export interface BandwidthPoint {
   timestamp: string;
   bytesDownloaded: number;
   bitrateKbps?: number;
+}
+
+// API Keys (third-party AI & automation access)
+export type ApiKeyScope = 1 | 2 | 3;
+
+export const apiKeyScopeLabelMap: Record<ApiKeyScope, string> = {
+  1: "只读",
+  2: "操作",
+  3: "管理员"
+};
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scope: ApiKeyScope;
+  isEnabled: boolean;
+  expiresAt?: string | null;
+  lastUsedAt?: string | null;
+  lastUsedIp?: string | null;
+  createdAt: string;
+}
+
+export interface CreateApiKeyRequest {
+  name: string;
+  scope: ApiKeyScope;
+  expiresInDays?: number | null;
+}
+
+export interface CreateApiKeyResponse {
+  apiKey: ApiKeyItem;
+  plaintextKey: string;
+}
+
+export interface UpdateApiKeyRequest {
+  name?: string;
+  scope?: ApiKeyScope;
+  isEnabled?: boolean;
 }

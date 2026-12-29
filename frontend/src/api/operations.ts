@@ -61,6 +61,28 @@ export const operationJobStatusLabels: Record<string, string> = {
   cancelled: "已取消"
 };
 
+export const operationJobKindLabels: Record<string, string> = {
+  "liveRooms.create": "解析并添加直播间",
+  "liveRooms.import": "批量导入直播间",
+  "recordTasks.delete": "清理录制分片",
+  "recordTasks.deleteMissingFiles": "清理无文件分片",
+  "recordTasks.transcode": "手动转码 MP4",
+  "recordTasks.eventScript": "触发完成事件脚本",
+  "recovery.retryLiveRooms": "重试异常直播间开录",
+  "recovery.resumeFinalizations": "批量恢复转码任务",
+  "recovery.resumeFinalization": "恢复单条转码任务",
+  "recovery.repairArtifact": "非破坏修复录制产物",
+  "media.transcodeFile": "单文件转码 MP4",
+  "upload.session": "上传录制会话",
+  "upload.task": "上传录制分片",
+  "upload.retryMatching": "批量重试上传任务",
+  "reports.dailyPush": "推送回顾日报"
+};
+
+export function getOperationJobTitle(job: Pick<OperationJob, "kind">) {
+  return operationJobKindLabels[job.kind] ?? "后台任务";
+}
+
 export function isTerminalStatus(status: string) {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }

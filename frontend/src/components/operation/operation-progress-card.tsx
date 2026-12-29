@@ -1,5 +1,10 @@
 import { AlertTriangle, Ban, CheckCircle2, Info, XCircle } from 'lucide-react'
-import { isTerminalStatus, operationJobStatusLabels, type OperationJob } from '@/api/operations'
+import {
+  getOperationJobTitle,
+  isTerminalStatus,
+  operationJobStatusLabels,
+  type OperationJob,
+} from '@/api/operations'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -69,7 +74,9 @@ export function OperationProgressCard({
                 isActive && 'text-sky-600 dark:text-sky-400'
               )}
             />
-            <span className='truncate text-sm font-semibold'>{title ?? job.kind}</span>
+            <span className='truncate text-sm font-semibold'>
+              {title ?? getOperationJobTitle(job)}
+            </span>
             <Badge variant='secondary' className='shrink-0'>
               {isCancelling ? '正在取消…' : statusLabel}
             </Badge>
@@ -99,9 +106,10 @@ export function OperationProgressCard({
             <div
               className={cn(
                 'h-full rounded-full transition-all',
-                isCancelling ? 'bg-amber-500' : 'bg-primary'
+                isCancelling ? 'bg-amber-500' : 'bg-primary',
+                !hasDeterminateProgress && 'animate-pulse'
               )}
-              style={{ width: hasDeterminateProgress ? `${percentage}%` : '35%' }}
+              style={{ width: hasDeterminateProgress ? `${percentage}%` : '45%' }}
             />
           </div>
         )}

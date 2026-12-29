@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -11,8 +10,11 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
-  Search,
+  SlidersHorizontal,
+  Trash2,
   Upload,
+  Video,
+  X,
 } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/api/client'
 import { isTerminalStatus } from '@/api/operations'
@@ -31,12 +33,15 @@ import { useOperationsStore } from '@/stores/operations-store'
 import { Main } from '@/components/layout/main'
 import { MetricChips, PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/empty-state'
+import { LoadErrorAlert } from '@/components/page-error-alert'
+import { PaginationBar } from '@/components/pagination-bar'
 import { PlatformMark } from '@/components/platform-mark'
+import { SearchInput } from '@/components/search-input'
 import { StatusBadge } from '@/components/status-badge'
 import { OperationProgressCard } from '@/components/operation/operation-progress-card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -47,7 +52,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -73,13 +77,15 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { formatDate, getFirstGrapheme } from '@/lib/format'
 import {
   CreateRoomDialog,
   ImportRoomsDialog,
   StartRecordingDialog
 } from './room-dialogs'
 import { RoomSettingsDialog } from './room-settings-dialog'
-import { formatDate, formatPollingInterval, roomTitle } from './utils'
+import { formatPollingInterval, roomTitle } from './utils'
 
 const AUTO_REFRESH_INTERVAL_MS = 15000
 const MOBILE_PAGE_SIZE = 8
@@ -101,7 +107,7 @@ function RoomAvatar({ room, size = 40 }: { room: LiveRoom; size?: number }) {
   const [failedUrl, setFailedUrl] = useState('')
   const url = room.avatarUrl || room.coverUrl || ''
   const source = room.anchorName?.trim() || room.title?.trim() || room.roomId
-  const initial = source.slice(0, 1).toUpperCase()
+  const initial = getFirstGrapheme(source, '播').toUpperCase()
   const showImage = Boolean(url) && failedUrl !== url
 
   return (
@@ -120,22 +126,84 @@ function RoomAvatar({ room, size = 40 }: { room: LiveRoom; size?: number }) {
   )
 }
 
-function RoomBadges({ room }: { room: LiveRoom }) {
-  return (
-    <div className='flex flex-wrap items-center gap-1.5'>
+function RoomStatusBadges({ room, size = 'sm' }: { room: LiveRoom; size?: 'sm' | 'md' }) {
+  if (room.currentRecordingState === 2) {
+    return (
       <StatusBadge
+        size={size}
+        label={currentRecordingStateLabelMap[2]}
+        status={2}
+        context='recording'
+      />
+    )
+  }
+
+  if (!room.lastCheckedAt && room.availabilityStatus === 0 && room.isEnabled) {
+    return (
+      <Badge
+        variant='outline'
+        className={
+          size === 'md'
+            ? 'h-6 gap-1 border-sky-500/35 bg-sky-500/10 px-2 text-xs font-normal text-sky-700 dark:text-sky-300'
+            : 'h-5 gap-1 border-sky-500/35 bg-sky-500/10 px-1.5 text-[11px] font-normal text-sky-700 dark:text-sky-300'
+        }
+      >
+        <Loader2 className='size-3 animate-spin' />
+        检测中
+      </Badge>
+    )
+  }
+
+  const showSecondaryRecording =
+    room.currentRecordingState === 3 ||
+    (room.availabilityStatus === 2 && room.currentRecordingState === 1)
+
+  return (
+    <>
+      <StatusBadge
+        size={size}
         label={roomAvailabilityLabel(room)}
         status={room.availabilityStatus}
         context='availability'
       />
-      <StatusBadge
-        label={currentRecordingStateLabelMap[room.currentRecordingState]}
-        status={room.currentRecordingState}
-        context='recording'
-      />
+      {showSecondaryRecording && (
+        <StatusBadge
+          size={size}
+          label={currentRecordingStateLabelMap[room.currentRecordingState]}
+          status={room.currentRecordingState}
+          context='recording'
+        />
+      )}
+    </>
+  )
+}
+
+function RoomTags({ room }: { room: LiveRoom }) {
+  return (
+    <>
+      {room.isPinned && (
+        <Badge variant='secondary' className='h-5 px-1.5 text-[11px] font-normal'>
+          置顶
+        </Badge>
+      )}
+      {room.isPriority && (
+        <Badge
+          variant='outline'
+          className='h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-400'
+        >
+          重点
+        </Badge>
+      )}
+    </>
+  )
+}
+
+function RoomBadges({ room }: { room: LiveRoom }) {
+  return (
+    <div className='flex flex-wrap items-center gap-1.5'>
+      <RoomStatusBadges room={room} size='md' />
       <PlatformMark name={room.platformName} />
-      {room.isPinned && <StatusBadge label='置顶' status='completed' size='sm' />}
-      {room.isPriority && <StatusBadge label='重点' status='retrying' size='sm' />}
+      <RoomTags room={room} />
     </div>
   )
 }
@@ -152,6 +220,8 @@ export function LiveRoomsPage() {
   const [loadError, setLoadError] = useState('')
   const [roomSearch, setRoomSearch] = useState('')
   const [roomState, setRoomState] = useState('all')
+  const [roomPlatform, setRoomPlatform] = useState('all')
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const [mobilePage, setMobilePage] = useState(1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [togglingRoomId, setTogglingRoomId] = useState('')
@@ -163,10 +233,15 @@ export function LiveRoomsPage() {
   const [importOpen, setImportOpen] = useState(false)
   const [recordRoom, setRecordRoom] = useState<LiveRoom | null>(null)
   const [settingsRoom, setSettingsRoom] = useState<LiveRoom | null>(null)
-  const [detailRoom, setDetailRoom] = useState<LiveRoom | null>(null)
+  const [detailRoomId, setDetailRoomId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{ room: LiveRoom | null; ids: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
+
+  const detailRoom = useMemo(
+    () => (detailRoomId ? rooms.find((item) => item.id === detailRoomId) ?? null : null),
+    [detailRoomId, rooms]
+  )
 
   const busyRef = useRef(false)
   busyRef.current =
@@ -189,7 +264,7 @@ export function LiveRoomsPage() {
       const { data } = await apiClient.get<LiveRoom[]>('/live-rooms')
       setRooms(data)
     } catch (error) {
-      setLoadError(getApiErrorMessage(error, '直播间列表加载失败，请稍后重试。'))
+      setLoadError(getApiErrorMessage(error, '直播间列表加载失败，请稍后重试'))
     } finally {
       setLoading(false)
     }
@@ -209,6 +284,13 @@ export function LiveRoomsPage() {
       void navigate({ to: '/live-rooms', search: {}, replace: true })
     }
   }, [search.action, navigate])
+
+  useEffect(() => {
+    if (search.q) {
+      setRoomSearch(search.q)
+      void navigate({ to: '/live-rooms', search: {}, replace: true })
+    }
+  }, [search.q, navigate])
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -238,6 +320,29 @@ export function LiveRoomsPage() {
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [])
 
+  const hasPendingInitialProbe = useMemo(
+    () => rooms.some((room) => !room.lastCheckedAt && room.availabilityStatus === 0 && room.isEnabled),
+    [rooms]
+  )
+
+  useEffect(() => {
+    if (!hasPendingInitialProbe) return
+    let attempts = 0
+    const timer = window.setInterval(() => {
+      attempts += 1
+      if (attempts > 10) {
+        window.clearInterval(timer)
+        return
+      }
+      if (document.hidden || busyRef.current) return
+      apiClient
+        .get<LiveRoom[]>('/live-rooms')
+        .then(({ data }) => setRooms(data))
+        .catch(() => undefined)
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [hasPendingInitialProbe])
+
   // 运行中的任务由顶部全局进度条统一展示，这里只保留已结束的任务供用户收起。
   const recentTrackedJobs = useMemo(() => {
     return trackedIds
@@ -246,6 +351,15 @@ export function LiveRoomsPage() {
       .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
       .slice(0, 5)
   }, [jobs, trackedIds])
+
+  const platformOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const room of rooms) {
+      const name = room.platformName?.trim()
+      if (name) set.add(name)
+    }
+    return Array.from(set)
+  }, [rooms])
 
   const filteredRooms = useMemo(() => {
     const keyword = roomSearch.trim().toLowerCase()
@@ -261,13 +375,15 @@ export function LiveRoomsPage() {
         (roomState === 'recording' && room.currentRecordingState === 2) ||
         (roomState === 'enabled' && room.isEnabled) ||
         (roomState === 'disabled' && !room.isEnabled)
-      return matchesKeyword && matchesState
+      const matchesPlatform =
+        roomPlatform === 'all' || room.platformName?.trim() === roomPlatform
+      return matchesKeyword && matchesState && matchesPlatform
     })
-  }, [rooms, roomSearch, roomState])
+  }, [rooms, roomSearch, roomState, roomPlatform])
 
   useEffect(() => {
     setMobilePage(1)
-  }, [roomSearch, roomState])
+  }, [roomSearch, roomState, roomPlatform])
 
   const mobilePageCount = Math.max(1, Math.ceil(filteredRooms.length / MOBILE_PAGE_SIZE))
   const safeMobilePage = Math.min(mobilePage, mobilePageCount)
@@ -286,9 +402,18 @@ export function LiveRoomsPage() {
     [rooms]
   )
 
-  const selectedRooms = selectedIds
-    .map((id) => rooms.find((room) => room.id === id))
-    .filter((room): room is LiveRoom => Boolean(room))
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      const validIds = new Set(filteredRooms.map((room) => room.id))
+      const next = prev.filter((id) => validIds.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [filteredRooms])
+
+  const selectedRooms = useMemo(
+    () => filteredRooms.filter((room) => selectedIds.includes(room.id)),
+    [filteredRooms, selectedIds]
+  )
   const allFilteredSelected =
     filteredRooms.length > 0 && filteredRooms.every((room) => selectedIds.includes(room.id))
 
@@ -312,16 +437,20 @@ export function LiveRoomsPage() {
   const clearFilters = () => {
     setRoomSearch('')
     setRoomState('all')
+    setRoomPlatform('all')
   }
+
+  const hasActiveFilters =
+    roomSearch.trim() !== '' || roomState !== 'all' || roomPlatform !== 'all'
 
   const setRoomEnabled = async (room: LiveRoom, isEnabled: boolean) => {
     setTogglingRoomId(room.id)
     try {
       await apiClient.put<LiveRoom>(`/live-rooms/${room.id}/enabled`, { isEnabled })
-      toast.success(isEnabled ? '直播间已启用。' : '直播间已停用。')
+      toast.success(isEnabled ? '直播间已启用' : '直播间已停用')
       await loadRooms()
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '切换启用状态失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '切换启用状态失败，请稍后重试'))
     } finally {
       setTogglingRoomId('')
     }
@@ -332,10 +461,10 @@ export function LiveRoomsPage() {
     setRefreshingRoomId(room.id)
     try {
       await apiClient.post(`/live-rooms/${room.id}/refresh`)
-      toast.success('状态已刷新。')
+      toast.success('状态已刷新')
       await loadRooms()
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '刷新状态失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '刷新状态失败，请稍后重试'))
     } finally {
       setRefreshingRoomId(null)
     }
@@ -345,9 +474,9 @@ export function LiveRoomsPage() {
     const url = room.originalLiveRoomUrl || room.sourceUrl
     try {
       await navigator.clipboard.writeText(url)
-      toast.success('直播间链接已复制。')
+      toast.success('直播间链接已复制')
     } catch {
-      toast.error('复制链接失败，请手动复制。')
+      toast.error('复制链接失败，请手动复制')
     }
   }
 
@@ -368,32 +497,36 @@ export function LiveRoomsPage() {
       link.click()
       link.remove()
       URL.revokeObjectURL(downloadUrl)
-      toast.success('直播间列表已导出。')
+      toast.success('直播间列表已导出')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '导出直播间列表失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '导出直播间列表失败，请稍后重试'))
     } finally {
       setExportLoading(false)
     }
   }
 
   const batchSetRoomsEnabled = async (isEnabled: boolean) => {
-    if (selectedIds.length === 0) {
-      toast.warning('请先选择直播间。')
+    const targetIds = selectedRooms.map((room) => room.id)
+    if (targetIds.length === 0) {
+      toast.warning('请先选择直播间')
       return
     }
     setBatchLoading(true)
     try {
       const { data } = await apiClient.post<BatchLiveRoomsResult>('/live-rooms/batch/enabled', {
-        liveRoomIds: selectedIds,
+        liveRoomIds: targetIds,
         isEnabled
       })
-      toast.success(
-        `${isEnabled ? '启用' : '停用'}完成：成功 ${data.successCount} 个，失败 ${data.failedCount} 个。`
-      )
+      const summary = `${isEnabled ? '启用' : '停用'}完成：成功 ${data.successCount} 个，失败 ${data.failedCount} 个`
+      if (data.failedCount > 0) {
+        toast.warning(summary)
+      } else {
+        toast.success(summary)
+      }
       setSelectedIds([])
       await loadRooms()
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '批量操作失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '批量操作失败，请稍后重试'))
     } finally {
       setBatchLoading(false)
     }
@@ -401,7 +534,7 @@ export function LiveRoomsPage() {
 
   const openBatchDelete = () => {
     if (selectedRooms.length === 0) {
-      toast.warning('请先选择直播间。')
+      toast.warning('请先选择直播间')
       return
     }
     setDeleteTarget({ room: null, ids: selectedRooms.map((room) => room.id) })
@@ -413,18 +546,23 @@ export function LiveRoomsPage() {
     try {
       if (deleteTarget.room) {
         await apiClient.delete(`/live-rooms/${deleteTarget.room.id}`)
-        toast.success('直播间已删除。')
+        toast.success('直播间已删除')
       } else {
         const { data } = await apiClient.post<BatchLiveRoomsResult>('/live-rooms/batch/delete', {
           liveRoomIds: deleteTarget.ids
         })
-        toast.success(`删除完成：成功 ${data.successCount} 个，失败 ${data.failedCount} 个。`)
+        const summary = `删除完成：成功 ${data.successCount} 个，失败 ${data.failedCount} 个`
+        if (data.failedCount > 0) {
+          toast.warning(summary)
+        } else {
+          toast.success(summary)
+        }
       }
       setDeleteTarget(null)
       setSelectedIds([])
       await loadRooms()
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '删除直播间失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '删除直播间失败，请稍后重试'))
     } finally {
       setDeleting(false)
     }
@@ -432,37 +570,56 @@ export function LiveRoomsPage() {
 
   const openRecordDialog = (room: LiveRoom) => {
     if (!room.isEnabled) {
-      toast.warning('该直播间当前已停用，请先启用。')
+      toast.warning('该直播间当前已停用，请先启用')
       return
     }
     setRecordRoom(room)
   }
 
   const openDetail = (room: LiveRoom) => {
-    setDetailRoom(room)
+    setDetailRoomId(room.id)
     setDetailOpen(true)
   }
 
   const renderActionsMenu = (room: LiveRoom) => (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant='outline' size='sm' className='px-2' aria-label='更多操作'>
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button variant='ghost' size='icon-sm' aria-label='更多操作'>
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>更多操作</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align='end'>
         <DropdownMenuItem disabled={!room.isEnabled} onClick={() => openRecordDialog(room)}>
+          <Video />
           开始录制
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => void refreshRoom(room)}>刷新状态</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => setSettingsRoom(room)}>房间配置</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => void copyRoomLink(room)}>复制链接</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => openOriginalRoom(room)}>打开原房间</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => void refreshRoom(room)}>
+          <RefreshCw />
+          刷新状态
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => setSettingsRoom(room)}>
+          <SlidersHorizontal />
+          直播间配置
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => void copyRoomLink(room)}>
+          <Copy />
+          复制链接
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => openOriginalRoom(room)}>
+          <ExternalLink />
+          打开原直播间
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           variant='destructive'
           onClick={() => setDeleteTarget({ room, ids: [] })}
         >
+          <Trash2 />
           删除
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -470,37 +627,86 @@ export function LiveRoomsPage() {
   )
 
   const pageTitle = '直播间'
+  const mobileFilterBadgeCount =
+    (roomState !== 'all' ? 1 : 0) + (roomPlatform !== 'all' ? 1 : 0)
 
   return (
-    <Main className='space-y-6'>
+    <Main className='space-y-4 sm:space-y-6'>
       <PageHeader
         title={pageTitle}
         actions={
           <>
-            <Button variant='outline' onClick={() => void loadRooms()} disabled={loading}>
-              <RefreshCw className={loading ? 'animate-spin' : undefined} />
-              刷新
+            <Button
+              variant='outline'
+              className='size-8 px-0 sm:h-9 sm:w-auto sm:px-3'
+              onClick={() => void loadRooms()}
+              disabled={loading}
+            >
+              <RefreshCw className={loading ? 'size-4 animate-spin' : 'size-4'} />
+              <span className='sr-only sm:not-sr-only'>刷新</span>
             </Button>
-            <Button variant='outline' onClick={() => setImportOpen(true)}>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant='outline'
+                  className='size-8 px-0 sm:hidden'
+                  aria-label='导入或导出'
+                >
+                  <MoreHorizontal className='size-4' />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align='end'>
+                <DropdownMenuItem onClick={() => setImportOpen(true)}>
+                  <Upload className='size-4' />
+                  批量导入
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={exportLoading} onClick={() => void exportRooms()}>
+                  {exportLoading ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : (
+                    <Download className='size-4' />
+                  )}
+                  导出列表
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              variant='outline'
+              className='hidden sm:inline-flex'
+              onClick={() => setImportOpen(true)}
+            >
               <Upload />
               批量导入
             </Button>
-            <Button variant='outline' disabled={exportLoading} onClick={() => void exportRooms()}>
+            <Button
+              variant='outline'
+              className='hidden sm:inline-flex'
+              disabled={exportLoading}
+              onClick={() => void exportRooms()}
+            >
               {exportLoading ? <Loader2 className='animate-spin' /> : <Download />}
               导出
             </Button>
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button
+              className='h-8 px-2.5 sm:h-9 sm:px-3'
+              aria-label='新增直播间'
+              onClick={() => setCreateOpen(true)}
+            >
               <Plus />
-              新增直播间
+              <span>
+                新增<span className='hidden sm:inline'>直播间</span>
+              </span>
             </Button>
           </>
         }
       />
 
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertTitle>{loadError}</AlertTitle>
-        </Alert>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={() => void loadRooms()}
+          retrying={loading}
+        />
       )}
 
       {recentTrackedJobs.length > 0 && (
@@ -512,38 +718,78 @@ export function LiveRoomsPage() {
       )}
 
       <Card className='gap-0 overflow-hidden py-0'>
-        <div className='flex items-center justify-between gap-2 px-5 pt-4'>
-          <h2 className='text-sm font-semibold tracking-tight'>直播间列表</h2>
-          <span className='text-xs text-muted-foreground tabular-nums'>共 {rooms.length} 个</span>
-        </div>
-        <div className='flex flex-col gap-3 border-b px-5 pt-4 pb-4 lg:flex-row lg:items-center'>
-          <div className='flex flex-1 flex-wrap items-center gap-2'>
-            <div className='relative w-full sm:w-72'>
-              <Search className='pointer-events-none absolute top-1/2 inset-s-2.5 size-4 -translate-y-1/2 text-muted-foreground' />
-              <Input
+        <div className='flex flex-col gap-2.5 border-b px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-4 lg:flex-row lg:items-center'>
+          <div className='flex flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center'>
+            <div className='flex items-center gap-1.5 sm:w-72'>
+              <SearchInput
                 value={roomSearch}
-                onChange={(event) => setRoomSearch(event.target.value)}
-                placeholder='搜索直播间、主播或 Room ID'
-                className='ps-8'
+                onChange={setRoomSearch}
+                placeholder='搜索直播间、主播或房间号'
+                className='min-w-0 flex-1'
               />
+              <Button
+                type='button'
+                variant={mobileFiltersOpen || mobileFilterBadgeCount > 0 ? 'secondary' : 'outline'}
+                className='h-9 shrink-0 gap-1 px-2.5 sm:hidden'
+                onClick={() => setMobileFiltersOpen((prev) => !prev)}
+                aria-expanded={mobileFiltersOpen}
+              >
+                筛选
+                {mobileFilterBadgeCount > 0 && (
+                  <span className='inline-flex size-4 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground'>
+                    {mobileFilterBadgeCount}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`size-3.5 transition-transform ${mobileFiltersOpen ? 'rotate-180' : ''}`}
+                />
+              </Button>
             </div>
-            <Select value={roomState} onValueChange={setRoomState}>
-              <SelectTrigger className='w-[128px]' aria-label='直播间状态筛选'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value='all'>全部状态</SelectItem>
-                <SelectItem value='live'>正在直播</SelectItem>
-                <SelectItem value='recording'>正在录制</SelectItem>
-                <SelectItem value='enabled'>已启用</SelectItem>
-                <SelectItem value='disabled'>已停用</SelectItem>
-              </SelectContent>
-            </Select>
+            <div
+              className={`${mobileFiltersOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-2 sm:flex`}
+            >
+              <Select value={roomState} onValueChange={setRoomState}>
+                <SelectTrigger className='min-w-[120px] flex-1 sm:w-[128px] sm:flex-none' aria-label='直播间状态筛选'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='all'>全部状态</SelectItem>
+                  <SelectItem value='live'>直播中</SelectItem>
+                  <SelectItem value='recording'>正在录制</SelectItem>
+                  <SelectItem value='enabled'>已启用</SelectItem>
+                  <SelectItem value='disabled'>已停用</SelectItem>
+                </SelectContent>
+              </Select>
+              {platformOptions.length > 0 && (
+                <Select value={roomPlatform} onValueChange={setRoomPlatform}>
+                  <SelectTrigger className='min-w-[120px] flex-1 sm:w-[128px] sm:flex-none' aria-label='直播平台筛选'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='all'>全部平台</SelectItem>
+                    {platformOptions.map((name) => (
+                      <SelectItem key={name} value={name}>
+                        {name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {hasActiveFilters && (
+                <Button variant='ghost' onClick={clearFilters} className='px-2.5'>
+                  重置
+                  <X className='size-3.5' />
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>
+          <div
+            className={`${mobileFiltersOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-x-4 gap-y-2 sm:flex`}
+          >
             <MetricChips
               items={[
+                { label: '总计', value: rooms.length },
                 { label: '直播中', value: stats.live, tone: 'green' },
                 { label: '录制中', value: stats.recording, tone: 'blue' },
                 { label: '已启用', value: stats.enabled },
@@ -597,8 +843,8 @@ export function LiveRoomsPage() {
           <div className='p-4'>
             <EmptyState
               title={rooms.length === 0 ? '尚未添加直播间' : '没有匹配的直播间'}
-              actionText={rooms.length === 0 ? undefined : '清除筛选'}
-              onAction={() => clearFilters()}
+              actionText={rooms.length === 0 ? '新增直播间' : '清除筛选'}
+              onAction={rooms.length === 0 ? () => setCreateOpen(true) : () => clearFilters()}
             />
           </div>
         ) : isMobile ? (
@@ -662,28 +908,12 @@ export function LiveRoomsPage() {
             ))}
 
             {mobilePageCount > 1 && (
-              <div className='mobile-room-pagination flex items-center justify-between pt-1'>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={safeMobilePage <= 1}
-                  onClick={() => setMobilePage((page) => Math.max(1, page - 1))}
-                >
-                  <ChevronLeft />
-                  上一页
-                </Button>
-                <span className='text-xs text-muted-foreground tabular-nums'>
-                  {safeMobilePage} / {mobilePageCount}
-                </span>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={safeMobilePage >= mobilePageCount}
-                  onClick={() => setMobilePage((page) => Math.min(mobilePageCount, page + 1))}
-                >
-                  下一页
-                  <ChevronRight />
-                </Button>
+              <div className='mobile-room-pagination pt-1'>
+                <PaginationBar
+                  page={safeMobilePage}
+                  totalPages={mobilePageCount}
+                  onPageChange={setMobilePage}
+                />
               </div>
             )}
           </div>
@@ -695,13 +925,19 @@ export function LiveRoomsPage() {
                   <TableHead className='w-10 ps-4'>
                     <Checkbox
                       aria-label='全选直播间'
-                      checked={allFilteredSelected}
+                      checked={
+                        allFilteredSelected
+                          ? true
+                          : filteredRooms.some((room) => selectedIds.includes(room.id))
+                            ? 'indeterminate'
+                            : false
+                      }
                       onCheckedChange={toggleSelectAll}
                     />
                   </TableHead>
-                  <TableHead className='w-[27%]'>直播间</TableHead>
-                  <TableHead className='w-[13%]'>状态</TableHead>
-                  <TableHead className='w-[26%]'>最近事件</TableHead>
+                  <TableHead className='w-[26%]'>直播间</TableHead>
+                  <TableHead className='w-[16%]'>状态</TableHead>
+                  <TableHead className='w-[24%]'>最近事件</TableHead>
                   <TableHead className='w-[140px]'>最近巡检</TableHead>
                   <TableHead className='w-[70px]'>启用</TableHead>
                   <TableHead className='w-[116px] pe-4 text-right'>操作</TableHead>
@@ -723,12 +959,7 @@ export function LiveRoomsPage() {
                         <div className='min-w-0'>
                           <div className='flex items-center gap-1.5'>
                             <span className='truncate text-sm font-medium'>{roomTitle(room)}</span>
-                            {room.isPinned && (
-                              <StatusBadge label='置顶' status='completed' size='sm' />
-                            )}
-                            {room.isPriority && (
-                              <StatusBadge label='重点' status='retrying' size='sm' />
-                            )}
+                            <RoomTags room={room} />
                           </div>
                           <div className='mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground'>
                             <span>{room.anchorName || '未知主播'}</span>
@@ -741,20 +972,9 @@ export function LiveRoomsPage() {
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className='whitespace-nowrap'>
                       <div className='flex flex-col items-start gap-1'>
-                        <StatusBadge
-                          size='sm'
-                          label={roomAvailabilityLabel(room)}
-                          status={room.availabilityStatus}
-                          context='availability'
-                        />
-                        <StatusBadge
-                          size='sm'
-                          label={currentRecordingStateLabelMap[room.currentRecordingState]}
-                          status={room.currentRecordingState}
-                          context='recording'
-                        />
+                        <RoomStatusBadges room={room} size='sm' />
                       </div>
                     </TableCell>
                     <TableCell>
@@ -768,22 +988,31 @@ export function LiveRoomsPage() {
                             label={autoStartDecisionLabel(room.lastAutoStartDecisionCode)}
                             status={room.lastAutoStartDecisionCode || 'unknown'}
                           />
-                          <span>{formatDate(room.lastAutoStartDecisionAt)}</span>
+                          <span className='whitespace-nowrap'>{formatDate(room.lastAutoStartDecisionAt)}</span>
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell className='text-xs text-muted-foreground'>
+                    <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
                       {formatDate(room.lastCheckedAt)}
                     </TableCell>
-                    <TableCell>
-                      <Switch
-                        checked={room.isEnabled}
-                        disabled={togglingRoomId === room.id}
-                        onCheckedChange={(checked) => void setRoomEnabled(room, checked)}
-                        aria-label={`切换 ${roomTitle(room)} 录制开关`}
-                      />
+                    <TableCell className='whitespace-nowrap'>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className='inline-flex'>
+                            <Switch
+                              checked={room.isEnabled}
+                              disabled={togglingRoomId === room.id}
+                              onCheckedChange={(checked) => void setRoomEnabled(room, checked)}
+                              aria-label={`切换 ${roomTitle(room)} 录制开关`}
+                            />
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {room.isEnabled ? '已启用自动巡检，点击停用' : '已停用，点击启用'}
+                        </TooltipContent>
+                      </Tooltip>
                     </TableCell>
-                    <TableCell className='pe-4'>
+                    <TableCell className='pe-4 whitespace-nowrap'>
                       <div className='flex items-center justify-end gap-1'>
                         <Button size='sm' variant='outline' onClick={() => openDetail(room)}>
                           查看
@@ -881,7 +1110,7 @@ export function LiveRoomsPage() {
               </section>
 
               <section className='space-y-2'>
-                <h3 className='text-xs font-medium text-muted-foreground'>房间配置</h3>
+                <h3 className='text-xs font-medium text-muted-foreground'>直播间配置</h3>
                 <div className='grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border text-sm'>
                   {[
                     ['画质', formatQualityLabel(detailRoom.effectiveSettings.preferredQuality)],
@@ -928,12 +1157,18 @@ export function LiveRoomsPage() {
         </SheetContent>
       </Sheet>
 
-      <CreateRoomDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={loadRooms} />
+      <CreateRoomDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={loadRooms}
+        onTracked={loadRooms}
+      />
       <ImportRoomsDialog open={importOpen} onOpenChange={setImportOpen} onTracked={loadRooms} />
       <StartRecordingDialog
         open={Boolean(recordRoom)}
         onOpenChange={(open) => !open && setRecordRoom(null)}
         room={recordRoom}
+        onStarted={loadRooms}
       />
       <RoomSettingsDialog
         open={Boolean(settingsRoom)}
@@ -941,7 +1176,6 @@ export function LiveRoomsPage() {
         room={settingsRoom}
         onSaved={(updated) => {
           setRooms((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
-          if (detailRoom?.id === updated.id) setDetailRoom(updated)
         }}
       />
 

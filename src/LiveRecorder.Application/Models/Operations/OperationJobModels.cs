@@ -4,6 +4,8 @@ namespace LiveRecorder.Application.Models.Operations;
 
 public static class OperationJobKinds
 {
+    public const string LiveRoomCreate = "liveRooms.create";
+
     public const string LiveRoomImport = "liveRooms.import";
 
     public const string RecordTaskDelete = "recordTasks.delete";

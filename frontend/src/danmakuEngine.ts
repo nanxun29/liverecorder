@@ -109,7 +109,7 @@ export function createDanmakuEngine(
       "position: absolute",
       "white-space: nowrap",
       "text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.8)",
-      "pointer-events: auto",
+      "pointer-events: none",
       "font-weight: 700",
       "will-change: transform",
       "left: 100%",

@@ -14,3 +14,17 @@ export function useIsMobile() {
     () => false
   )
 }
+
+const DESKTOP_QUERY = '(min-width: 1024px)'
+
+export function useIsDesktop() {
+  return React.useSyncExternalStore(
+    (callback) => {
+      const mql = window.matchMedia(DESKTOP_QUERY)
+      mql.addEventListener('change', callback)
+      return () => mql.removeEventListener('change', callback)
+    },
+    () => window.matchMedia(DESKTOP_QUERY).matches,
+    () => true
+  )
+}

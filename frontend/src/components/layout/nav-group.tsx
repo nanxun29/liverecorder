@@ -1,10 +1,19 @@
 import { type ReactNode } from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
+import { ChevronRight } from 'lucide-react'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   SidebarGroup,
   SidebarGroupLabel,
@@ -25,11 +34,11 @@ import {
 } from './types'
 
 export function NavGroup({ title, items }: NavGroupProps) {
-  const { isMobile } = useSidebar()
+  const { state, isMobile } = useSidebar()
   const pathname = useLocation({ select: (location) => location.pathname })
   return (
     <SidebarGroup>
-      <SidebarGroupLabel className='px-2 text-xs font-medium tracking-wide text-muted-foreground/80'>{title}</SidebarGroupLabel>
+      <SidebarGroupLabel>{title}</SidebarGroupLabel>
       <SidebarMenu>
         {items.map((item) => {
           const key = `${item.title}-${item.url}`
@@ -37,12 +46,18 @@ export function NavGroup({ title, items }: NavGroupProps) {
           if (!item.items)
             return <SidebarMenuLink key={key} item={item} pathname={pathname} />
 
-          if (!isMobile)
+          if (state === 'collapsed' && !isMobile)
             return (
-              <SidebarMenuCollapsible key={key} item={item} pathname={pathname} />
+              <SidebarMenuCollapsedDropdown
+                key={key}
+                item={item}
+                pathname={pathname}
+              />
             )
 
-          return <SidebarMenuCollapsible key={key} item={item} pathname={pathname} />
+          return (
+            <SidebarMenuCollapsible key={key} item={item} pathname={pathname} />
+          )
         })}
       </SidebarMenu>
     </SidebarGroup>
@@ -55,7 +70,14 @@ function NavBadge({ children }: { children: ReactNode }) {
 
 function checkIsActive(pathname: string, item: NavLink) {
   const url = String(item.url)
-  return pathname === url || (url !== '/' && pathname.startsWith(`${url}/`))
+  if (pathname === url || (url !== '/' && pathname.startsWith(`${url}/`))) {
+    return true
+  }
+  return Boolean(
+    item.activePrefixes?.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    )
+  )
 }
 
 function SidebarMenuLink({
@@ -104,6 +126,7 @@ function SidebarMenuCollapsible({
             {item.icon && <item.icon />}
             <span>{item.title}</span>
             {item.badge && <NavBadge>{item.badge}</NavBadge>}
+            <ChevronRight className='ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90' />
           </SidebarMenuButton>
         </CollapsibleTrigger>
         <CollapsibleContent className='CollapsibleContent'>
@@ -125,6 +148,49 @@ function SidebarMenuCollapsible({
         </CollapsibleContent>
       </SidebarMenuItem>
     </Collapsible>
+  )
+}
+
+function SidebarMenuCollapsedDropdown({
+  item,
+  pathname,
+}: {
+  item: NavCollapsible
+  pathname: string
+}) {
+  const active = item.items.some((sub) => checkIsActive(pathname, sub as NavLink))
+  return (
+    <SidebarMenuItem>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <SidebarMenuButton tooltip={item.title} isActive={active}>
+            {item.icon && <item.icon />}
+            <span>{item.title}</span>
+            {item.badge && <NavBadge>{item.badge}</NavBadge>}
+            <ChevronRight className='ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90' />
+          </SidebarMenuButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side='right' align='start' sideOffset={4}>
+          <DropdownMenuLabel>
+            {item.title} {item.badge ? `(${item.badge})` : ''}
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          {item.items.map((sub) => (
+            <DropdownMenuItem key={`${sub.title}-${sub.url}`} asChild>
+              <Link
+                to={sub.url}
+                className={
+                  checkIsActive(pathname, sub as NavLink) ? 'bg-secondary' : ''
+                }
+              >
+                {sub.icon && <sub.icon />}
+                <span className='max-w-52 text-wrap'>{sub.title}</span>
+              </Link>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SidebarMenuItem>
   )
 }
 

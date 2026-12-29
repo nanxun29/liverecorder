@@ -6,16 +6,20 @@ import { cn } from '@/lib/utils'
 export function DanmakuPlayer({
   videoSrc,
   danmakuEvents,
+  showDanmaku = true,
   autoplay = false
 }: {
   videoSrc: string
   danmakuEvents: DanmakuEvent[]
+  showDanmaku?: boolean
   autoplay?: boolean
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const engineRef = useRef<DanmakuEngine | null>(null)
   const isPlayingRef = useRef(false)
+  const showDanmakuRef = useRef(showDanmaku)
+  showDanmakuRef.current = showDanmaku
   const [isPlaying, setIsPlaying] = useState(false)
   const [hasError, setHasError] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
@@ -36,6 +40,12 @@ export function DanmakuPlayer({
     }
 
     engineRef.current?.destroy()
+    overlay.innerHTML = ''
+    if (!showDanmaku || danmakuEvents.length === 0) {
+      engineRef.current = null
+      return
+    }
+
     const engine = createDanmakuEngine(video, danmakuEvents, overlay)
     engineRef.current = engine
     if (isPlayingRef.current) {
@@ -48,12 +58,14 @@ export function DanmakuPlayer({
         engineRef.current = null
       }
     }
-  }, [videoSrc, danmakuEvents])
+  }, [videoSrc, danmakuEvents, showDanmaku])
 
   function handlePlay() {
     isPlayingRef.current = true
     setIsPlaying(true)
-    engineRef.current?.start()
+    if (showDanmakuRef.current) {
+      engineRef.current?.start()
+    }
   }
 
   function handlePause() {
@@ -64,10 +76,13 @@ export function DanmakuPlayer({
 
   function handleSeeking() {
     engineRef.current?.stop()
+    if (overlayRef.current) {
+      overlayRef.current.innerHTML = ''
+    }
   }
 
   function handleSeeked() {
-    if (isPlayingRef.current) {
+    if (isPlayingRef.current && showDanmakuRef.current) {
       engineRef.current?.start()
     }
   }
@@ -80,7 +95,7 @@ export function DanmakuPlayer({
 
   function handleVideoError() {
     setHasError(true)
-    setErrorMessage('视频加载失败，请刷新预览票据后重试。')
+    setErrorMessage('视频加载失败，请刷新页面后重试。')
   }
 
   function handleLoadedMetadata() {
@@ -108,7 +123,7 @@ export function DanmakuPlayer({
         autoPlay={autoplay}
         className='danmaku-player__video block max-h-[min(72vh,560px)] w-full bg-[#09121d]'
         controls
-        preload='auto'
+        preload='metadata'
         crossOrigin='anonymous'
         onPlay={handlePlay}
         onPause={handlePause}
@@ -122,7 +137,8 @@ export function DanmakuPlayer({
       <div
         ref={overlayRef}
         className={cn(
-          'danmaku-player__overlay pointer-events-none absolute inset-0 z-10 overflow-hidden',
+          'danmaku-player__overlay pointer-events-none absolute inset-x-0 top-0 bottom-12 z-10 overflow-hidden',
+          (!showDanmaku || hasError) && 'hidden',
           !isPlaying && !hasError && 'is-paused'
         )}
       />

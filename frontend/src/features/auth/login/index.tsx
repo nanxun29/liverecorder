@@ -11,15 +11,27 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { PasswordInput } from '@/components/password-input'
 import { AuthLayout } from '../auth-layout'
 
-export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
+function sanitizeReturnUrl(value: string) {
+  return value.startsWith('/') && !value.startsWith('//') ? value : ''
+}
+
+export function LoginPage({
+  returnUrl = '',
+  skipAutoRedirect = false,
+}: {
+  returnUrl?: string
+  skipAutoRedirect?: boolean
+}) {
   const router = useRouter()
   const [loading, setLoading] = useState(false)
   const [ssoLoading, setSsoLoading] = useState(false)
+  const [providerLoaded, setProviderLoaded] = useState(false)
   const [provider, setProvider] = useState<OAuthProviderInfo | null>(null)
-  const [username, setUsername] = useState('admin')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [rememberMe, setRememberMe] = useState(false)
   const backendUnavailable = useBackendStatusStore((state) => state.unavailable)
@@ -27,7 +39,7 @@ export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
 
   const ssoEnabled = Boolean(provider?.enabled)
   const localLoginEnabled = provider?.allowLocalPasswordLogin ?? true
-  const safeReturnUrl = returnUrl.startsWith('/') ? returnUrl : ''
+  const safeReturnUrl = sanitizeReturnUrl(returnUrl)
 
   const buildSsoUrl = () => {
     const params = new URLSearchParams()
@@ -49,15 +61,20 @@ export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
       .then(({ data }) => {
         if (cancelled) return
         setProvider(data)
-        if (data.enabled && data.autoRedirect) {
+        setProviderLoaded(true)
+        if (data.enabled && data.autoRedirect && !skipAutoRedirect) {
           setSsoLoading(true)
-          window.location.href = `/api/auth/oauth/start${
-            returnUrl.startsWith('/') ? `?returnUrl=${encodeURIComponent(returnUrl)}` : ''
-          }`
+          const params = new URLSearchParams()
+          if (safeReturnUrl) params.set('returnUrl', safeReturnUrl)
+          const query = params.toString()
+          window.location.href = `/api/auth/oauth/start${query ? `?${query}` : ''}`
         }
       })
       .catch(() => {
-        if (!cancelled) setProvider(null)
+        if (!cancelled) {
+          setProvider(null)
+          setProviderLoaded(true)
+        }
       })
     return () => {
       cancelled = true
@@ -67,12 +84,16 @@ export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
 
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (!username.trim() || !password) {
+      toast.warning('请输入用户名和密码')
+      return
+    }
     setLoading(true)
     try {
-      await useAuthStore.getState().login(username, password, rememberMe)
+      await useAuthStore.getState().login(username.trim(), password, rememberMe)
       toast.success('登录成功')
       if (safeReturnUrl) {
-        router.history.push(safeReturnUrl)
+        router.history.replace(safeReturnUrl)
       } else {
         await router.navigate({ to: '/', replace: true })
       }
@@ -104,7 +125,7 @@ export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
         )}
 
         {provider?.misconfigured && (
-          <Alert>
+          <Alert variant='warning'>
             <AlertTriangle />
             <AlertTitle>单点登录配置不完整</AlertTitle>
             <AlertDescription>
@@ -113,82 +134,102 @@ export function LoginPage({ returnUrl = '' }: { returnUrl?: string }) {
           </Alert>
         )}
 
-        {ssoEnabled && (
+        {!providerLoaded ? (
           <div className='space-y-4'>
-            <Button
-              type='button'
-              variant='outline'
-              className='h-10 w-full'
-              disabled={ssoLoading}
-              onClick={startSso}
-            >
-              {ssoLoading && <Loader2 className='animate-spin' />}
-              使用 {provider?.displayName || '单点登录'} 登录
-            </Button>
-            {localLoginEnabled && (
-              <div className='relative'>
-                <div className='absolute inset-0 flex items-center'>
-                  <span className='w-full border-t' />
-                </div>
-                <div className='relative flex justify-center text-xs'>
-                  <span className='bg-background px-2 text-muted-foreground'>或使用本地账号</span>
-                </div>
+            <Skeleton className='h-10 w-full' />
+            <Skeleton className='h-10 w-full' />
+            <Skeleton className='h-10 w-full' />
+          </div>
+        ) : !ssoEnabled && !localLoginEnabled ? (
+          <Alert variant='destructive'>
+            <AlertCircle />
+            <AlertTitle>暂无可用的登录方式</AlertTitle>
+            <AlertDescription>
+              当前已禁用本地密码登录，且未正确启用单点登录，请通过服务端配置恢复访问。
+            </AlertDescription>
+          </Alert>
+        ) : (
+          <>
+            {ssoEnabled && (
+              <div className='space-y-4'>
+                <Button
+                  type='button'
+                  variant='outline'
+                  className='h-10 w-full'
+                  disabled={ssoLoading}
+                  onClick={startSso}
+                >
+                  {ssoLoading && <Loader2 className='animate-spin' />}
+                  使用 {provider?.displayName || '单点登录'} 登录
+                </Button>
+                {localLoginEnabled && (
+                  <div className='relative'>
+                    <div className='absolute inset-0 flex items-center'>
+                      <span className='w-full border-t' />
+                    </div>
+                    <div className='relative flex justify-center text-xs'>
+                      <span className='bg-background px-2 text-muted-foreground'>或使用本地账号</span>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
-          </div>
-        )}
 
-        {localLoginEnabled && (
-          <form className='space-y-4' autoComplete='on' onSubmit={handleLogin}>
-            <div className='space-y-2'>
-              <Label htmlFor='username' className='text-[13px]'>
-                用户名
-              </Label>
-              <div className='relative'>
-                <User className='pointer-events-none absolute top-1/2 inset-s-3 size-4 -translate-y-1/2 text-muted-foreground' />
-                <Input
-                  id='username'
-                  name='username'
-                  className='h-10 ps-9'
-                  autoComplete='username'
-                  spellCheck={false}
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                />
-              </div>
-            </div>
+            {localLoginEnabled && (
+              <form className='space-y-4' autoComplete='on' onSubmit={handleLogin}>
+                <div className='space-y-2'>
+                  <Label htmlFor='username' className='text-[13px]'>
+                    用户名
+                  </Label>
+                  <div className='relative'>
+                    <User className='pointer-events-none absolute top-1/2 inset-s-3 size-4 -translate-y-1/2 text-muted-foreground' />
+                    <Input
+                      id='username'
+                      name='username'
+                      className='h-10 ps-9'
+                      placeholder='请输入用户名'
+                      autoComplete='username'
+                      spellCheck={false}
+                      value={username}
+                      onChange={(event) => setUsername(event.target.value)}
+                    />
+                  </div>
+                </div>
 
-            <div className='space-y-2'>
-              <Label htmlFor='password' className='text-[13px]'>
-                密码
-              </Label>
-              <div className='relative'>
-                <Lock className='pointer-events-none absolute top-1/2 inset-s-3 z-10 size-4 -translate-y-1/2 text-muted-foreground' />
-                <PasswordInput
-                  id='password'
-                  name='password'
-                  className='h-10 ps-9'
-                  autoComplete='current-password'
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </div>
-            </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='password' className='text-[13px]'>
+                    密码
+                  </Label>
+                  <div className='relative'>
+                    <Lock className='pointer-events-none absolute top-1/2 inset-s-3 z-10 size-4 -translate-y-1/2 text-muted-foreground' />
+                    <PasswordInput
+                      id='password'
+                      name='password'
+                      className='h-10 ps-9'
+                      placeholder='请输入密码'
+                      autoComplete='current-password'
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                    />
+                  </div>
+                </div>
 
-            <label className='flex items-center gap-2 text-[13px] text-muted-foreground'>
-              <Checkbox
-                checked={rememberMe}
-                onCheckedChange={(checked) => setRememberMe(checked === true)}
-              />
-              记住登录状态（30 天）
-            </label>
+                <label className='flex items-center gap-2 text-[13px] text-muted-foreground'>
+                  <Checkbox
+                    checked={rememberMe}
+                    onCheckedChange={(checked) => setRememberMe(checked === true)}
+                  />
+                  记住登录状态（30 天）
+                </label>
 
-            <Button type='submit' className='h-10 w-full' disabled={loading}>
-              {loading && <Loader2 className='animate-spin' />}
-              登录控制台
-              <ArrowRight />
-            </Button>
-          </form>
+                <Button type='submit' className='h-10 w-full' disabled={loading}>
+                  {loading && <Loader2 className='animate-spin' />}
+                  登录控制台
+                  <ArrowRight />
+                </Button>
+              </form>
+            )}
+          </>
         )}
       </div>
     </AuthLayout>

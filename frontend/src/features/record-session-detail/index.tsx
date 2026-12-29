@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, RefreshCw, Upload } from 'lucide-react'
+import { toast } from 'sonner'
+import { ArrowLeft, Loader2, RefreshCw, StopCircle, Upload } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useDanmakuPlayer } from '@/hooks/use-danmaku-player'
-import { useViewport } from '@/hooks/use-viewport'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { DanmakuPlayer } from '@/components/player/danmaku-player'
 import { PlatformMark } from '@/components/platform-mark'
 import { Main } from '@/components/layout/main'
 import { PageHeader } from '@/components/page-header'
+import { LoadErrorAlert } from '@/components/page-error-alert'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle } from '@/components/ui/card'
 import {
@@ -57,6 +59,8 @@ const LAYERS = [
   { key: 'automation', label: '脚本 / Webhook' }
 ] as const
 
+const ACTIVE_SESSION_STATUSES = new Set([1, 2, 3, 7])
+
 function segmentToneClass(status: number) {
   if (status === 2) return 'bg-emerald-600'
   if (status === 5) return 'bg-red-600'
@@ -89,11 +93,13 @@ function Meta({
 
 export function RecordSessionDetailPage({ id }: { id: string }) {
   const navigate = useNavigate()
-  const { isMobile } = useViewport()
+  const isMobile = useIsMobile()
   const { submitJob } = useJobSubmission()
 
   const [loading, setLoading] = useState(false)
   const [uploadLoading, setUploadLoading] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [stopConfirmOpen, setStopConfirmOpen] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [detail, setDetail] = useState<RecordSessionDetail | null>(null)
   const [visibleLayers, setVisibleLayers] = useState<string[]>(() => LAYERS.map((item) => item.key))
@@ -133,13 +139,27 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
 
     try {
       await submitJob(`/record-sessions/${id}/upload`, undefined, {
-        successMessage: '会话上传已提交到后台，可在进度卡片中查看或取消。',
+        successMessage: '会话上传已提交，可在顶部进度栏查看或取消',
         onSettled: () => {
           void loadDetail()
         }
       })
     } finally {
       setUploadLoading(false)
+    }
+  }
+
+  async function stopCurrentSession() {
+    setStopping(true)
+    try {
+      await apiClient.post(`/record-sessions/${id}/stop`)
+      toast.success('已发送停止会话请求')
+      setStopConfirmOpen(false)
+      await loadDetail()
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '停止会话失败，请稍后重试'))
+    } finally {
+      setStopping(false)
     }
   }
 
@@ -161,7 +181,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
       if (ticketResult.status === 'fulfilled') {
         setDanmakuPreviewUrl(ticketResult.value.data.url)
       } else {
-        setDanmakuPreviewMessage('无法获取视频预览票据，请稍后重试。')
+        setDanmakuPreviewMessage('无法加载视频预览，请稍后重试。')
       }
     } catch {
       setDanmakuPreviewMessage('加载预览资源失败。')
@@ -268,6 +288,11 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
     ].join('\n')
   }
 
+  const canReplaySegment = (row: RecordSessionTimelineSegment) =>
+    (row.status === 4 || row.status === 6) &&
+    detail?.session.outputFormat === 0 &&
+    !row.label?.toLowerCase().endsWith('.ts')
+
   const segmentTable = (
     <div className='overflow-x-auto rounded-xl border'>
       <Table>
@@ -295,7 +320,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                 />
               </TableCell>
               <TableCell className='font-mono text-xs break-all text-muted-foreground'>
-                {row.label || '-'}
+                {row.label || '--'}
               </TableCell>
               <TableCell className='text-xs whitespace-nowrap'>{formatDate(row.startedAt)}</TableCell>
               <TableCell className='text-xs whitespace-nowrap'>{formatDate(row.endedAt)}</TableCell>
@@ -308,7 +333,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                   <Button
                     size='sm'
                     variant='default'
-                    disabled={row.status !== 4 && row.status !== 6}
+                    disabled={!canReplaySegment(row)}
                     onClick={() => void openDanmakuReplay(row.recordTaskId, row.segmentIndex)}
                   >
                     弹幕回放
@@ -322,6 +347,8 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
     </div>
   )
 
+  const sessionIsActive = detail ? ACTIVE_SESSION_STATUSES.has(detail.session.status) : false
+
   return (
     <Main className='space-y-6'>
       <PageHeader
@@ -330,22 +357,45 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
           <>
             <Button
               variant='outline'
-              size='sm'
-              onClick={() => void navigate({ to: '/record-tasks' })}
+              onClick={() => {
+                if (window.history.length > 1) {
+                  window.history.back()
+                } else {
+                  void navigate({ to: '/record-tasks' })
+                }
+              }}
             >
               <ArrowLeft className='size-4' />
               返回
             </Button>
-            <Button variant='outline' size='sm' onClick={() => void loadDetail()}>
-              <RefreshCw className='size-4' />
+            <Button variant='outline' disabled={loading} onClick={() => void loadDetail()}>
+              <RefreshCw className={cn('size-4', loading && 'animate-spin')} />
               刷新
             </Button>
+            {sessionIsActive && (
+              <Button
+                variant='outline'
+                className='text-destructive hover:text-destructive'
+                disabled={stopping}
+                onClick={() => setStopConfirmOpen(true)}
+              >
+                {stopping ? (
+                  <Loader2 className='size-4 animate-spin' />
+                ) : (
+                  <StopCircle className='size-4' />
+                )}
+                停止会话
+              </Button>
+            )}
             <Button
-              size='sm'
               disabled={uploadLoading}
               onClick={() => void uploadSessionArtifacts()}
             >
-              <Upload className='size-4' />
+              {uploadLoading ? (
+                <Loader2 className='size-4 animate-spin' />
+              ) : (
+                <Upload className='size-4' />
+              )}
               上传会话
             </Button>
           </>
@@ -353,10 +403,11 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
       />
 
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertTitle>加载失败</AlertTitle>
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={() => void loadDetail()}
+          retrying={loading}
+        />
       )}
 
       {loading && !detail ? (
@@ -376,8 +427,8 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                       {detail.session.liveRoomTitle}
                     </CardTitle>
                     <StatusBadge
-                      context='session'
-                      status={detail.session.status}
+                      context={detail.session.isRecovering ? 'generic' : 'session'}
+                      status={detail.session.isRecovering ? 'retrying' : detail.session.status}
                       label={
                         detail.session.isRecovering
                           ? '恢复中'
@@ -406,7 +457,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
               </div>
 
               <dl className='grid grid-cols-2 gap-x-4 gap-y-4 border-t pt-4 sm:grid-cols-4'>
-                <Meta label='清晰度'>{formatQualityLabel(detail.session.preferredQuality)}</Meta>
+                <Meta label='画质'>{formatQualityLabel(detail.session.preferredQuality)}</Meta>
                 <Meta label='保存模式'>{saveModeLabelMap[detail.session.saveMode]}</Meta>
                 <Meta label='输出格式'>{outputFormatLabelMap[detail.session.outputFormat]}</Meta>
                 <Meta label='分片数量'>{detail.session.segmentCount}</Meta>
@@ -644,7 +695,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                       </div>
 
                       <div className='rounded-lg bg-muted/40 p-2.5 font-mono text-xs break-all text-muted-foreground'>
-                        {row.label || '-'}
+                        {row.label || '--'}
                       </div>
 
                       <div className='segment-card__actions flex items-center gap-2 border-t pt-3'>
@@ -654,7 +705,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                         <Button
                           size='sm'
                           variant='outline'
-                          disabled={row.status !== 4 && row.status !== 6}
+                          disabled={!canReplaySegment(row)}
                           onClick={() => void openDanmakuReplay(row.recordTaskId, row.segmentIndex)}
                         >
                           弹幕回放
@@ -708,7 +759,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
                         <TableCell className='text-xs text-muted-foreground'>{row.category}</TableCell>
                         <TableCell className='text-[13px]'>{row.message}</TableCell>
                         <TableCell className='font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground'>
-                          {row.detail || '-'}
+                          {row.detail || '--'}
                         </TableCell>
                         <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
                           {formatDate(row.createdAt)}
@@ -755,6 +806,25 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
           )}
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={stopConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open && !stopping) setStopConfirmOpen(false)
+        }}
+        title='停止录制会话'
+        desc={
+          detail
+            ? `确认立即停止「${detail.session.liveRoomTitle}」的当前录制会话吗？停止后当前分片将立即结束并封包。`
+            : ''
+        }
+        confirmText='确认停止'
+        cancelBtnText='取消'
+        destructive
+        isLoading={stopping}
+        handleConfirm={() => void stopCurrentSession()}
+        className='sm:max-w-md'
+      />
     </Main>
   )
 }

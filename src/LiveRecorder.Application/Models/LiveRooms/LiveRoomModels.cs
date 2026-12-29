@@ -9,6 +9,11 @@ public sealed class CreateLiveRoomRequest
     public LivePlatformType? PlatformOverride { get; set; }
 
     public string? AnchorName { get; set; }
+
+    /// <summary>
+    /// 是否在创建时同步联网检测直播间元信息与开播状态。默认 false，采用本地快速解析入库并在后台立即探活。
+    /// </summary>
+    public bool DetectImmediately { get; set; }
 }
 
 public sealed class ImportLiveRoomsRequest

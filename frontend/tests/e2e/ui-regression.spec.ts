@@ -310,7 +310,7 @@ test("mobile navigation uses the sidebar sheet and marks the active route", asyn
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "运行中心" })).toBeVisible();
 
-  const trigger = page.locator("header").getByRole("button", { name: "Toggle Sidebar" });
+  const trigger = page.locator("header").getByRole("button", { name: "切换侧边栏" });
   await expect(trigger).toBeVisible();
   await expect(page.locator('[data-sidebar="sidebar"][data-mobile="true"]')).toHaveCount(0);
   const tapHighlight = await trigger.evaluate((element) =>
@@ -350,7 +350,7 @@ test("dark mode gives teleported overlays dark surfaces and borders", async ({ p
   await page.goto("/");
   await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 
-  await page.locator('header button:has([data-slot="avatar"])').click();
+  await page.locator('header button:has([data-slot="avatar"]), [data-sidebar="footer"] button:has([data-slot="avatar"])').locator("visible=true").first().click();
   const dropdown = page.locator('[data-slot="dropdown-menu-content"][data-state="open"]').first();
   await expect(dropdown).toBeVisible();
   const colors = await dropdown.evaluate((element) => {
@@ -378,7 +378,7 @@ test("dark mode gives teleported overlays dark surfaces and borders", async ({ p
 
 test("live room table, drawer and dialog retain their final actions", async ({ page }, testInfo) => {
   await page.goto("/live-rooms");
-  await expect(page.getByText("直播间列表", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "直播间", exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
 
   if ((page.viewportSize()?.width ?? 0) > 768) {
@@ -437,7 +437,7 @@ test("live room table, drawer and dialog retain their final actions", async ({ p
   const footerBox = await drawerFooter.boundingBox();
   expect(footerBox && footerBox.y + footerBox.height).toBeLessThanOrEqual((page.viewportSize()?.height ?? 0) + 1);
   await capture(page, testInfo, "live-room-drawer");
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: "关闭", exact: true }).first().click();
   await expect(drawerFooter).toBeHidden();
 
   await page.getByRole("button", { name: "新增直播间" }).click();
@@ -659,7 +659,7 @@ test("upload tasks use cards on mobile and never require table horizontal scroll
   await expect(page.getByText(task.outputFilePath, { exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
 
-  if ((page.viewportSize()?.width ?? 0) < 1280) {
+  if ((page.viewportSize()?.width ?? 0) < 1024) {
     await expect(page.locator(".upload-item-card")).toBeVisible();
     await expect(page.locator('[data-slot="table"]')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "查看详情" })).toBeVisible();
@@ -715,11 +715,29 @@ test("paused uploads expose retry controls without overflowing the viewport", as
   });
 
   await page.goto("/upload-tasks");
-  await expect(page.getByText("OpenList 正在限流", { exact: true })).toBeVisible();
+  const statusPill = page.getByRole("button", { name: /^OpenList 限流中$/ });
+  await expect(statusPill).toBeVisible();
+  await expect(statusPill).not.toContainText("预计可重试");
   await expect(page.getByRole("button", { name: "验证并恢复队列" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "重试全部匹配" })).toBeVisible();
-  const retryLabel = (page.viewportSize()?.width ?? 0) < 1280 ? "立即重试" : "重试";
+  // WaitingRetry row must NOT duplicate the queue-level paused error
+  await expect(page.getByText(/队列已全局暂停，当前任务次数不会继续消耗/)).toHaveCount(0);
+
+  if ((page.viewportSize()?.width ?? 0) < 640) {
+    await page.getByRole("button", { name: "批量操作" }).click();
+    await expect(page.getByRole("menuitem", { name: /重试全部匹配/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+  } else {
+    await expect(page.getByRole("button", { name: "重试全部匹配" })).toBeVisible();
+  }
+
+  const retryLabel = (page.viewportSize()?.width ?? 0) < 1024 ? "立即重试" : "重试";
   await expect(page.getByRole("button", { name: retryLabel, exact: true })).toBeVisible();
+  await statusPill.click();
+  await expect(page.getByText("OpenList 正在限流", { exact: true })).toBeVisible();
+  await expect(page.getByText("OpenList 登录请求触发限流。")).toBeVisible();
+  await expect(page.getByText(/预计可重试/)).toBeVisible();
+  await expect(page.getByText(/队列暂停期间不会发起新的上传请求/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expectNoDocumentOverflow(page);
   await capture(page, testInfo, "upload-queue-paused");
 });
@@ -727,7 +745,7 @@ test("paused uploads expose retry controls without overflowing the viewport", as
 test("recording failure recovery adapts its actions and long paths to each viewport", async ({ page }, testInfo) => {
   await page.goto("/recovery");
   await expect(page.getByRole("heading", { name: "恢复中心" })).toBeVisible();
-  await expect(page.getByText("录制失败产物", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /录制失败产物/ })).toBeVisible();
   await expect(page.getByText(recordingFailure.filePath, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "确认有效" })).toBeVisible();
 
@@ -888,8 +906,373 @@ test("OpenList test distinguishes login success from a broken destination mount"
   await page.goto("/settings/upload");
   await expect(page.getByRole("heading", { name: "OpenList 服务端复制" })).toBeVisible();
   await page.getByRole("button", { name: "测试连接" }).click();
-  await expect(page.getByText("配置异常", { exact: true })).toBeVisible();
+  await expect(page.getByText(/配置异常/)).toBeVisible();
   await expect(page.getByText("目录可访问。", { exact: true })).toBeVisible();
   await expect(page.getByText("provider timeout", { exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
 });
+
+test("round 2 & 3 settings contracts: deduplicated room override, MP4 download menu, unified save (1A), seconds timeout (3A)", async ({ page }) => {
+  await page.goto("/live-rooms");
+  const actionButton =
+    (page.viewportSize()?.width ?? 0) <= 768
+      ? page.locator(".room-card").first().getByRole("button", { name: "更多操作" })
+      : page.locator("tbody tr").first().getByRole("button", { name: "更多操作" });
+  await actionButton.click();
+  await page.getByRole("menuitem", { name: "直播间配置" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.locator('button[role="combobox"]').nth(4).click();
+  await expect(page.getByRole("option", { name: "跟随全局" })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  await page.route("**/api/media/browser**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        currentPath: "bilibili",
+        parentPath: "",
+        breadcrumbs: [{ label: "根目录", relativePath: "" }],
+        items: [
+          {
+            name: "sample.mp4",
+            relativePath: "bilibili/sample.mp4",
+            type: "mp4",
+            sizeBytes: 1024 * 1024,
+            modifiedAt: "2026-08-02T12:00:00Z",
+            canPreview: true,
+            canTranscode: false
+          }
+        ]
+      })
+    });
+  });
+  await page.goto("/media-browser");
+  await page.getByRole("button", { name: "文件操作" }).click();
+  await expect(page.getByRole("menuitem", { name: "下载文件" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  let savedSystemBody: Record<string, unknown> | null = null;
+  let savedSsoBody: Record<string, unknown> | null = null;
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() === "PUT") {
+      savedSystemBody = route.request().postDataJSON();
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(savedSystemBody) });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ readWriteTimeoutMilliseconds: 15_000_000 })
+    });
+  });
+  await page.route("**/api/auth/oauth/settings", async (route) => {
+    if (route.request().method() === "PUT") {
+      savedSsoBody = route.request().postDataJSON();
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(savedSsoBody) });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        enabled: true,
+        displayName: "企业 SSO",
+        authority: "https://sso.example.com",
+        clientId: "client-1",
+        allowLocalPasswordLogin: true
+      })
+    });
+  });
+
+  await page.goto("/settings/recording");
+  await expect(page.getByText("读写超时（秒）", { exact: true })).toBeVisible();
+  const rwInput = page.locator("#setting-rw-timeout");
+  await expect(rwInput).toHaveValue("15");
+  await rwInput.fill("20");
+  await page.getByRole("tab", { name: "单点登录" }).click();
+  await expect(page.getByRole("button", { name: "保存单点登录配置" })).toHaveCount(0);
+  await page.locator("#setting-sso-display-name").fill("公司统一认证");
+  const unifiedSaveBtn = page.getByRole("button", { name: "保存修改" });
+  await expect(unifiedSaveBtn).toBeVisible();
+  await expect(page.getByText("有未保存的修改", { exact: true })).toBeVisible();
+  await expect(page.getByText(/有未保存的修改（/)).toHaveCount(0);
+  await unifiedSaveBtn.click();
+  await expect.poll(() => savedSystemBody?.readWriteTimeoutMilliseconds).toBe(20_000_000);
+  await expect.poll(() => savedSsoBody?.displayName).toBe("公司统一认证");
+});
+
+test("round 3 settings 4A collapsible email templates and disabled master-toggle linkage", async ({ page }) => {
+  await page.route("**/api/settings", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        enableEmailNotification: false,
+        emailSmtpHost: "smtp.example.com"
+      })
+    });
+  });
+
+  await page.goto("/settings/notifications");
+  await page.getByRole("button", { name: /邮件通知/ }).click();
+  // Sub-fields disabled when email notification master switch is off
+  await expect(page.locator("#setting-smtp-host")).toBeVisible();
+  await expect(page.locator("#setting-smtp-host")).toBeDisabled();
+  // Email HTML templates collapsed by default (Decision 4A)
+  await expect(page.getByText("开播通知模板", { exact: true })).toBeHidden();
+  await page.getByRole("button", { name: /邮件内容模板/ }).click();
+  await expect(page.getByText("开播通知模板", { exact: true })).toBeVisible();
+  await expectNoDocumentOverflow(page);
+});
+
+test("round 3 logs more-filters renders live-room Select dropdown", async ({ page }) => {
+  await page.route("**/api/logs**", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) });
+  });
+
+  await page.goto("/logs");
+  if ((page.viewportSize()?.width ?? 0) < 640) {
+    await page.getByRole("button", { name: /^筛选/ }).click();
+  }
+  await page.getByRole("button", { name: "更多筛选" }).click();
+  const roomTrigger = page.getByRole("combobox", { name: "按直播间筛选" });
+  await expect(roomTrigger).toBeVisible();
+  await roomTrigger.click();
+  await expect(page.getByRole("option", { name: /夏日音乐直播间/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expectNoDocumentOverflow(page);
+});
+
+test("round 3 mobile cards prevent wide-table overflow on media-browser and daily-reviews", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) > 768, "mobile-only card contract");
+
+  await page.route("**/api/media/browser**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        currentPath: "bilibili",
+        parentPath: "",
+        breadcrumbs: [{ label: "根目录", relativePath: "" }, { label: "bilibili", relativePath: "bilibili" }],
+        items: [
+          {
+            name: "夏日音乐直播间-2026-08-02-seg001.mp4",
+            relativePath: "bilibili/夏日音乐直播间-2026-08-02-seg001.mp4",
+            type: "mp4",
+            sizeBytes: 2_147_483_648,
+            modifiedAt: now,
+            canPreview: true,
+            canTranscode: false
+          }
+        ]
+      })
+    });
+  });
+
+  await page.goto("/media-browser");
+  await expect(page.getByTestId("media-mobile-cards")).toBeVisible();
+  await expect(page.locator('[data-slot="table"]')).toHaveCount(0);
+  await expectNoDocumentOverflow(page);
+
+  await page.route("**/api/reports/daily**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        date: "2026-08-01",
+        summary: {
+          activeLiveRoomCount: 1,
+          sessionCount: 2,
+          segmentCount: 4,
+          totalDurationSeconds: 7200,
+          warningCount: 1,
+          errorCount: 0,
+          totalDanmakuCount: 5400
+        },
+        rooms: [
+          {
+            roomId: room.roomId,
+            title: room.title,
+            anchorName: room.anchorName,
+            platformName: room.platformName,
+            sessionCount: 2,
+            segmentCount: 4,
+            totalDurationSeconds: 7200,
+            danmakuCount: 5400,
+            warningCount: 1,
+            errorCount: 0
+          }
+        ],
+        highlights: [],
+        moments: [
+          {
+            recordSessionId: session.id,
+            recordTaskId: task.id,
+            segmentIndex: 1,
+            liveRoomTitle: room.title,
+            platformName: room.platformName,
+            bucketStartedAt: "2026-08-01T13:00:00Z",
+            bucketEndedAt: "2026-08-01T13:05:00Z",
+            danmakuCount: 320
+          }
+        ]
+      })
+    });
+  });
+
+  await page.goto("/daily-reviews");
+  await expect(page.getByTestId("daily-rooms-mobile-cards")).toBeVisible();
+  await expect(page.getByTestId("daily-moments-mobile-cards")).toBeVisible();
+  await expect(page.locator('[data-slot="table"]')).toHaveCount(0);
+  await expectNoDocumentOverflow(page);
+});
+
+test("round 4 fast live-room creation shows probing badge on 200 and tracks short-link job on 202", async ({ page }) => {
+  const probingRoom = {
+    ...room,
+    id: "room-new-1",
+    roomId: "21452505",
+    title: null,
+    anchorName: null,
+    availabilityStatus: 0,
+    currentRecordingState: 0,
+    lastCheckedAt: null,
+    isPinned: false
+  };
+  let roomsList = [room];
+
+  await page.route("**/api/live-rooms", async (route) => {
+    if (route.request().method() === "POST") {
+      const payload = route.request().postDataJSON() as { url: string };
+      if (payload.url.includes("v.douyin.com")) {
+        await route.fulfill({
+          status: 202,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: "op-short-1",
+            kind: "liveRooms.create",
+            status: "queued",
+            stage: "解析直播间链接",
+            message: "正在联网解析短链并检测状态...",
+            progressCurrent: 0,
+            progressTotal: 1,
+            warnings: [],
+            createdAt: now,
+            canCancel: true
+          })
+        });
+        return;
+      }
+      roomsList = [probingRoom, room];
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(probingRoom) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(roomsList) });
+  });
+
+  await page.goto("/live-rooms");
+  // Option B on mobile: filter panel collapsed behind 筛选 button
+  if ((page.viewportSize()?.width ?? 0) < 640) {
+    await expect(page.getByRole("button", { name: /^筛选/ })).toBeVisible();
+  }
+
+  // Instant 200 creation -> probing badge visible
+  await page.getByRole("button", { name: "新增直播间" }).click();
+  await page.locator("#create-room-url").fill("https://live.bilibili.com/21452505");
+  await page.getByRole("button", { name: "添加直播间" }).click();
+  await expect(page.getByText("检测中", { exact: true }).first()).toBeVisible();
+
+  // Short-link 202 creation -> background job toast
+  await page.getByRole("button", { name: "新增直播间" }).click();
+  await page.locator("#create-room-url").fill("https://v.douyin.com/iRNBHO6u/");
+  await page.getByRole("button", { name: "添加直播间" }).click();
+  await expect(page.getByText("短链已提交后台解析，可在顶部进度栏查看")).toBeVisible();
+  await expectNoDocumentOverflow(page);
+});
+
+test("round 4 settings API keys tab supports AI OpenAPI card, create with one-time reveal, toggle and revoke", async ({ page }) => {
+  let keys = [
+    {
+      id: "key-existing-1",
+      name: "只读监控助手",
+      keyPrefix: "lr_live_aB3dE9fG...",
+      scope: 1,
+      isEnabled: true,
+      expiresAt: null,
+      lastUsedAt: now,
+      lastUsedIp: "192.168.1.20",
+      createdAt: now
+    }
+  ];
+
+  await page.route("**/api/auth/api-keys**", async (route) => {
+    const method = route.request().method();
+    const url = new URL(route.request().url());
+    if (method === "GET") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(keys) });
+      return;
+    }
+    if (method === "POST") {
+      const payload = route.request().postDataJSON() as { name: string; scope: number };
+      const created = {
+        id: "key-created-2",
+        name: payload.name,
+        keyPrefix: "lr_live_zY9xW8vU...",
+        scope: payload.scope,
+        isEnabled: true,
+        expiresAt: "2026-11-01T12:00:00Z",
+        lastUsedAt: null,
+        lastUsedIp: null,
+        createdAt: now
+      };
+      keys = [created, ...keys];
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          apiKey: created,
+          plaintextKey: "lr_live_zY9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE"
+        })
+      });
+      return;
+    }
+    if (method === "PATCH") {
+      const id = url.pathname.split("/").pop()!;
+      const payload = route.request().postDataJSON() as { isEnabled?: boolean };
+      keys = keys.map((item) => (item.id === id ? { ...item, ...payload } : item));
+      const updated = keys.find((item) => item.id === id);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(updated) });
+      return;
+    }
+    if (method === "DELETE") {
+      const id = url.pathname.split("/").pop()!;
+      keys = keys.filter((item) => item.id !== id);
+      await route.fulfill({ status: 204, body: "" });
+      return;
+    }
+  });
+
+  await page.goto("/settings/api-keys");
+  if ((page.viewportSize()?.width ?? 0) < 640) {
+    await expect(page.getByText("/api/openapi/ai.json")).toBeHidden();
+    await page.getByRole("button", { name: "第三方 AI 与 OpenAPI 接入" }).click();
+  }
+  await expect(page.getByText("/api/openapi/ai.json")).toBeVisible();
+  await expect(page.getByText("只读监控助手").locator("visible=true").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "创建密钥" }).click();
+  await page.locator("#api-key-name").fill("ChatGPT 录播助手");
+  await page.getByRole("button", { name: "生成密钥" }).click();
+
+  await expect(page.getByText("仅展示一次", { exact: true })).toBeVisible();
+  await expect(page.getByText("lr_live_zY9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE")).toBeVisible();
+  await page.getByRole("button", { name: "我已妥善保存" }).click();
+
+  await expect(page.getByText("ChatGPT 录播助手").locator("visible=true").first()).toBeVisible();
+  await expectNoDocumentOverflow(page);
+});
+
+

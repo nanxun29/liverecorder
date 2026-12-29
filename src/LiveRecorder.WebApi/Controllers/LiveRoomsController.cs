@@ -20,6 +20,7 @@ public sealed class LiveRoomsController : ControllerBase
         _operationJobCoordinator = operationJobCoordinator;
     }
 
+    /// <summary>获取全部已监控直播间列表及当前开播/录制状态。</summary>
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<LiveRoomDto>>> List(CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.ListAsync(cancellationToken));
@@ -35,6 +36,7 @@ public sealed class LiveRoomsController : ControllerBase
             fileName);
     }
 
+    /// <summary>根据直播间 ID 获取单个直播间详情与生效录制配置。</summary>
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<LiveRoomDto>> Get(Guid id, CancellationToken cancellationToken)
     {
@@ -42,14 +44,32 @@ public sealed class LiveRoomsController : ControllerBase
         return result is null ? NotFound() : Ok(result);
     }
 
-    [HttpPost]
-    public async Task<ActionResult<LiveRoomDto>> Create([FromBody] CreateLiveRoomRequest request, CancellationToken cancellationToken) =>
-        Ok(await _liveRoomService.CreateAsync(request, cancellationToken));
-
     /// <summary>
-    /// Imports live rooms as a background operation: every line may hit the platform (and even start a
-    /// recording), so the client gets a job handle immediately and can watch or cancel it.
+    /// 添加直播间。常见链接或房间号本地快速解析后立即入库（200 OK）并在后台异步探活；
+    /// 短链等需要联网重定向解析的链接自动转为后台任务（202 Accepted）。
     /// </summary>
+    [HttpPost]
+    [ProducesResponseType(typeof(LiveRoomDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(OperationJobDto), StatusCodes.Status202Accepted)]
+    public async Task<IActionResult> Create([FromBody] CreateLiveRoomRequest request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.Url) ||
+            request.DetectImmediately ||
+            _liveRoomService.TryParseRoomLocally(request.Url, request.PlatformOverride, out _))
+        {
+            return Ok(await _liveRoomService.CreateAsync(request, cancellationToken));
+        }
+
+        var job = await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.LiveRoomCreate,
+            request,
+            concurrencyKey: null,
+            requestedByUserId: CurrentUserId(),
+            cancellationToken);
+        return Accepted(job);
+    }
+
+    /// <summary>批量导入直播间（后台异步执行，返回 202 OperationJobDto）。</summary>
     [HttpPost("import")]
     public async Task<ActionResult<OperationJobDto>> Import(
         [FromBody] ImportLiveRoomsRequest request,
@@ -64,10 +84,12 @@ public sealed class LiveRoomsController : ControllerBase
         return Accepted(job);
     }
 
+    /// <summary>立即联网检测并刷新指定直播间的开播状态与主播信息。</summary>
     [HttpPost("{id:guid}/refresh")]
     public async Task<ActionResult<LiveRoomDto>> Refresh(Guid id, CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.RefreshStatusAsync(id, cancellationToken));
 
+    /// <summary>启用或停用指定直播间的监控与自动录制。</summary>
     [HttpPut("{id:guid}/enabled")]
     public async Task<ActionResult<LiveRoomDto>> SetEnabled(
         Guid id,
@@ -75,18 +97,21 @@ public sealed class LiveRoomsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.SetEnabledAsync(id, request.IsEnabled, cancellationToken));
 
+    /// <summary>批量启用或停用多个直播间。</summary>
     [HttpPost("batch/enabled")]
     public async Task<ActionResult<BatchLiveRoomsResultDto>> SetEnabledBatch(
         [FromBody] BatchSetLiveRoomsEnabledRequest request,
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.SetEnabledBatchAsync(request, cancellationToken));
 
+    /// <summary>批量删除多个直播间（仅 Admin 权限密钥可调用）。</summary>
     [HttpPost("batch/delete")]
     public async Task<ActionResult<BatchLiveRoomsResultDto>> DeleteBatch(
         [FromBody] BatchDeleteLiveRoomsRequest request,
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.DeleteBatchAsync(request, cancellationToken));
 
+    /// <summary>更新指定直播间的独立录制参数覆盖项（画质、格式、分片时长、弹幕等）。</summary>
     [HttpPut("{id:guid}/settings")]
     public async Task<ActionResult<LiveRoomDto>> UpdateSettings(
         Guid id,
@@ -94,6 +119,7 @@ public sealed class LiveRoomsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.UpdateSettingsAsync(id, request, cancellationToken));
 
+    /// <summary>更新直播间的管理元数据（备注、别名、置顶、重点标记、巡检间隔覆盖）。</summary>
     [HttpPut("{id:guid}/metadata")]
     public async Task<ActionResult<LiveRoomDto>> UpdateMetadata(
         Guid id,
@@ -101,6 +127,7 @@ public sealed class LiveRoomsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.UpdateMetadataAsync(id, request, cancellationToken));
 
+    /// <summary>删除指定直播间。</summary>
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {

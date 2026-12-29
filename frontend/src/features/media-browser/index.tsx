@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import {
-  AlertCircle,
+  ArrowUp,
+  ChevronDown,
   ChevronRight,
+  Download,
   FileText,
+  Film,
   FolderOpen,
+  Loader2,
   MoreHorizontal,
   RefreshCw,
-  Search,
-  Video
+  Video,
+  X
 } from 'lucide-react'
-import apiClient, { buildApiUrl, getApiErrorMessage } from '@/api/client'
+import apiClient, { getApiErrorMessage } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { Main } from '@/components/layout/main'
 import { MetricChips, PageHeader } from '@/components/page-header'
+import { LoadErrorAlert } from '@/components/page-error-alert'
+import { SearchInput } from '@/components/search-input'
 import { EmptyState } from '@/components/empty-state'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -29,7 +36,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -46,8 +52,10 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { MediaBrowserItem, MediaBrowserResponse } from '@/types'
 import { formatDate, formatFileSize } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 function typeLabel(type: string) {
   switch (type) {
@@ -67,22 +75,37 @@ function typeLabel(type: string) {
 function iconForItem(item: MediaBrowserItem) {
   if (item.type === 'directory') return FolderOpen
   if (item.type === 'mp4') return Video
+  if (item.type === 'ts') return Film
   return FileText
+}
+
+function iconContainerClass(type: string) {
+  if (type === 'directory') return 'bg-primary/10 text-primary'
+  if (type === 'mp4') return 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
+  if (type === 'ts') return 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+  return 'bg-muted text-muted-foreground'
 }
 
 export function MediaBrowserPage() {
   const { submitJob } = useJobSubmission()
+  const isMobile = useIsMobile()
   const directoryRequest = useRef<AbortController | null>(null)
+  const previewRequest = useRef<AbortController | null>(null)
+  const previewObjectUrlRef = useRef<string | null>(null)
 
   const [loading, setLoading] = useState(false)
   const [transcodePath, setTranscodePath] = useState<string | null>(null)
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
   const [loadError, setLoadError] = useState('')
   const [browser, setBrowser] = useState<MediaBrowserResponse | null>(null)
   const [previewVisible, setPreviewVisible] = useState(false)
   const [previewTitle, setPreviewTitle] = useState('')
   const [previewUrl, setPreviewUrl] = useState('')
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
   const [mediaSearch, setMediaSearch] = useState('')
   const [mediaType, setMediaType] = useState('all')
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
 
   const directoryCount = browser?.items.filter((item) => item.type === 'directory').length ?? 0
   const mediaFileCount = browser?.items.filter((item) => item.type !== 'directory').length ?? 0
@@ -104,11 +127,25 @@ export function MediaBrowserPage() {
     })
   }, [browser, mediaSearch, mediaType])
 
-  const loadDirectory = useCallback(async (path = '') => {
+  const revokePreviewUrl = useCallback(() => {
+    previewRequest.current?.abort()
+    previewRequest.current = null
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current)
+      previewObjectUrlRef.current = null
+    }
+    setPreviewUrl('')
+    setPreviewLoading(false)
+    setPreviewError('')
+  }, [])
+
+  const loadDirectory = useCallback(async (path = '', options?: { preserveFilters?: boolean }) => {
     setLoading(true)
     setLoadError('')
-    setMediaSearch('')
-    setMediaType('all')
+    if (!options?.preserveFilters) {
+      setMediaSearch('')
+      setMediaType('all')
+    }
     directoryRequest.current?.abort()
     const controller = new AbortController()
     directoryRequest.current = controller
@@ -125,7 +162,10 @@ export function MediaBrowserPage() {
       }
       setLoadError(getApiErrorMessage(error, '录制目录加载失败，请稍后重试。'))
     } finally {
-      setLoading(false)
+      if (directoryRequest.current === controller) {
+        directoryRequest.current = null
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -133,8 +173,9 @@ export function MediaBrowserPage() {
     void loadDirectory()
     return () => {
       directoryRequest.current?.abort()
+      revokePreviewUrl()
     }
-  }, [loadDirectory])
+  }, [loadDirectory, revokePreviewUrl])
 
   function clearFilters() {
     setMediaSearch('')
@@ -146,21 +187,20 @@ export function MediaBrowserPage() {
   }
 
   function refreshCurrentDirectory() {
-    void loadDirectory(browser?.currentPath ?? '')
+    void loadDirectory(browser?.currentPath ?? '', { preserveFilters: true })
   }
 
   async function transcodeFile(item: MediaBrowserItem) {
     setTranscodePath(item.relativePath)
     try {
-      // ffmpeg runs in the background: the page stays responsive and the job can be cancelled.
       await submitJob(
         '/media/transcode-file',
         { relativePath: item.relativePath },
         {
-          successMessage: '转码已提交到后台，可在进度卡片中查看进度或取消。',
+          successMessage: '转码已提交，可在顶部进度栏查看进度或取消',
           onSettled: (job) => {
             if (job.status === 'succeeded') {
-              void loadDirectory(browser?.currentPath ?? '')
+              void loadDirectory(browser?.currentPath ?? '', { preserveFilters: true })
             }
           }
         }
@@ -170,110 +210,276 @@ export function MediaBrowserPage() {
     }
   }
 
-  function previewVideo(item: MediaBrowserItem) {
+  async function previewVideo(item: MediaBrowserItem) {
+    revokePreviewUrl()
     setPreviewTitle(item.name)
-    setPreviewUrl(buildApiUrl('/media/file', { path: item.relativePath }))
     setPreviewVisible(true)
+    setPreviewLoading(true)
+    setPreviewError('')
+
+    const controller = new AbortController()
+    previewRequest.current = controller
+
+    try {
+      const { data } = await apiClient.get<Blob>('/media/file', {
+        params: { path: item.relativePath },
+        responseType: 'blob',
+        signal: controller.signal
+      })
+      if (controller.signal.aborted) return
+      const url = URL.createObjectURL(data)
+      previewObjectUrlRef.current = url
+      setPreviewUrl(url)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      setPreviewError(getApiErrorMessage(error, '视频预览加载失败，请稍后重试或改为下载查看。'))
+    } finally {
+      if (previewRequest.current === controller) {
+        previewRequest.current = null
+        setPreviewLoading(false)
+      }
+    }
   }
 
-  function openFile(item: MediaBrowserItem, download = false) {
-    const url = buildApiUrl('/media/file', {
-      path: item.relativePath,
-      download: download ? 'true' : undefined
-    })
-    window.open(url, '_blank', 'noopener,noreferrer')
+  async function fetchAuthenticatedFile(item: MediaBrowserItem, download: boolean) {
+    setDownloadingPath(item.relativePath)
+    try {
+      const { data } = await apiClient.get<Blob>('/media/file', {
+        params: {
+          path: item.relativePath,
+          download: download ? 'true' : undefined
+        },
+        responseType: 'blob'
+      })
+      const objectUrl = URL.createObjectURL(data)
+      if (download) {
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = item.name
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000)
+      } else {
+        window.open(objectUrl, '_blank', 'noopener,noreferrer')
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, download ? '文件下载失败，请稍后重试' : '文件打开失败，请稍后重试'))
+    } finally {
+      setDownloadingPath(null)
+    }
   }
 
   const breadcrumbs = browser?.breadcrumbs ?? []
 
+  function renderPrimaryAction(row: MediaBrowserItem, isBusy: boolean, canPreview: boolean, className?: string) {
+    if (row.type === 'directory') {
+      return (
+        <Button size='sm' variant='outline' className={className} onClick={() => openDirectory(row.relativePath)}>
+          打开
+          <ChevronRight />
+        </Button>
+      )
+    }
+    if (canPreview) {
+      return (
+        <Button size='sm' className={className} onClick={() => void previewVideo(row)}>
+          预览
+        </Button>
+      )
+    }
+    if (row.type === 'xml') {
+      return (
+        <Button
+          size='sm'
+          className={className}
+          disabled={isBusy}
+          onClick={() => void fetchAuthenticatedFile(row, false)}
+        >
+          {isBusy && <Loader2 className='size-3.5 animate-spin' />}
+          查看
+        </Button>
+      )
+    }
+    return (
+      <Button
+        size='sm'
+        className={className}
+        disabled={isBusy}
+        onClick={() => void fetchAuthenticatedFile(row, true)}
+      >
+        {isBusy && <Loader2 className='size-3.5 animate-spin' />}
+        下载
+      </Button>
+    )
+  }
+
+  function renderMoreMenu(row: MediaBrowserItem, isBusy: boolean, hasSecondaryDownload: boolean) {
+    const isTranscoding = transcodePath === row.relativePath
+    return (
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button size='icon-sm' variant='ghost' aria-label='文件操作'>
+                <MoreHorizontal className='size-4' />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent>更多操作</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align='end'>
+          {hasSecondaryDownload && (
+            <DropdownMenuItem disabled={isBusy} onClick={() => void fetchAuthenticatedFile(row, true)}>
+              {isBusy ? <Loader2 className='size-4 animate-spin' /> : <Download className='size-4' />}
+              下载文件
+            </DropdownMenuItem>
+          )}
+          {row.canTranscode && (
+            <DropdownMenuItem disabled={isTranscoding} onClick={() => void transcodeFile(row)}>
+              {isTranscoding ? <Loader2 className='size-4 animate-spin' /> : <Film className='size-4' />}
+              转码为 MP4
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+  }
+
+  const activeMediaFilterCount = mediaType !== 'all' ? 1 : 0
+
   return (
-    <Main className='space-y-6'>
+    <Main className='space-y-4 sm:space-y-6'>
       <PageHeader
         title='录制目录'
         actions={
-          <Button variant='outline' onClick={refreshCurrentDirectory}>
-            <RefreshCw className='size-4' />
-            刷新
+          <Button
+            variant='outline'
+            className='size-8 px-0 sm:h-9 sm:w-auto sm:px-3'
+            disabled={loading}
+            onClick={refreshCurrentDirectory}
+          >
+            <RefreshCw className={loading ? 'size-4 animate-spin' : 'size-4'} />
+            <span className='sr-only sm:not-sr-only'>刷新</span>
           </Button>
         }
       />
 
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertCircle className='size-4' />
-          <AlertTitle>加载失败</AlertTitle>
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={refreshCurrentDirectory}
+          retrying={loading}
+        />
       )}
 
       <Card className='gap-0 overflow-hidden py-0'>
-        <div className='flex flex-col gap-3 border-b px-5 py-4 lg:flex-row lg:items-center lg:justify-between'>
-          <nav className='flex min-w-0 flex-wrap items-center gap-1 text-sm' aria-label='目录路径'>
-            <FolderOpen className='me-1 size-4 shrink-0 text-muted-foreground' />
-            {breadcrumbs.length === 0 && (
-              <span className='font-medium text-foreground'>根目录</span>
-            )}
-            {breadcrumbs.map((breadcrumb, index) => (
-              <span key={breadcrumb.relativePath || 'root'} className='flex min-w-0 items-center gap-1'>
-                {index > 0 && <ChevronRight className='size-3.5 shrink-0 text-muted-foreground/60' />}
-                <button
-                  type='button'
-                  className={
-                    index === breadcrumbs.length - 1
-                      ? 'max-w-[220px] truncate font-medium text-foreground'
-                      : 'max-w-[180px] truncate text-muted-foreground transition-colors hover:text-foreground'
-                  }
-                  onClick={() => openDirectory(breadcrumb.relativePath)}
-                >
-                  {breadcrumb.label}
-                </button>
-              </span>
-            ))}
-          </nav>
+        <div className='flex flex-col gap-2 border-b px-3.5 py-2.5 sm:gap-3 sm:px-5 sm:py-4 lg:flex-row lg:items-center lg:justify-between'>
+          <div className='flex items-center justify-between gap-2 lg:contents'>
+            <nav className='flex min-w-0 flex-wrap items-center gap-1 text-sm' aria-label='目录路径'>
+              <FolderOpen className='me-1 size-4 shrink-0 text-muted-foreground' />
+              {breadcrumbs.length === 0 && (
+                <span className='font-medium text-foreground'>根目录</span>
+              )}
+              {breadcrumbs.map((breadcrumb, index) => (
+                <span key={breadcrumb.relativePath || 'root'} className='flex min-w-0 items-center gap-1'>
+                  {index > 0 && <ChevronRight className='size-3.5 shrink-0 text-muted-foreground/60' />}
+                  <button
+                    type='button'
+                    className={
+                      index === breadcrumbs.length - 1
+                        ? 'max-w-[220px] truncate font-medium text-foreground'
+                        : 'max-w-[180px] truncate text-muted-foreground transition-colors hover:text-foreground'
+                    }
+                    onClick={() => openDirectory(breadcrumb.relativePath)}
+                  >
+                    {breadcrumb.label}
+                  </button>
+                </span>
+              ))}
+            </nav>
 
-          <div className='flex flex-wrap items-center gap-2'>
-            <MetricChips
-              items={[
-                { label: '子目录', value: directoryCount },
-                { label: '媒体文件', value: mediaFileCount },
-                { label: '待转码', value: transcodeReadyCount, tone: 'amber' }
-              ]}
-            />
-            {browser?.parentPath !== undefined && browser?.parentPath !== null && (
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => openDirectory(browser.parentPath || '')}
-              >
-                返回上级
-              </Button>
-            )}
+            <div className='flex shrink-0 flex-wrap items-center gap-2'>
+              <MetricChips
+                className='hidden sm:flex'
+                items={[
+                  { label: '子目录', value: directoryCount },
+                  { label: '媒体文件', value: mediaFileCount },
+                  { label: '待转码', value: transcodeReadyCount, tone: 'amber' }
+                ]}
+              />
+              {browser?.parentPath !== undefined && browser?.parentPath !== null && (
+                <Button
+                  variant='outline'
+                  className='h-8 px-2.5 sm:h-9 sm:px-3'
+                  onClick={() => openDirectory(browser.parentPath || '')}
+                >
+                  <ArrowUp className='size-4' />
+                  <span className='hidden sm:inline'>返回</span>上级
+                </Button>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className='flex flex-col gap-2 border-b px-4 py-3 sm:flex-row sm:items-center'>
-          <div className='relative w-full sm:w-80'>
-            <Search className='pointer-events-none absolute top-1/2 inset-s-2.5 size-4 -translate-y-1/2 text-muted-foreground' />
-            <Input
+        <div className='flex flex-col gap-2 border-b px-3 py-2.5 sm:flex-row sm:items-center sm:px-4 sm:py-3'>
+          <div className='flex items-center gap-1.5 sm:w-80'>
+            <SearchInput
               value={mediaSearch}
-              onChange={(event) => setMediaSearch(event.target.value)}
+              onChange={setMediaSearch}
               placeholder='搜索文件名或相对路径'
-              className='ps-8'
+              className='min-w-0 flex-1'
             />
+            <Button
+              type='button'
+              variant={mobileFiltersOpen || activeMediaFilterCount > 0 ? 'secondary' : 'outline'}
+              className='h-9 shrink-0 gap-1 px-2.5 sm:hidden'
+              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+              aria-expanded={mobileFiltersOpen}
+            >
+              筛选
+              {activeMediaFilterCount > 0 && (
+                <span className='inline-flex size-4 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground'>
+                  {activeMediaFilterCount}
+                </span>
+              )}
+              <ChevronDown
+                className={cn('size-3.5 transition-transform', mobileFiltersOpen && 'rotate-180')}
+              />
+            </Button>
           </div>
-          <Select value={mediaType} onValueChange={setMediaType}>
-            <SelectTrigger className='w-[132px]' aria-label='文件类型筛选'>
-              <SelectValue placeholder='全部类型' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部类型</SelectItem>
-              <SelectItem value='directory'>目录</SelectItem>
-              <SelectItem value='video'>视频</SelectItem>
-              <SelectItem value='xml'>XML</SelectItem>
-              <SelectItem value='other'>其他</SelectItem>
-            </SelectContent>
-          </Select>
-          <span className='text-xs text-muted-foreground tabular-nums sm:ml-auto'>
+          <div
+            className={cn(
+              'flex flex-wrap items-center gap-2',
+              !mobileFiltersOpen && 'hidden sm:flex'
+            )}
+          >
+            <Select value={mediaType} onValueChange={setMediaType}>
+              <SelectTrigger className='w-[132px]' aria-label='文件类型筛选'>
+                <SelectValue placeholder='全部类型' />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='all'>全部类型</SelectItem>
+                <SelectItem value='directory'>目录</SelectItem>
+                <SelectItem value='video'>视频</SelectItem>
+                <SelectItem value='xml'>XML</SelectItem>
+                <SelectItem value='other'>其他</SelectItem>
+              </SelectContent>
+            </Select>
+            {(mediaSearch.trim() !== '' || mediaType !== 'all') && (
+              <Button variant='ghost' onClick={clearFilters} className='px-2.5'>
+                重置
+                <X className='size-3.5' />
+              </Button>
+            )}
+          </div>
+          <span
+            className={cn(
+              'text-xs text-muted-foreground tabular-nums sm:ml-auto',
+              !mobileFiltersOpen && 'hidden sm:inline'
+            )}
+          >
             {filteredItems.length} / {browser?.items.length ?? 0}
           </span>
         </div>
@@ -292,6 +498,53 @@ export function MediaBrowserPage() {
               onAction={browser.items.length === 0 ? undefined : clearFilters}
             />
           </div>
+        ) : browser && isMobile ? (
+          <div className='grid gap-3 p-4' data-testid='media-mobile-cards'>
+            {filteredItems.map((row) => {
+              const Icon = iconForItem(row)
+              const canPreview = row.canPreview ?? row.type === 'mp4'
+              const isBusy = downloadingPath === row.relativePath
+              const hasSecondaryDownload = row.type === 'mp4' || row.type === 'xml'
+              const hasMenuActions = row.type !== 'directory' && (hasSecondaryDownload || row.canTranscode)
+
+              return (
+                <article
+                  key={row.relativePath}
+                  className='media-card grid min-w-0 gap-3 rounded-xl border bg-card p-3.5'
+                >
+                  <div className='flex min-w-0 items-start gap-3'>
+                    <span
+                      className={cn(
+                        'flex size-9 shrink-0 items-center justify-center rounded-lg',
+                        iconContainerClass(row.type)
+                      )}
+                    >
+                      <Icon className='size-4' />
+                    </span>
+                    <div className='min-w-0 flex-1'>
+                      <div className='break-all text-sm font-medium leading-snug'>{row.name}</div>
+                      {row.relativePath !== row.name && (
+                        <div className='mt-0.5 truncate font-mono text-xs text-muted-foreground'>
+                          {row.relativePath}
+                        </div>
+                      )}
+                      <div className='mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums'>
+                        <span className='rounded-md border bg-background px-1.5 py-0.5 text-[11px] font-medium'>
+                          {typeLabel(row.type)}
+                        </span>
+                        {row.type !== 'directory' && <span>{formatFileSize(row.sizeBytes)}</span>}
+                        <span>{formatDate(row.modifiedAt)}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className='flex items-center gap-2 border-t pt-2.5'>
+                    {renderPrimaryAction(row, isBusy, canPreview, 'flex-1')}
+                    {hasMenuActions && renderMoreMenu(row, isBusy, hasSecondaryDownload)}
+                  </div>
+                </article>
+              )
+            })}
+          </div>
         ) : browser ? (
           <div className='overflow-x-auto' data-testid='media-table-scroll'>
             <Table>
@@ -307,18 +560,17 @@ export function MediaBrowserPage() {
               <TableBody>
                 {filteredItems.map((row) => {
                   const Icon = iconForItem(row)
+                  const canPreview = row.canPreview ?? row.type === 'mp4'
+                  const isBusy = downloadingPath === row.relativePath
+                  const hasSecondaryDownload = row.type === 'mp4' || row.type === 'xml'
+                  const hasMenuActions = row.type !== 'directory' && (hasSecondaryDownload || row.canTranscode)
+
                   return (
                     <TableRow key={row.relativePath} className='group'>
                       <TableCell className='ps-4'>
                         <div className='flex items-center gap-3'>
                           <span
-                            className={
-                              row.type === 'directory'
-                                ? 'flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary'
-                                : row.type === 'mp4'
-                                  ? 'flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400'
-                                  : 'flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground'
-                            }
+                            className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${iconContainerClass(row.type)}`}
                           >
                             <Icon className='size-4' />
                           </span>
@@ -338,62 +590,15 @@ export function MediaBrowserPage() {
                         </span>
                       </TableCell>
                       <TableCell className='text-xs text-muted-foreground tabular-nums'>
-                        {formatFileSize(row.sizeBytes)}
+                        {row.type === 'directory' ? '--' : formatFileSize(row.sizeBytes)}
                       </TableCell>
-                      <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
+                      <TableCell className='text-xs whitespace-nowrap text-muted-foreground tabular-nums'>
                         {formatDate(row.modifiedAt)}
                       </TableCell>
                       <TableCell className='pe-4'>
                         <div className='flex items-center justify-end gap-1'>
-                          {row.type === 'directory' ? (
-                            <Button size='sm' variant='outline' onClick={() => openDirectory(row.relativePath)}>
-                              打开
-                              <ChevronRight />
-                            </Button>
-                          ) : row.type === 'mp4' ? (
-                            <Button size='sm' onClick={() => previewVideo(row)}>
-                              预览
-                            </Button>
-                          ) : row.type === 'xml' ? (
-                            <Button size='sm' onClick={() => openFile(row)}>
-                              查看
-                            </Button>
-                          ) : (
-                            <Button size='sm' onClick={() => openFile(row, true)}>
-                              下载
-                            </Button>
-                          )}
-
-                          {row.type !== 'directory' &&
-                            (row.canTranscode || row.type === 'mp4' || row.type === 'xml') && (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button
-                                    size='sm'
-                                    variant='ghost'
-                                    className='size-7 px-0'
-                                    aria-label='文件操作'
-                                  >
-                                    <MoreHorizontal />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align='end'>
-                                  {row.type === 'xml' && (
-                                    <DropdownMenuItem onClick={() => openFile(row, true)}>
-                                      下载文件
-                                    </DropdownMenuItem>
-                                  )}
-                                  {row.canTranscode && (
-                                    <DropdownMenuItem
-                                      disabled={transcodePath === row.relativePath}
-                                      onClick={() => void transcodeFile(row)}
-                                    >
-                                      转码为 MP4
-                                    </DropdownMenuItem>
-                                  )}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            )}
+                          {renderPrimaryAction(row, isBusy, canPreview)}
+                          {hasMenuActions && renderMoreMenu(row, isBusy, hasSecondaryDownload)}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -405,19 +610,38 @@ export function MediaBrowserPage() {
         ) : null}
       </Card>
 
-      <Dialog open={previewVisible} onOpenChange={setPreviewVisible}>
+      <Dialog
+        open={previewVisible}
+        onOpenChange={(open) => {
+          setPreviewVisible(open)
+          if (!open) {
+            revokePreviewUrl()
+          }
+        }}
+      >
         <DialogContent className='w-[min(980px,92vw)] sm:max-w-[980px]'>
           <DialogHeader>
             <DialogTitle className='break-all'>{previewTitle}</DialogTitle>
           </DialogHeader>
-          {previewUrl && (
+          {previewLoading ? (
+            <div className='grid aspect-video min-h-[240px] place-items-center rounded-lg border border-dashed bg-muted/30 text-sm text-muted-foreground'>
+              <span className='inline-flex items-center gap-2'>
+                <Loader2 className='size-4 animate-spin' />
+                正在加载视频…
+              </span>
+            </div>
+          ) : previewError ? (
+            <div className='grid aspect-video min-h-[240px] place-items-center rounded-lg border border-dashed bg-muted/30 px-6 text-center text-sm text-destructive'>
+              {previewError}
+            </div>
+          ) : previewUrl ? (
             <video
               className='max-h-[72vh] w-full rounded-lg bg-black'
               src={previewUrl}
               controls
               preload='metadata'
             />
-          )}
+          ) : null}
         </DialogContent>
       </Dialog>
     </Main>

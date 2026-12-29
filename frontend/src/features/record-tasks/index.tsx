@@ -3,22 +3,29 @@ import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
   ChevronDown,
+  FileX,
+  Filter,
+  FolderX,
+  Info,
   Loader2,
   MoreHorizontal,
   RefreshCw,
-  Search,
+  StopCircle,
   Trash2,
-  Wifi
+  Upload,
+  X,
+  Zap
 } from 'lucide-react'
 import apiClient, {
   buildApiUrl,
   getApiErrorMessage,
   getBackendUnavailableMessage
 } from '@/api/client'
-import { isTerminalStatus, type OperationJob } from '@/api/operations'
+import { getOperationJobTitle, isTerminalStatus, type OperationJob } from '@/api/operations'
 import { markBackendAvailable, markBackendUnavailable } from '@/lib/backend-status'
+import { formatDate, formatDurationSeconds as formatDuration, formatFileSize } from '@/lib/format'
 import { useOperationsStore } from '@/stores/operations-store'
-import { useViewport } from '@/hooks/use-viewport'
+import { useIsMobile } from '@/hooks/use-mobile'
 import type {
   CleanupOperation,
   CleanupVideoFileCondition,
@@ -37,7 +44,10 @@ import {
 } from '@/types'
 import { Main } from '@/components/layout/main'
 import { MetricChips, PageHeader } from '@/components/page-header'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
+import { HeaderStatusPill, HintTooltip, LoadErrorAlert } from '@/components/page-error-alert'
+import { SearchInput } from '@/components/search-input'
 import { StatusBadge } from '@/components/status-badge'
 import { OperationProgressCard } from '@/components/operation/operation-progress-card'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -59,7 +69,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -78,6 +87,7 @@ import {
   SheetHeader,
   SheetTitle
 } from '@/components/ui/sheet'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Table,
   TableBody,
@@ -103,17 +113,6 @@ const cleanupStatusLabelMap: Record<CleanupOperation['status'], string> = {
   completed: '已完成',
   failed: '已失败',
   cancelled: '已取消'
-}
-
-const operationJobTitles: Record<string, string> = {
-  'recordTasks.delete': '后台删除分片',
-  'recordTasks.deleteMissingFiles': '后台清理无文件分片',
-  'recordTasks.transcode': '手动转码',
-  'recordTasks.eventScript': '分片完成事件脚本'
-}
-
-function operationJobTitle(kind: string) {
-  return operationJobTitles[kind] ?? kind
 }
 
 const conditionalVideoFileOptions: { label: string; value: CleanupVideoFileCondition }[] = [
@@ -146,22 +145,6 @@ function formatProgress(value?: number) {
   return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(0)}%` : '处理中'
 }
 
-function formatDate(value?: string) {
-  return value ? new Date(value).toLocaleString() : '-'
-}
-
-function formatDuration(seconds?: number) {
-  return typeof seconds === 'number' ? `${seconds.toFixed(0)}s` : '-'
-}
-
-function formatFileSize(bytes?: number) {
-  if (typeof bytes !== 'number' || Number.isNaN(bytes)) return '-'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
-}
-
 function TaskProgress({ task }: { task: RecordTask }) {
   if (!hasPostProcess(task)) return null
   const percent = Math.max(0, Math.min(100, task.postProcessProgressPercent ?? 0))
@@ -180,7 +163,7 @@ function TaskProgress({ task }: { task: RecordTask }) {
 
 export function RecordTasksPage() {
   const navigate = useNavigate()
-  const { isMobile } = useViewport()
+  const isMobile = useIsMobile()
   const operationsJobs = useOperationsStore((state) => state.jobs)
   const trackedIds = useOperationsStore((state) => state.trackedIds)
 
@@ -209,6 +192,7 @@ export function RecordTasksPage() {
   const [deleting, setDeleting] = useState(false)
   const [cleanupOperation, setCleanupOperation] = useState<CleanupOperation | null>(null)
   const [sheetSession, setSheetSession] = useState<RecordSession | null>(null)
+  const [stopConfirmSession, setStopConfirmSession] = useState<RecordSession | null>(null)
 
   const [deleteDialog, setDeleteDialog] = useState<{
     open: boolean
@@ -239,7 +223,9 @@ export function RecordTasksPage() {
   }, [])
 
   const cleanupFinished =
-    cleanupOperation?.status === 'completed' || cleanupOperation?.status === 'failed'
+    cleanupOperation?.status === 'completed' ||
+    cleanupOperation?.status === 'failed' ||
+    cleanupOperation?.status === 'cancelled'
 
   const applySessionsSnapshot = useCallback(
     (
@@ -365,7 +351,11 @@ export function RecordTasksPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionState, pageSize])
 
+  const lastSearchRef = useRef(sessionSearch)
+
   useEffect(() => {
+    if (lastSearchRef.current === sessionSearch) return
+    lastSearchRef.current = sessionSearch
     if (searchTimerRef.current !== null) window.clearTimeout(searchTimerRef.current)
     searchTimerRef.current = window.setTimeout(() => {
       setCurrentPage(1)
@@ -443,7 +433,7 @@ export function RecordTasksPage() {
       } catch (error) {
         stopCleanupPolling()
         if (!options?.silent) {
-          toast.error(getApiErrorMessage(error, '清理任务状态加载失败，请稍后重试。'))
+          toast.error(getApiErrorMessage(error, '清理任务状态加载失败，请稍后重试'))
         }
       }
     },
@@ -465,7 +455,6 @@ export function RecordTasksPage() {
   )
 
   useEffect(() => {
-    void loadSessions({ cancelPrevious: true })
     const storedId = sessionStorage.getItem(CLEANUP_STORAGE_KEY)
     if (storedId) {
       void refreshCleanupOperation(storedId, { silent: true })
@@ -538,10 +527,10 @@ export function RecordTasksPage() {
     setStoppingSessionId(session.id)
     try {
       await apiClient.post(`/record-sessions/${session.id}/stop`)
-      toast.success('已发送停止会话请求。')
+      toast.success('已发送停止会话请求')
       await loadSessions({ resetPanels: false, resetSelection: false })
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '停止会话失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '停止会话失败，请稍后重试'))
     } finally {
       setStoppingSessionId(null)
     }
@@ -554,9 +543,9 @@ export function RecordTasksPage() {
       useOperationsStore.getState().track(data, () => {
         void loadSessions({ resetPanels: false, resetSelection: false })
       })
-      toast.success('会话上传已提交为后台任务，可在进度卡片中查看或取消。')
+      toast.success('会话上传已提交后台，可在顶部进度栏查看或取消')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '会话上传失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '会话上传失败，请稍后重试'))
     } finally {
       setUploadingSessionId(null)
     }
@@ -569,9 +558,9 @@ export function RecordTasksPage() {
       useOperationsStore.getState().track(data, () => {
         void loadSessions({ resetPanels: false, resetSelection: false })
       })
-      toast.success('分片上传已提交为后台任务。')
+      toast.success('分片上传已提交后台')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '分片上传失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '分片上传失败，请稍后重试'))
     } finally {
       setUploadingTaskId(null)
     }
@@ -584,9 +573,9 @@ export function RecordTasksPage() {
         `/record-tasks/${task.id}/trigger-segment-completed`
       )
       useOperationsStore.getState().track(data)
-      toast.success('已提交后台执行分片完成事件脚本。')
+      toast.success('已提交后台执行分片完成事件脚本')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '手动触发分片完成事件失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '手动触发分片完成事件失败，请稍后重试'))
     } finally {
       setTriggeringTaskId(null)
     }
@@ -596,9 +585,9 @@ export function RecordTasksPage() {
     try {
       const { data } = await apiClient.post<CleanupOperation>(`/cleanup-operations/${id}/cancel`)
       setCleanupOperation(data)
-      toast.info('已发送取消请求，清理任务会在当前批次结束时停止。')
+      toast.info('已发送取消请求，清理任务会在当前批次结束时停止')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '取消失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '取消失败，请稍后重试'))
     }
   }
 
@@ -620,12 +609,13 @@ export function RecordTasksPage() {
     )
   }
 
-  const setTaskSelected = (session: RecordSession, task: RecordTask, selected: boolean) => {
+  const setTaskSelected = (_session: RecordSession, task: RecordTask, selected: boolean) => {
     setSelectedTaskMap((prev) => {
       const next = { ...prev }
-      session.tasks.forEach((item) => delete next[item.id])
       if (selected && isDeletableTask(task)) {
         next[task.id] = task
+      } else {
+        delete next[task.id]
       }
       return next
     })
@@ -679,7 +669,7 @@ export function RecordTasksPage() {
 
   const openMixedDelete = () => {
     if (selectedSessionIds.length === 0 && selectedTasks.length === 0) {
-      toast.warning('请先选择要删除的会话或分片。')
+      toast.warning('请先选择要删除的会话或分片')
       return
     }
     openDeleteDialog(
@@ -766,7 +756,7 @@ export function RecordTasksPage() {
         useOperationsStore.getState().track(createdTaskJob, (job) => {
           const result = job.result as { deletedTaskCount?: number } | undefined
           if (job.status === 'succeeded') {
-            toast.success(`后台删除完成：已删除分片 ${result?.deletedTaskCount ?? 0} 个。`)
+            toast.success(`后台删除完成：已删除分片 ${result?.deletedTaskCount ?? 0} 个`)
           }
           setSelectedTaskMap({})
           void loadSessions({ resetPanels: false, resetSelection: false })
@@ -782,96 +772,124 @@ export function RecordTasksPage() {
       if (mode === 'missing-file-tasks') {
         toast.success(
           createdTaskJob
-            ? '已提交后台清理任务：无文件的录制分片会在后台被移除，可在进度卡片中取消。'
-            : '未发现可清理的无文件分片。'
+            ? '已提交后台清理任务，可在顶部进度栏查看或取消'
+            : '未发现可清理的无文件分片'
         )
         return
       }
       if (mode === 'tasks') {
         toast.success(
           createdTaskJob
-            ? '已提交后台删除任务：删除与文件清理在后台执行，可在进度卡片中取消或查看进度。'
-            : '已删除分片任务。'
+            ? '已提交后台删除任务，可在顶部进度栏查看或取消'
+            : '已删除分片任务'
         )
         return
       }
       if (mode === 'mixed') {
-        toast.success('已启动会话后台清理；已选分片任务会按当前选项立即删除。')
+        const parts: string[] = []
+        if (createdCleanup) parts.push('会话清理已提交后台')
+        if (createdTaskJob) parts.push('分片删除已提交后台')
+        toast.success(parts.length > 0 ? parts.join('，') : '已提交删除任务')
         await loadSessions({ resetPanels: false, resetSelection: false })
         return
       }
-      toast.success('后台清理任务已创建，页面会自动轮询进度。')
+      toast.success('后台清理任务已创建，页面会自动轮询进度')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '删除操作提交失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '删除操作提交失败，请稍后重试'))
     } finally {
       setDeleting(false)
     }
   }
 
-  const renderTaskActionsMenu = (session: RecordSession, task: RecordTask) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button size='sm' variant='ghost' className='size-7 px-0' aria-label='分片操作'>
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        {canTriggerSegmentCompleted(task) && (
-          <DropdownMenuItem
-            disabled={triggeringTaskId === task.id}
-            onClick={() => void triggerSegmentCompleted(task)}
-          >
-            触发完成事件
-          </DropdownMenuItem>
-        )}
-        {isDeletableTask(task) && (
-          <DropdownMenuItem disabled={uploadingTaskId === task.id} onClick={() => void uploadTask(task)}>
-            上传
-          </DropdownMenuItem>
-        )}
-        {isActiveStatus(task.status) && session.activeSegmentIndex === task.segmentIndex && (
-          <DropdownMenuItem
-            disabled={stoppingSessionId === session.id}
-            onClick={() => void stopSession(session)}
-          >
-            停止会话
-          </DropdownMenuItem>
-        )}
-        {isDeletableTask(task) && (
-          <>
-            <DropdownMenuSeparator />
+  const renderTaskActionsMenu = (session: RecordSession, task: RecordTask) => {
+    const canTrigger = canTriggerSegmentCompleted(task)
+    const canDeleteOrUpload = isDeletableTask(task)
+    const canStop = isActiveStatus(task.status) && session.activeSegmentIndex === task.segmentIndex
+    if (!canTrigger && !canDeleteOrUpload && !canStop) {
+      return null
+    }
+
+    return (
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button size='icon-sm' variant='ghost' aria-label='更多操作'>
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent>更多操作</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align='end'>
+          {canTrigger && (
             <DropdownMenuItem
-              variant='destructive'
-              disabled={deleting}
-              onClick={() => openDeleteDialog('tasks', [task.id])}
+              disabled={triggeringTaskId === task.id}
+              onClick={() => void triggerSegmentCompleted(task)}
             >
-              删除
+              <Zap />
+              触发完成事件
             </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
+          )}
+          {canDeleteOrUpload && (
+            <DropdownMenuItem disabled={uploadingTaskId === task.id} onClick={() => void uploadTask(task)}>
+              <Upload />
+              上传
+            </DropdownMenuItem>
+          )}
+          {canStop && (
+            <DropdownMenuItem
+              disabled={stoppingSessionId === session.id}
+              onClick={() => setStopConfirmSession(session)}
+            >
+              <StopCircle />
+              停止会话
+            </DropdownMenuItem>
+          )}
+          {canDeleteOrUpload && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant='destructive'
+                disabled={deleting}
+                onClick={() => openDeleteDialog('tasks', [task.id])}
+              >
+                <Trash2 />
+                删除
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+  }
 
   const renderSessionActionsMenu = (session: RecordSession) => (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant='outline' size='sm' className='px-2' aria-label='更多操作'>
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button variant='ghost' size='icon-sm' aria-label='更多操作'>
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>更多操作</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align='end'>
         <DropdownMenuItem
           disabled={uploadingSessionId === session.id}
           onClick={() => void uploadSession(session)}
         >
+          <Upload />
           上传会话
         </DropdownMenuItem>
         {isActiveStatus(session.status) && (
           <DropdownMenuItem
             disabled={stoppingSessionId === session.id}
-            onClick={() => void stopSession(session)}
+            onClick={() => setStopConfirmSession(session)}
           >
+            <StopCircle />
             停止会话
           </DropdownMenuItem>
         )}
@@ -881,6 +899,7 @@ export function RecordTasksPage() {
           disabled={deleting}
           onClick={() => openDeleteDialog('sessions', [], [session.id])}
         >
+          <Trash2 />
           删除会话
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -928,7 +947,7 @@ export function RecordTasksPage() {
 
           <dl className='mt-3 grid grid-cols-2 gap-2.5 rounded-lg bg-muted/40 p-3'>
             <div>
-              <dt className='text-muted-foreground'>清晰度</dt>
+              <dt className='text-muted-foreground'>画质</dt>
               <dd className='mt-0.5'>{formatQualityLabel(task.preferredQuality)}</dd>
             </div>
             <div>
@@ -937,7 +956,7 @@ export function RecordTasksPage() {
             </div>
             <div className='col-span-2'>
               <dt className='text-muted-foreground'>输出文件</dt>
-              <dd className='mt-0.5 font-mono break-all'>{task.outputFilePath || '-'}</dd>
+              <dd className='mt-0.5 font-mono break-all'>{task.outputFilePath || '--'}</dd>
             </div>
           </dl>
 
@@ -965,38 +984,57 @@ export function RecordTasksPage() {
     : null
 
   return (
-    <Main className='space-y-6'>
+    <Main className='space-y-4 sm:space-y-6'>
       <PageHeader
         title='录制任务'
+        badge={
+          realtimeError ? (
+            <HeaderStatusPill
+              label='实时推送已断开'
+              title='实时状态推送已断开'
+              description={realtimeError}
+              tone='warning'
+            />
+          ) : undefined
+        }
         actions={
           <>
-            <Button variant='outline' onClick={() => void loadSessions()} disabled={loading}>
-              <RefreshCw className={loading ? 'animate-spin' : undefined} />
-              刷新
-            </Button>
             <Button
               variant='outline'
-              className='text-destructive hover:text-destructive'
-              disabled={(selectedSessionIds.length === 0 && selectedTasks.length === 0) || deleting}
-              onClick={openMixedDelete}
+              className='size-8 px-0 sm:h-9 sm:w-auto sm:px-3'
+              onClick={() => void loadSessions()}
+              disabled={loading}
             >
-              {deleting ? <Loader2 className='animate-spin' /> : <Trash2 />}
-              删除已选{mixedSelectionLabel}
+              <RefreshCw className={loading ? 'size-4 animate-spin' : 'size-4'} />
+              <span className='sr-only sm:not-sr-only'>刷新</span>
             </Button>
+            <HintTooltip
+              content={
+                selectedSessionIds.length === 0 && selectedTasks.length === 0
+                  ? '请先勾选要删除的会话或分片'
+                  : undefined
+              }
+            >
+              <Button
+                variant='outline'
+                className='h-8 px-2.5 text-destructive hover:text-destructive sm:h-9 sm:px-3'
+                disabled={(selectedSessionIds.length === 0 && selectedTasks.length === 0) || deleting}
+                onClick={openMixedDelete}
+              >
+                {deleting ? <Loader2 className='size-4 animate-spin' /> : <Trash2 className='size-4' />}
+                删除已选{mixedSelectionLabel}
+              </Button>
+            </HintTooltip>
           </>
         }
       />
 
-      {realtimeError && (
-        <Alert>
-          <Wifi />
-          <AlertTitle>{realtimeError}</AlertTitle>
-        </Alert>
-      )}
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertTitle>{loadError}</AlertTitle>
-        </Alert>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={() => void loadSessions({ resetPanels: false, resetSelection: false })}
+          retrying={loading}
+        />
       )}
 
       {cleanupOperation && (
@@ -1080,7 +1118,7 @@ export function RecordTasksPage() {
             <OperationProgressCard
               key={job.id}
               job={job}
-              title={operationJobTitle(job.kind)}
+              title={getOperationJobTitle(job)}
               dismissible
             />
           ))}
@@ -1088,19 +1126,23 @@ export function RecordTasksPage() {
       )}
 
       <Card className='sessions-card gap-0 overflow-hidden py-0'>
-        <div className='flex flex-col gap-3 border-b px-5 py-4 xl:flex-row xl:items-center'>
-          <div className='flex flex-1 flex-wrap items-center gap-2'>
-            <div className='relative w-full sm:w-80'>
-              <Search className='pointer-events-none absolute top-1/2 inset-s-2.5 size-4 -translate-y-1/2 text-muted-foreground' />
-              <Input
-                value={sessionSearch}
-                onChange={(event) => setSessionSearch(event.target.value)}
-                placeholder='搜索直播间、Room ID、会话或文件路径'
-                className='ps-8'
-              />
-            </div>
-            <Select value={sessionState} onValueChange={setSessionState}>
-              <SelectTrigger className='w-[132px]' aria-label='录制会话状态筛选'>
+        <div className='flex flex-col gap-2 border-b px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-4 xl:flex-row xl:items-center'>
+          <div className='flex flex-1 items-center gap-1.5 sm:flex-wrap sm:gap-2'>
+            <SearchInput
+              value={sessionSearch}
+              onChange={setSessionSearch}
+              placeholder='搜索直播间、房间号、会话或文件路径'
+              className='min-w-0 flex-1 sm:w-80 sm:flex-none'
+            />
+            <Select
+              value={sessionState}
+              onValueChange={(value) => {
+                stateRef.current.currentPage = 1
+                setCurrentPage(1)
+                setSessionState(value)
+              }}
+            >
+              <SelectTrigger className='w-[96px] shrink-0 sm:w-[132px]' aria-label='录制会话状态筛选'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1111,9 +1153,23 @@ export function RecordTasksPage() {
                 <SelectItem value='stopped'>已停止</SelectItem>
               </SelectContent>
             </Select>
+            {(sessionSearch.trim() !== '' || sessionState !== 'all') && (
+              <Button
+                variant='ghost'
+                className='hidden px-2.5 sm:inline-flex'
+                onClick={() => {
+                  setSessionSearch('')
+                  setSessionState('all')
+                  setCurrentPage(1)
+                }}
+              >
+                重置
+                <X className='size-3.5' />
+              </Button>
+            )}
           </div>
 
-          <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>
+          <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 sm:gap-x-4 sm:gap-y-2'>
             <MetricChips
               items={[
                 { label: '会话', value: totalSessionCount },
@@ -1124,7 +1180,8 @@ export function RecordTasksPage() {
             />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size='sm' variant='outline'>
+                <Button variant='outline' className='h-8 px-2.5 sm:h-9 sm:px-3'>
+                  <Trash2 className='size-4' />
                   清理工具
                   <ChevronDown className='size-3.5 opacity-60' />
                 </Button>
@@ -1136,12 +1193,15 @@ export function RecordTasksPage() {
                     setConditionalOpen(true)
                   }}
                 >
+                  <Filter />
                   按条件清理
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openDeleteDialog('empty-sessions')}>
+                  <FolderX />
                   清理无分片会话
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openDeleteDialog('missing-file-tasks')}>
+                  <FileX />
                   清理无文件分片
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -1158,7 +1218,21 @@ export function RecordTasksPage() {
             </div>
           ) : sessions.length === 0 ? (
             <div className='p-4'>
-              <EmptyState title={totalSessionCount === 0 ? '暂无录制任务' : '没有匹配的录制会话'} />
+              <EmptyState
+                title={totalSessionCount === 0 ? '暂无录制任务' : '没有匹配的录制会话'}
+                actionText={
+                  sessionSearch.trim() !== '' || sessionState !== 'all' ? '清除筛选' : undefined
+                }
+                onAction={
+                  sessionSearch.trim() !== '' || sessionState !== 'all'
+                    ? () => {
+                        setSessionSearch('')
+                        setSessionState('all')
+                        setCurrentPage(1)
+                      }
+                    : undefined
+                }
+              />
             </div>
           ) : isMobile ? (
             <div className='session-card-list space-y-3 p-4'>
@@ -1236,6 +1310,10 @@ export function RecordTasksPage() {
                         checked={
                           sessions.length > 0 &&
                           sessions.every((session) => isSessionSelected(session.id))
+                            ? true
+                            : sessions.some((session) => isSessionSelected(session.id))
+                              ? 'indeterminate'
+                              : false
                         }
                         onCheckedChange={(checked) => {
                           if (checked === true) {
@@ -1298,7 +1376,7 @@ export function RecordTasksPage() {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className='whitespace-nowrap'>
                           <StatusBadge
                             size='sm'
                             label={sessionStatusLabelMap[session.status]}
@@ -1314,19 +1392,23 @@ export function RecordTasksPage() {
                             </div>
                             <div className='h-1.5 overflow-hidden rounded-full bg-muted'>
                               <div
-                                className='h-full rounded-full bg-primary/80'
+                                className='h-full rounded-full bg-primary/80 transition-all'
                                 style={{
-                                  width: `${Math.max(
-                                    6,
-                                    Math.min(
-                                      100,
-                                      Math.round(
-                                        (session.uploadedSegmentCount /
-                                          Math.max(1, session.segmentCount)) *
-                                          100
-                                      )
-                                    )
-                                  )}%`
+                                  width: `${
+                                    session.uploadedSegmentCount <= 0
+                                      ? 0
+                                      : Math.max(
+                                          6,
+                                          Math.min(
+                                            100,
+                                            Math.round(
+                                              (session.uploadedSegmentCount /
+                                                Math.max(1, session.segmentCount)) *
+                                                100
+                                            )
+                                          )
+                                        )
+                                  }%`
                                 }}
                               />
                             </div>
@@ -1342,13 +1424,13 @@ export function RecordTasksPage() {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
+                        <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
                           <div className='tabular-nums'>{session.totalDanmakuMessageCount} 条</div>
                           <div className='mt-0.5 tabular-nums'>
                             {formatFileSize(session.totalFileSizeBytes)}
                           </div>
                         </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
+                        <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
                           <div>{formatDate(session.startedAt || session.createdAt)}</div>
                           {session.endedAt && (
                             <div className='mt-0.5 text-xs'>
@@ -1356,7 +1438,7 @@ export function RecordTasksPage() {
                             </div>
                           )}
                         </TableCell>
-                        <TableCell className='pe-4'>
+                        <TableCell className='pe-4 whitespace-nowrap'>
                           <div className='flex items-center justify-end gap-1'>
                             <Button
                               size='sm'
@@ -1432,7 +1514,8 @@ export function RecordTasksPage() {
               </div>
 
               {sheetSelectedSession.isRecovering && (
-                <Alert>
+                <Alert variant='info'>
+                  <Info />
                   <AlertTitle>录制连接正在自动恢复</AlertTitle>
                   <AlertDescription>
                     {sheetSelectedSession.recoveryReason ||
@@ -1635,16 +1718,50 @@ export function RecordTasksPage() {
             </Button>
             <Button
               variant='destructive'
+              disabled={
+                conditionalFilter.videoFileCondition === 'any' &&
+                conditionalFilter.taskStatuses.length === 0
+              }
               onClick={() => {
+                if (
+                  conditionalFilter.videoFileCondition === 'any' &&
+                  conditionalFilter.taskStatuses.length === 0
+                ) {
+                  toast.warning('请至少选择一个筛选条件，避免清空全部会话')
+                  return
+                }
                 setConditionalOpen(false)
                 openDeleteDialog('conditional-sessions')
               }}
             >
-              执行清理
+              下一步
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(stopConfirmSession)}
+        onOpenChange={(open) => {
+          if (!open && !stoppingSessionId) setStopConfirmSession(null)
+        }}
+        title='停止录制会话'
+        desc={
+          stopConfirmSession
+            ? `确认立即停止「${stopConfirmSession.liveRoomTitle}」的当前录制会话吗？停止后当前分片将立即结束并封包。`
+            : ''
+        }
+        confirmText='确认停止'
+        cancelBtnText='取消'
+        destructive
+        isLoading={Boolean(stopConfirmSession && stoppingSessionId === stopConfirmSession.id)}
+        handleConfirm={async () => {
+          if (!stopConfirmSession) return
+          await stopSession(stopConfirmSession)
+          setStopConfirmSession(null)
+        }}
+        className='sm:max-w-md'
+      />
     </Main>
   )
 }

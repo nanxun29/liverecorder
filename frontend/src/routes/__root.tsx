@@ -58,7 +58,7 @@ export const Route = createRootRouteWithContext<{
   component: () => (
     <>
       <Outlet />
-      <Toaster duration={5000} richColors position='top-right' />
+      <Toaster duration={4000} richColors closeButton position='top-right' />
     </>
   ),
   notFoundComponent: NotFound,

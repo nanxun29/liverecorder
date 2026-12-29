@@ -1,4 +1,4 @@
-namespace LiveRecorder.Infrastructure.Services;
+namespace LiveRecorder.Application.Abstractions.Recording;
 
 public interface ILiveRoomPollingSignal
 {

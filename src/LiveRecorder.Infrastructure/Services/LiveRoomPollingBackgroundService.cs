@@ -36,6 +36,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     private readonly ILogger<LiveRoomPollingBackgroundService> _logger;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _exceptionEmailSentAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _nextPollDueAt = new();
+    private readonly ConcurrentDictionary<Guid, byte> _explicitImmediateProbes = new();
     private readonly SemaphoreSlim _wakeSignal = new(0);
 
     public LiveRoomPollingBackgroundService(
@@ -49,6 +50,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     public void RequestImmediatePoll(Guid liveRoomId, TimeSpan? delay = null)
     {
         var requestedDueAt = DateTimeOffset.UtcNow + (delay ?? MinimumIdleDelay);
+        _explicitImmediateProbes[liveRoomId] = 0;
         _nextPollDueAt.AddOrUpdate(
             liveRoomId,
             requestedDueAt,
@@ -99,14 +101,75 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
                 await ffmpegService.ResumePausedFinalizationsAsync(stoppingToken);
                 await ffmpegService.ResumeArtifactRepairsAsync(stoppingToken);
 
+                var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
+                var now = DateTimeOffset.UtcNow;
+
                 if (!settings.EnableBackgroundPolling)
                 {
-                    await WaitForNextRunAsync(TimeSpan.FromSeconds(Math.Clamp(settings.PollingIntervalSeconds, 10, 3600)), stoppingToken);
+                    var explicitProbeIds = _explicitImmediateProbes.Keys.ToArray();
+                    if (explicitProbeIds.Length == 0)
+                    {
+                        await WaitForNextRunAsync(TimeSpan.FromSeconds(Math.Clamp(settings.PollingIntervalSeconds, 10, 3600)), stoppingToken);
+                        continue;
+                    }
+
+                    var explicitRooms = await dbContext.LiveRooms
+                        .AsNoTracking()
+                        .Where(item => item.IsEnabled && explicitProbeIds.Contains(item.Id))
+                        .Select(static item => new
+                        {
+                            item.Id,
+                            item.UpdatedAt,
+                            item.IsPriority,
+                            item.PollingIntervalSecondsOverride
+                        })
+                        .ToListAsync(stoppingToken);
+
+                    var explicitRoomIdSet = explicitRooms.Select(static item => item.Id).ToHashSet();
+                    foreach (var requestedId in explicitProbeIds)
+                    {
+                        if (!explicitRoomIdSet.Contains(requestedId))
+                        {
+                            _explicitImmediateProbes.TryRemove(requestedId, out _);
+                        }
+                    }
+
+                    var explicitCandidates = explicitRooms
+                        .Select(item =>
+                        {
+                            var intervalSeconds = GetEffectivePollingIntervalSeconds(settings.PollingIntervalSeconds, item.PollingIntervalSecondsOverride);
+                            var dueAt = _nextPollDueAt.TryGetValue(item.Id, out var scheduledDueAt)
+                                ? scheduledDueAt
+                                : now;
+                            return new PollCandidate(item.Id, dueAt, item.IsPriority, item.UpdatedAt, intervalSeconds);
+                        })
+                        .ToList();
+
+                    var dueExplicit = explicitCandidates
+                        .Where(item => item.DueAt <= now)
+                        .OrderByDescending(static item => item.IsPriority)
+                        .ThenBy(static item => item.DueAt)
+                        .ToList();
+
+                    if (dueExplicit.Count > 0)
+                    {
+                        await PollLiveRoomsAsync(dueExplicit, settings, stoppingToken);
+                        delay = MinimumIdleDelay;
+                    }
+                    else if (explicitCandidates.Count > 0)
+                    {
+                        var nextExplicitDueAt = explicitCandidates.Min(static item => item.DueAt);
+                        delay = ClampDelay(nextExplicitDueAt - now);
+                    }
+                    else
+                    {
+                        delay = TimeSpan.FromSeconds(Math.Clamp(settings.PollingIntervalSeconds, 10, 3600));
+                    }
+
+                    await WaitForNextRunAsync(delay, stoppingToken);
                     continue;
                 }
 
-                var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
-                var now = DateTimeOffset.UtcNow;
                 var candidates = (await dbContext.LiveRooms
                         .AsNoTracking()
                         .Where(static item => item.IsEnabled)
@@ -358,6 +421,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
         var webhookNotificationService = scope.ServiceProvider.GetRequiredService<IWebhookNotificationService>();
         var storageGuardService = scope.ServiceProvider.GetRequiredService<IStorageGuardService>();
 
+        _explicitImmediateProbes.TryRemove(liveRoomId, out _);
+
         var liveRoom = await dbContext.LiveRooms.FirstOrDefaultAsync(item => item.Id == liveRoomId, cancellationToken);
         if (liveRoom is null || !liveRoom.IsEnabled)
         {
@@ -371,7 +436,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
         {
             var adapter = adapterFactory.GetByPlatform(liveRoom.Platform);
             var liveStatus = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
-            if (RequiresOfflineConfirmation(liveStatus.IsLive))
+            if (liveRoom.LastCheckedAt.HasValue && RequiresOfflineConfirmation(liveStatus.IsLive))
             {
                 await Task.Delay(OfflineConfirmationDelay, cancellationToken);
                 var confirmation = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);

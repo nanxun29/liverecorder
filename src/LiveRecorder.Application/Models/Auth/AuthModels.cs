@@ -20,6 +20,12 @@ public sealed class AuthenticatedUser
     public required string Token { get; init; }
 
     public required DateTimeOffset ExpiresAt { get; init; }
+
+    public string AuthMethod { get; init; } = "session";
+
+    public LiveRecorder.Domain.Enums.ApiKeyScope? ApiKeyScope { get; init; }
+
+    public Guid? ApiKeyId { get; init; }
 }
 
 public sealed class LoginResponse

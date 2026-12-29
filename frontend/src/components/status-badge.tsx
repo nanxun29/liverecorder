@@ -88,7 +88,13 @@ function resolveToneByKeyword(value: string): Tone {
     return 'green'
   }
 
-  if (value.includes('recording') || value.includes('录制中') || value.includes('uploading')) {
+  if (
+    value.includes('recording') ||
+    value.includes('录制中') ||
+    value.includes('uploading') ||
+    value === 'info' ||
+    value === '信息'
+  ) {
     return 'blue'
   }
 

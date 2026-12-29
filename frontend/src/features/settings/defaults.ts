@@ -25,6 +25,7 @@ export type SettingSection =
   | 'platform'
   | 'account'
   | 'sso'
+  | 'api-keys'
 
 export const SETTING_SECTIONS: SettingSection[] = [
   'recording',
@@ -33,7 +34,8 @@ export const SETTING_SECTIONS: SettingSection[] = [
   'notifications',
   'platform',
   'account',
-  'sso'
+  'sso',
+  'api-keys'
 ]
 
 export function normalizeSettingSection(value: unknown): SettingSection {

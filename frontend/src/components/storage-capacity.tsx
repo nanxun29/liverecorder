@@ -1,4 +1,5 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { formatFileSize } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 interface StorageCapacityStatus {
@@ -13,18 +14,6 @@ interface StorageCapacityStatus {
   freePercent: number
   tier: string
   message: string
-}
-
-export function formatBytes(bytes?: number | null) {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '--'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-  let value = bytes
-  let index = 0
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024
-    index += 1
-  }
-  return `${value.toFixed(value >= 100 || index === 0 ? 0 : value >= 10 ? 1 : 2)} ${units[index]}`
 }
 
 export function StorageCapacity({ status }: { status: StorageCapacityStatus }) {
@@ -73,7 +62,7 @@ export function StorageCapacity({ status }: { status: StorageCapacityStatus }) {
         aria-label={`存储已使用 ${percentage.toFixed(1)}%`}
       >
         <div className='flex size-[86px] flex-col items-center justify-center rounded-full bg-card'>
-          <strong className='text-lg leading-none'>
+          <strong className='text-lg leading-none tabular-nums'>
             {status.isAvailable ? `${percentage.toFixed(1)}%` : '--'}
           </strong>
           <span className='mt-1 text-xs text-muted-foreground'>已使用</span>
@@ -82,9 +71,9 @@ export function StorageCapacity({ status }: { status: StorageCapacityStatus }) {
 
       <div className='min-w-0 flex-1 space-y-3'>
         <div className='flex flex-wrap items-center gap-2'>
-          <strong className='text-sm'>
+          <strong className='text-sm tabular-nums'>
             {status.isAvailable
-              ? `${formatBytes(status.usedBytes)} / ${formatBytes(status.totalBytes)}`
+              ? `${formatFileSize(status.usedBytes)} / ${formatFileSize(status.totalBytes)}`
               : '容量不可用'}
           </strong>
           <Tooltip>
@@ -98,30 +87,30 @@ export function StorageCapacity({ status }: { status: StorageCapacityStatus }) {
         </div>
 
         <p className='truncate text-xs text-muted-foreground' title={status.checkedPath}>
-          {status.checkedPath || '未配置输出路径'}
+          检测路径：{status.checkedPath || '未配置输出路径'}
         </p>
         {status.volumeRoot && (
           <p className='truncate text-xs text-muted-foreground' title={status.volumeRoot}>
-            检测卷：{status.volumeRoot}
+            挂载卷：{status.volumeRoot}
           </p>
         )}
 
         <dl className='grid grid-cols-3 gap-3 text-xs'>
           <div>
-            <dt className='text-muted-foreground'>已使用</dt>
-            <dd className='mt-0.5 font-medium'>
-              {status.isAvailable ? formatBytes(status.usedBytes) : '--'}
+            <dt className='text-muted-foreground'>总容量</dt>
+            <dd className='mt-0.5 font-medium tabular-nums'>
+              {status.isAvailable ? formatFileSize(status.totalBytes) : '--'}
             </dd>
           </div>
           <div>
-            <dt className='text-muted-foreground'>可用</dt>
-            <dd className='mt-0.5 font-medium'>
-              {status.isAvailable ? formatBytes(status.availableBytes) : '--'}
+            <dt className='text-muted-foreground'>可用空间</dt>
+            <dd className='mt-0.5 font-medium tabular-nums'>
+              {status.isAvailable ? formatFileSize(status.availableBytes) : '--'}
             </dd>
           </div>
           <div>
             <dt className='text-muted-foreground'>剩余比例</dt>
-            <dd className='mt-0.5 font-medium'>
+            <dd className='mt-0.5 font-medium tabular-nums'>
               {status.isAvailable ? `${status.freePercent.toFixed(1)}%` : '--'}
             </dd>
           </div>

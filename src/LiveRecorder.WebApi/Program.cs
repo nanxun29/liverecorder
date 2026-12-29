@@ -38,8 +38,11 @@ using LiveRecorder.Infrastructure.Services.Operations.Handlers;
 using LiveRecorder.WebApi.Middleware;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.OpenApi;
+using Microsoft.OpenApi.Extensions;
 using Microsoft.OpenApi.Models;
 using Npgsql;
+using Swashbuckle.AspNetCore.Swagger;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.ConfigureHostOptions(options => options.ShutdownTimeout = TimeSpan.FromSeconds(45));
@@ -59,16 +62,97 @@ builder.Services.AddSwaggerGen(options =>
         Description = "Multi-platform live recording service"
     });
 
+    options.SwaggerDoc("ai", new OpenApiInfo
+    {
+        Title = "Live Recorder AI API",
+        Version = "v1",
+        Description = "面向第三方 AI（OpenAI Custom GPT Actions / Dify / Coze / 自动化 Agent）的直播录制管理 OpenAPI 规范。\n\n" +
+                      "鉴权方式：在请求头携带 `X-API-Key: lr_live_...` 或 `Authorization: Bearer lr_live_...`。\n" +
+                      "权限范围：`Read`（仅查询）、`Operate`（管理直播间/录制/转码/上传/恢复）、`Admin`（含系统设置）。\n" +
+                      "异步长任务：返回 HTTP 202 Accepted 时，响应体为 `OperationJobDto`，可通过 `GET /api/operations/{id}` 轮询状态与结果。"
+    });
+
+    options.DocInclusionPredicate((docName, apiDesc) =>
+    {
+        if (string.Equals(docName, "v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.Equals(docName, "ai", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var path = "/" + (apiDesc.RelativePath ?? string.Empty).TrimStart('/');
+        if (!path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase) &&
+            !path.Equals("/api/auth/me", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (path.StartsWith("/api/openapi/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/media/", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith("/export", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals("/api/settings/import", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    });
+
+    options.CustomOperationIds(apiDesc =>
+    {
+        var controller = apiDesc.ActionDescriptor.RouteValues.TryGetValue("controller", out var c) ? c : "Api";
+        var action = apiDesc.ActionDescriptor.RouteValues.TryGetValue("action", out var a) ? a : apiDesc.HttpMethod ?? "Call";
+        return $"{controller}_{action}";
+    });
+
+    foreach (var xmlFile in new[] { "LiveRecorder.WebApi.xml", "LiveRecorder.Application.xml" })
+    {
+        var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
+        if (File.Exists(xmlPath))
+        {
+            options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
+        }
+    }
+
+    options.AddSecurityDefinition("ApiKey", new OpenApiSecurityScheme
+    {
+        In = ParameterLocation.Header,
+        Description = "在系统设置 -> API 密钥中创建的密钥，格式：lr_live_...",
+        Name = "X-API-Key",
+        Type = SecuritySchemeType.ApiKey
+    });
+
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         In = ParameterLocation.Header,
-        Description = "Input token as: Bearer {token}",
+        Description = "输入会话令牌或 API 密钥：Bearer {token_or_api_key}",
         Name = "Authorization",
         Type = SecuritySchemeType.ApiKey
     });
 
     options.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
+        {
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference
+                {
+                    Type = ReferenceType.SecurityScheme,
+                    Id = "ApiKey"
+                }
+            },
+            Array.Empty<string>()
+        },
         {
             new OpenApiSecurityScheme
             {
@@ -208,6 +292,7 @@ builder.Services.AddScoped<ISystemLogRepository, SystemLogRepository>();
 builder.Services.AddScoped<IOperationsMetricsRepository, OperationsMetricsRepository>();
 builder.Services.AddScoped<IUserAccountRepository, UserAccountRepository>();
 builder.Services.AddScoped<IUserSessionRepository, UserSessionRepository>();
+builder.Services.AddScoped<IApiKeyRepository, ApiKeyRepository>();
 
 builder.Services.AddScoped<ISystemSettingsService, SystemSettingsService>();
 builder.Services.AddScoped<ISystemLogService, SystemLogService>();
@@ -215,6 +300,7 @@ builder.Services.AddScoped<IEmailNotificationService, EmailNotificationService>(
 builder.Services.AddScoped<IWebhookNotificationService, WebhookNotificationService>();
 builder.Services.AddScoped<IEventScriptService, EventScriptService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IApiKeyService, ApiKeyService>();
 builder.Services.AddScoped<IOAuthService, OAuthService>();
 builder.Services.AddSingleton<IOAuthStateStore, OAuthStateStore>();
 builder.Services.AddScoped<LiveRoomService>();
@@ -250,6 +336,7 @@ builder.Services.AddSingleton<OperationCancellationRegistry>();
 builder.Services.AddSingleton<OperationJobBroadcaster>();
 builder.Services.AddScoped<OperationJobCoordinator>();
 builder.Services.AddScoped<DailyReviewPushService>();
+builder.Services.AddScoped<IOperationJobHandler, LiveRoomCreateOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, LiveRoomImportOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecordTaskDeleteOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecordTaskDeleteMissingFilesOperationHandler>();
@@ -308,7 +395,11 @@ var hasBundledFrontend = File.Exists(Path.Combine(webRootPath, "index.html"));
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseSwagger();
-app.UseSwaggerUI();
+app.UseSwaggerUI(options =>
+{
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "Live Recorder API v1");
+    options.SwaggerEndpoint("/api/openapi/ai.json", "Live Recorder AI API (OpenAI / Dify / Coze)");
+});
 app.UseCors("frontend");
 if (hasBundledFrontend)
 {
@@ -322,6 +413,32 @@ if (!hasBundledFrontend)
 {
     app.MapGet("/", () => Results.Redirect("/swagger"));
 }
+
+app.MapGet("/api/openapi/ai.json", (HttpContext httpContext, ISwaggerProvider swaggerProvider) =>
+{
+    var document = swaggerProvider.GetSwagger("ai");
+    var forwardedProto = httpContext.Request.Headers["X-Forwarded-Proto"].ToString();
+    var forwardedHost = httpContext.Request.Headers["X-Forwarded-Host"].ToString();
+    var scheme = string.IsNullOrWhiteSpace(forwardedProto)
+        ? httpContext.Request.Scheme
+        : forwardedProto.Split(',')[0].Trim();
+    var host = !string.IsNullOrWhiteSpace(forwardedHost)
+        ? forwardedHost.Split(',')[0].Trim()
+        : httpContext.Request.Host.Value;
+    if (!string.IsNullOrWhiteSpace(host))
+    {
+        document.Servers =
+        [
+            new OpenApiServer
+            {
+                Url = $"{scheme}://{host}".TrimEnd('/')
+            }
+        ];
+    }
+
+    var json = document.SerializeAsJson(OpenApiSpecVersion.OpenApi3_0);
+    return Results.Content(json, "application/json; charset=utf-8");
+}).ExcludeFromDescription();
 
 app.MapControllers();
 

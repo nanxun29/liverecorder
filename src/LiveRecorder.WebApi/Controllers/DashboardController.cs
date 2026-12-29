@@ -15,6 +15,7 @@ public sealed class DashboardController : ControllerBase
         _dashboardService = dashboardService;
     }
 
+    /// <summary>获取系统运行概览仪表盘数据（直播间统计、录制中任务、存储与带宽状态）。</summary>
     [HttpGet]
     public async Task<ActionResult<DashboardDto>> Get(CancellationToken cancellationToken) =>
         Ok(await _dashboardService.GetDashboardAsync(cancellationToken));

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
+  AlertCircle,
+  AlertTriangle,
   Bell,
+  ChevronDown,
   Clapperboard,
   CloudUpload,
   Download,
@@ -10,12 +13,17 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  Key,
   KeyRound,
+  Loader2,
   Mail,
   MessageSquare,
+  Play,
+  Plug,
   Plus,
   RefreshCw,
   Save,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Terminal,
@@ -29,11 +37,17 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Main } from '@/components/layout/main'
 import { PageHeader } from '@/components/page-header'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { HintTooltip, LoadErrorAlert } from '@/components/page-error-alert'
 import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger
+} from '@/components/ui/collapsible'
 import {
   Dialog,
   DialogContent,
@@ -54,6 +68,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 import type {
   CleanupOperation,
   EventScriptTestResult,
@@ -91,6 +107,7 @@ import {
   type SettingsFormModel
 } from './defaults'
 import { Field, SwitchField, TestResultBox, TokenChips } from './fields'
+import { ApiKeysSection } from './api-keys-section'
 
 const RETENTION_CLEANUP_STORAGE_KEY = 'live-recorder-settings-retention-cleanup-operation-id'
 
@@ -107,14 +124,18 @@ const RETENTION_TASK_STATUS_OPTIONS = Object.entries(taskStatusLabelMap)
   .filter((option) => ![1, 2, 3].includes(option.value))
 
 
-const SETTINGS_NAV_ITEMS = [
-  { value: 'recording', label: '录制', icon: Clapperboard },
-  { value: 'upload', label: '轮询与上传', icon: CloudUpload },
+const SETTINGS_SYSTEM_NAV_ITEMS = [
+  { value: 'recording', label: '录制与巡检', icon: Clapperboard },
+  { value: 'upload', label: '上传与归档', icon: CloudUpload },
   { value: 'automation', label: '自动化脚本', icon: Terminal },
   { value: 'notifications', label: '通知', icon: Bell },
-  { value: 'account', label: '账户安全', icon: ShieldCheck },
-  { value: 'sso', label: '单点登录', icon: KeyRound },
   { value: 'platform', label: '平台请求', icon: Globe }
+] as const
+
+const SETTINGS_AUTH_NAV_ITEMS = [
+  { value: 'account', label: '账号安全', icon: ShieldCheck },
+  { value: 'sso', label: '单点登录', icon: KeyRound },
+  { value: 'api-keys', label: 'API 密钥', icon: Key }
 ] as const
 
 function normalizePlatformRequestSettings(
@@ -184,19 +205,45 @@ function NumberInput({
   id?: string
   className?: string
 }) {
+  const [draft, setDraft] = useState(() => (Number.isFinite(value) ? String(value) : ''))
+
+  useEffect(() => {
+    const parsedDraft = draft.trim() === '' ? NaN : Number(draft)
+    if (parsedDraft !== value) {
+      setDraft(Number.isFinite(value) ? String(value) : '')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value])
+
   return (
     <Input
       id={id}
       type='number'
-      value={Number.isFinite(value) ? String(value) : ''}
+      value={draft}
       min={min}
       max={max}
       step={step}
       disabled={disabled}
       className={className}
       onChange={(event) => {
-        const next = event.target.value === '' ? 0 : Number(event.target.value)
+        const raw = event.target.value
+        setDraft(raw)
+        if (raw.trim() === '') return
+        const next = Number(raw)
         if (Number.isFinite(next)) {
+          onChange(next)
+        }
+      }}
+      onBlur={() => {
+        if (draft.trim() === '' || !Number.isFinite(Number(draft))) {
+          setDraft(Number.isFinite(value) ? String(value) : '')
+          return
+        }
+        let next = Number(draft)
+        if (min !== undefined && next < min) next = min
+        if (max !== undefined && next > max) next = max
+        setDraft(String(next))
+        if (next !== value) {
           onChange(next)
         }
       }}
@@ -220,12 +267,14 @@ export function SettingsPage({ section }: { section?: string }) {
   const [exportingSettings, setExportingSettings] = useState(false)
   const [importingSettings, setImportingSettings] = useState(false)
   const [runningRetentionCleanup, setRunningRetentionCleanup] = useState(false)
+  const [retentionCleanupConfirmOpen, setRetentionCleanupConfirmOpen] = useState(false)
   const [retentionCleanupOperation, setRetentionCleanupOperation] =
     useState<CleanupOperation | null>(null)
   const [pendingDiscard, setPendingDiscard] = useState(false)
 
   // SSO
   const [ssoSettings, setSsoSettings] = useState<OAuthSettings>(createDefaultSsoSettings)
+  const [savedSsoSnapshot, setSavedSsoSnapshot] = useState<string | null>(null)
   const [ssoNewGroup, setSsoNewGroup] = useState('')
   const [ssoLoading, setSsoLoading] = useState(false)
   const [ssoSaving, setSsoSaving] = useState(false)
@@ -250,6 +299,7 @@ export function SettingsPage({ section }: { section?: string }) {
   const [testingEmail, setTestingEmail] = useState(false)
   const [testingWebhook, setTestingWebhook] = useState(false)
   const [webhookTestResult, setWebhookTestResult] = useState<WebhookTestResult | null>(null)
+  const [emailTemplatesOpen, setEmailTemplatesOpen] = useState(false)
 
   // Event scripts
   const [scriptTesting, setScriptTesting] = useState<Record<ScriptEventType, boolean>>({
@@ -277,11 +327,153 @@ export function SettingsPage({ section }: { section?: string }) {
   const settingsImportInput = useRef<HTMLInputElement | null>(null)
   const retentionCleanupPollTimer = useRef<number | null>(null)
 
-  const isDirty =
+  const savedFormObj = useMemo<SettingsFormModel | null>(() => {
+    if (!savedSnapshot) return null
+    try {
+      return JSON.parse(savedSnapshot) as SettingsFormModel
+    } catch {
+      return null
+    }
+  }, [savedSnapshot])
+
+  const systemDirty =
     savedSnapshot !== null && !loading && JSON.stringify(form) !== savedSnapshot
+  const ssoDirty =
+    savedSsoSnapshot !== null && !ssoLoading && JSON.stringify(ssoSettings) !== savedSsoSnapshot
+  const isDirty = systemDirty || ssoDirty
+  const isSavingAny = saving || ssoSaving
+
+  const dirtySectionSet = useMemo(() => {
+    const dirty = new Set<SettingSection>()
+    if (savedFormObj && systemDirty) {
+      const same = (keys: (keyof SettingsFormModel)[]) =>
+        keys.every((k) => JSON.stringify(form[k]) === JSON.stringify(savedFormObj[k]))
+      if (
+        !same([
+          'ffmpegPath',
+          'outputRoot',
+          'outputDirectoryTemplate',
+          'outputFileNameTemplate',
+          'defaultQuality',
+          'defaultOutputFormat',
+          'saveMode',
+          'recordingTemplate',
+          'segmentDurationMinutes',
+          'maxConcurrentFfmpegTranscodeTasks',
+          'mp4FinalizeTimeoutMinutes',
+          'enableStorageGuard',
+          'pauseRecordingWhenFreeSpaceBelowMegabytes',
+          'resumeRecordingWhenFreeSpaceAboveMegabytes',
+          'storageGreenThresholdPercent',
+          'storageRedThresholdPercent',
+          'enableRetentionCleanup',
+          'retentionDays',
+          'retentionDeleteFiles',
+          'retentionRequireUploadSuccess',
+          'retentionVideoFileCondition',
+          'retentionTaskStatuses',
+          'enableAutoReconnect',
+          'reconnectDelayMaxSeconds',
+          'readWriteTimeoutMilliseconds',
+          'enableDanmakuRecording',
+          'danmakuIncludeNonChatEvents',
+          'danmakuMinPollIntervalMilliseconds',
+          'danmakuRetryDelayMaxSeconds',
+          'enableBackgroundPolling',
+          'autoStartRecordingOnLive',
+          'pollingIntervalSeconds',
+          'useAliasForStorage'
+        ])
+      ) {
+        dirty.add('recording')
+      }
+      if (
+        !same([
+          'enableFileUpload',
+          'enableAutoUpload',
+          'deleteLocalFilesAfterUpload',
+          'uploadTarget',
+          'webDavUpload',
+          's3Upload',
+          'openListUpload'
+        ])
+      ) {
+        dirty.add('upload')
+      }
+      if (
+        !same([
+          'enableEventScripts',
+          'enableLiveStartedScript',
+          'liveStartedScriptMode',
+          'liveStartedScriptPath',
+          'liveStartedScriptContent',
+          'enableLiveEndedScript',
+          'liveEndedScriptMode',
+          'liveEndedScriptPath',
+          'liveEndedScriptContent',
+          'enableSegmentCompletedScript',
+          'segmentCompletedScriptMode',
+          'segmentCompletedScriptPath',
+          'segmentCompletedScriptContent',
+          'eventScriptTimeoutSeconds',
+          'eventScriptRetryAttempts',
+          'eventScriptRetryDelaySeconds'
+        ])
+      ) {
+        dirty.add('automation')
+      }
+      if (
+        !same([
+          'enableWebhookNotification',
+          'notifyWebhookOnLiveStarted',
+          'notifyWebhookOnException',
+          'webhookUrl',
+          'webhookHeaders',
+          'webhookBodyTemplate',
+          'webhookTimeoutSeconds',
+          'enableEmailNotification',
+          'emailUseSsl',
+          'notifyOnLiveStarted',
+          'notifyOnException',
+          'emailSmtpHost',
+          'emailSmtpPort',
+          'emailFromDisplayName',
+          'emailUsername',
+          'emailPassword',
+          'emailFromAddress',
+          'emailToAddresses',
+          'emailLiveStartedSubjectTemplate',
+          'emailLiveStartedBodyTemplateHtml',
+          'emailExceptionSubjectTemplate',
+          'emailExceptionBodyTemplateHtml'
+        ])
+      ) {
+        dirty.add('notifications')
+      }
+      if (
+        !same([
+          'platformRequestSettings',
+          'douyinProxy',
+          'bilibiliProxy',
+          'huyaProxy',
+          'douyinUserAgent',
+          'douyinReferer',
+          'douyinCookie'
+        ])
+      ) {
+        dirty.add('platform')
+      }
+    }
+    if (ssoDirty) {
+      dirty.add('sso')
+    }
+    return dirty
+  }, [form, savedFormObj, systemDirty, ssoDirty])
 
   const retentionCleanupFinished =
-    retentionCleanupOperation?.status === 'completed' || retentionCleanupOperation?.status === 'failed'
+    retentionCleanupOperation?.status === 'completed' ||
+    retentionCleanupOperation?.status === 'failed' ||
+    retentionCleanupOperation?.status === 'cancelled'
   const retentionCleanupWarningsPreview = retentionCleanupOperation?.warnings.slice(0, 6) ?? []
   const retentionCleanupProgressText = retentionCleanupOperation
     ? retentionCleanupOperation.totalSessionCount === 0
@@ -293,7 +485,7 @@ export function SettingsPage({ section }: { section?: string }) {
   const retentionCleanupSummary = retentionCleanupOperation
     ? [
         `会话 ${retentionCleanupOperation.deletedSessionCount}`,
-        `任务 ${retentionCleanupOperation.deletedTaskCount}`,
+        `分片 ${retentionCleanupOperation.deletedTaskCount}`,
         `结果 ${retentionCleanupOperation.deletedResultCount}`,
         `日志 ${retentionCleanupOperation.deletedLogCount}`,
         `视频 ${retentionCleanupOperation.deletedFileCount}`,
@@ -353,7 +545,7 @@ export function SettingsPage({ section }: { section?: string }) {
       applyLoadedSettings(data)
       setLoadedOnce(true)
     } catch (error) {
-      setLoadError(getApiErrorMessage(error, '系统设置加载失败，请稍后重试。'))
+      setLoadError(getApiErrorMessage(error, '系统设置加载失败，请稍后重试'))
     } finally {
       setLoading(false)
     }
@@ -364,13 +556,15 @@ export function SettingsPage({ section }: { section?: string }) {
     setSsoError('')
     try {
       const { data } = await apiClient.get<OAuthSettings>('/auth/oauth/settings')
-      setSsoSettings({
+      const normalized: OAuthSettings = {
         ...createDefaultSsoSettings(),
         ...data,
         allowedGroups: [...(data.allowedGroups ?? [])]
-      })
+      }
+      setSsoSettings(normalized)
+      setSavedSsoSnapshot(JSON.stringify(normalized))
     } catch (error) {
-      setSsoError(getApiErrorMessage(error, '单点登录设置加载失败。'))
+      setSsoError(getApiErrorMessage(error, '单点登录设置加载失败'))
     } finally {
       setSsoLoading(false)
     }
@@ -418,7 +612,7 @@ export function SettingsPage({ section }: { section?: string }) {
         stopRetentionCleanupPolling()
 
         if (!options?.silent) {
-          toast.error(getApiErrorMessage(error, '保留清理任务状态加载失败。'))
+          toast.error(getApiErrorMessage(error, '保留清理任务状态加载失败'))
         }
       }
     },
@@ -479,37 +673,95 @@ export function SettingsPage({ section }: { section?: string }) {
   }
 
   function discardSettingsChanges() {
-    if (!savedSnapshot) {
+    if (!isDirty) {
       return
     }
     setPendingDiscard(true)
   }
 
   function confirmDiscardChanges() {
-    if (savedSnapshot) {
+    if (savedSnapshot && systemDirty) {
       setForm(JSON.parse(savedSnapshot) as SettingsFormModel)
-      toast.info('已放弃未保存的修改')
     }
+    if (savedSsoSnapshot && ssoDirty) {
+      setSsoSettings(JSON.parse(savedSsoSnapshot) as OAuthSettings)
+    }
+    toast.info('已放弃未保存的修改')
     setPendingDiscard(false)
   }
 
-  async function saveSettings() {
-    setSaving(true)
+  async function saveAllSettings() {
+    if (ssoDirty && !ssoSettings.enabled && !ssoSettings.allowLocalPasswordLogin) {
+      toast.warning('未启用单点登录时不能关闭本地账号密码登录，否则将无法登录控制台')
+      return
+    }
 
-    try {
-      const payload: SystemSettings = {
-        ...form,
-        platformRequestSettings: normalizePlatformRequestSettings(form.platformRequestSettings)
+    let systemOk = true
+    let ssoOk = true
+
+    if (systemDirty) {
+      setSaving(true)
+      try {
+        const payload: SystemSettings = {
+          ...form,
+          platformRequestSettings: normalizePlatformRequestSettings(form.platformRequestSettings)
+        }
+        const { data } = await apiClient.put<SystemSettings>('/settings', payload)
+        applyLoadedSettings(data)
+      } catch (error) {
+        systemOk = false
+        toast.error(getApiErrorMessage(error, '系统设置保存失败，请稍后重试'))
+      } finally {
+        setSaving(false)
       }
-      const { data } = await apiClient.put<SystemSettings>('/settings', payload)
-      applyLoadedSettings(data)
-      toast.success('设置已保存')
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '系统设置保存失败，请稍后重试。'))
-    } finally {
-      setSaving(false)
+    }
+
+    if (ssoDirty) {
+      setSsoSaving(true)
+      try {
+        const { data } = await apiClient.put<OAuthSettings>('/auth/oauth/settings', ssoSettings)
+        const normalized: OAuthSettings = {
+          ...createDefaultSsoSettings(),
+          ...data,
+          allowedGroups: [...(data.allowedGroups ?? [])]
+        }
+        setSsoSettings(normalized)
+        setSavedSsoSnapshot(JSON.stringify(normalized))
+      } catch (error) {
+        ssoOk = false
+        toast.error(getApiErrorMessage(error, '单点登录设置保存失败，请稍后重试'))
+      } finally {
+        setSsoSaving(false)
+      }
+    }
+
+    if (systemOk && ssoOk) {
+      toast.success(
+        systemDirty && ssoDirty
+          ? '系统与单点登录设置已保存'
+          : ssoDirty
+            ? '单点登录设置已保存'
+            : '设置已保存'
+      )
     }
   }
+
+  // Ctrl/Cmd+S shortcut to save unsaved settings
+  const saveAllRef = useRef(saveAllSettings)
+  saveAllRef.current = saveAllSettings
+  useEffect(() => {
+    if (!isDirty) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (!isSavingAny) {
+          void saveAllRef.current()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isDirty, isSavingAny])
 
   async function exportSettingsBackup() {
     setExportingSettings(true)
@@ -556,14 +808,8 @@ export function SettingsPage({ section }: { section?: string }) {
     try {
       const payload = JSON.parse(await file.text())
       const { data } = await apiClient.post<SystemSettings>('/settings/import', payload)
-      setForm((prev) => ({
-        ...prev,
-        ...data,
-        platformRequestSettings: normalizePlatformRequestSettings(
-          data.platformRequestSettings ?? prev.platformRequestSettings
-        )
-      }))
-      toast.success('配置备份已导入，请检查后保存')
+      applyLoadedSettings(data)
+      toast.success('配置备份已导入并生效')
     } catch (error) {
       toast.error(getApiErrorMessage(error, '系统设置导入失败'))
     } finally {
@@ -572,6 +818,7 @@ export function SettingsPage({ section }: { section?: string }) {
   }
 
   async function runRetentionCleanup() {
+    setRetentionCleanupConfirmOpen(false)
     setRunningRetentionCleanup(true)
 
     try {
@@ -589,9 +836,9 @@ export function SettingsPage({ section }: { section?: string }) {
     try {
       const { data } = await apiClient.post<CleanupOperation>(`/cleanup-operations/${id}/cancel`)
       setRetentionCleanupOperation(data)
-      toast.info('已发送取消请求，清理任务会在当前批次结束时停止。')
+      toast.info('已发送取消请求，清理任务会在当前批次结束时停止')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '取消失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '取消失败，请稍后重试'))
     }
   }
 
@@ -622,7 +869,7 @@ export function SettingsPage({ section }: { section?: string }) {
 
       toast.success('测试邮件已发送，请检查收件箱')
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '测试邮件发送失败。'))
+      toast.error(getApiErrorMessage(error, '测试邮件发送失败'))
     } finally {
       setTestingEmail(false)
     }
@@ -751,23 +998,6 @@ export function SettingsPage({ section }: { section?: string }) {
     }))
   }
 
-  async function saveSsoSettings() {
-    setSsoSaving(true)
-    try {
-      const { data } = await apiClient.put<OAuthSettings>('/auth/oauth/settings', ssoSettings)
-      setSsoSettings({
-        ...createDefaultSsoSettings(),
-        ...data,
-        allowedGroups: [...(data.allowedGroups ?? [])]
-      })
-      toast.success('单点登录设置已保存')
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '单点登录设置保存失败'))
-    } finally {
-      setSsoSaving(false)
-    }
-  }
-
   async function testSsoSettings() {
     setSsoTesting(true)
     setSsoTestResult(null)
@@ -816,7 +1046,7 @@ export function SettingsPage({ section }: { section?: string }) {
       setPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' })
       void navigate({ to: '/login', replace: true })
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '密码修改失败，请稍后重试。'))
+      toast.error(getApiErrorMessage(error, '密码修改失败，请稍后重试'))
     } finally {
       setChangingPassword(false)
     }
@@ -887,7 +1117,7 @@ export function SettingsPage({ section }: { section?: string }) {
 
   function selectOpenListCurrentDirectory() {
     if (openListDirectoryPickerTarget === 'destination' && !openListCurrentDirectoryCanWrite) {
-      toast.warning('该目录未声明写入权限，请选择可写的归档目录。')
+      toast.warning('该目录未声明写入权限，请选择可写的归档目录')
       return
     }
 
@@ -929,10 +1159,10 @@ export function SettingsPage({ section }: { section?: string }) {
     return (
       <TestResultBox tone={result.success ? 'success' : 'warning'} title={result.message}>
         {result.detail && (
-          <div className='text-xs break-words whitespace-pre-wrap opacity-90'>{result.detail}</div>
+          <div className='text-xs break-words whitespace-pre-wrap'>{result.detail}</div>
         )}
         {result.customLogOutput && (
-          <div className='text-xs break-words whitespace-pre-wrap opacity-90'>
+          <div className='text-xs break-words whitespace-pre-wrap'>
             自定义日志输出：{result.customLogOutput}
           </div>
         )}
@@ -958,104 +1188,152 @@ export function SettingsPage({ section }: { section?: string }) {
       rows?: number
       extra?: React.ReactNode
     }
-  ) => (
-    <section className='grid gap-3 rounded-xl border bg-muted/30 p-4'>
-      <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
-        <div className='space-y-1'>
-          <h4 className='text-sm font-semibold'>{title}</h4>
-          <p className='text-xs text-muted-foreground'>{subtitle}</p>
+  ) => {
+    const masterDisabled = !form.enableEventScripts
+    const sectionDisabled = masterDisabled || !options.enabled
+    const canTest = canTestScript(eventType)
+    const testDisabledReason = masterDisabled
+      ? '请先启用事件脚本总开关'
+      : !options.enabled
+        ? `请先启用${title}事件脚本`
+        : !canTest
+          ? options.mode === 'inline'
+            ? '请先填写脚本文本'
+            : '请先填写脚本路径'
+          : undefined
+
+    return (
+      <section
+        className={cn(
+          'grid gap-3 rounded-xl border bg-muted/30 p-4 transition-opacity',
+          masterDisabled && 'opacity-70'
+        )}
+      >
+        <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
+          <div className='space-y-1'>
+            <h4 className='text-sm font-semibold'>{title}</h4>
+            <p className='text-xs text-muted-foreground'>{subtitle}</p>
+          </div>
+          <div className='flex flex-wrap items-center gap-2'>
+            <label
+              className={cn(
+                'inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border bg-background px-2.5 text-xs font-medium',
+                masterDisabled && 'cursor-not-allowed opacity-60'
+              )}
+            >
+              <span>启用</span>
+              <Switch
+                aria-label={`${title}启用`}
+                checked={options.enabled}
+                disabled={masterDisabled}
+                onCheckedChange={options.onEnabledChange}
+              />
+            </label>
+            <Select
+              value={options.mode}
+              onValueChange={options.onModeChange}
+              disabled={sectionDisabled}
+            >
+              <SelectTrigger
+                className='h-8 w-[112px] bg-background text-xs'
+                aria-label={`${title}脚本模式`}
+                disabled={sectionDisabled}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {EVENT_SCRIPT_MODE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <HintTooltip content={testDisabledReason}>
+              <Button
+                size='sm'
+                variant='outline'
+                disabled={sectionDisabled || scriptTesting[eventType] || !canTest}
+                onClick={() => void testEventScript(eventType)}
+              >
+                {scriptTesting[eventType] ? (
+                  <Loader2 className='size-3.5 animate-spin' />
+                ) : (
+                  <Play className='size-3.5' />
+                )}
+                测试脚本
+              </Button>
+            </HintTooltip>
+          </div>
         </div>
-        <div className='flex flex-wrap items-center gap-2'>
-          <Switch
-            aria-label={`${title}启用`}
-            checked={options.enabled}
-            onCheckedChange={options.onEnabledChange}
-          />
-          <Select value={options.mode} onValueChange={options.onModeChange}>
-            <SelectTrigger className='h-8 w-[112px] text-xs' aria-label={`${title}脚本模式`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {EVENT_SCRIPT_MODE_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            size='sm'
-            disabled={scriptTesting[eventType] || !canTestScript(eventType)}
-            onClick={() => void testEventScript(eventType)}
-          >
-            测试脚本
-          </Button>
-        </div>
-      </div>
 
-      {options.extra}
+        {options.extra}
 
-      {options.mode === 'path' ? (
-        <Field label='脚本路径'>
-          <Input
-            value={options.path}
-            onChange={(event) => options.onPathChange(event.target.value)}
-            placeholder={options.pathPlaceholder}
-          />
-        </Field>
-      ) : (
-        <Field label='脚本文本'>
-          <Textarea
-            rows={options.rows ?? 6}
-            value={options.content}
-            onChange={(event) => options.onContentChange(event.target.value)}
-            placeholder={options.contentPlaceholder}
-            className='font-mono text-xs'
-          />
-        </Field>
-      )}
+        {options.mode === 'path' ? (
+          <Field label='脚本路径'>
+            <Input
+              value={options.path}
+              disabled={sectionDisabled}
+              onChange={(event) => options.onPathChange(event.target.value)}
+              placeholder={options.pathPlaceholder}
+              className='bg-background'
+            />
+          </Field>
+        ) : (
+          <Field label='脚本文本'>
+            <Textarea
+              rows={options.rows ?? 6}
+              value={options.content}
+              disabled={sectionDisabled}
+              onChange={(event) => options.onContentChange(event.target.value)}
+              placeholder={options.contentPlaceholder}
+              className='bg-background font-mono text-xs'
+            />
+          </Field>
+        )}
 
-      {renderScriptTestResult(eventType)}
-    </section>
-  )
+        {renderScriptTestResult(eventType)}
+      </section>
+    )
+  }
 
   return (
     <Main>
-      <div className='flex flex-col gap-5 pb-24'>
+      <div className={isDirty ? 'flex flex-col gap-5 pb-24' : 'flex flex-col gap-5 pb-6'}>
         <PageHeader
           title='系统设置'
           actions={
             <>
-              <div className='flex h-8 items-center gap-2 rounded-lg border bg-card px-2.5'>
-                <button
-                  type='button'
-                  className='text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
-                  onClick={() => setShowAdvancedSettings((prev) => !prev)}
-                >
-                  高级设置
-                </button>
+              <label className='flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground'>
+                <span>高级设置</span>
                 <Switch
                   aria-label='显示高级设置'
                   checked={showAdvancedSettings}
                   onCheckedChange={setShowAdvancedSettings}
                 />
-              </div>
+              </label>
               <Button
                 variant='outline'
-                size='sm'
                 disabled={exportingSettings}
                 onClick={() => void exportSettingsBackup()}
               >
-                <Download className='size-4' />
+                {exportingSettings ? (
+                  <Loader2 className='size-4 animate-spin' />
+                ) : (
+                  <Download className='size-4' />
+                )}
                 导出配置
               </Button>
               <Button
                 variant='outline'
-                size='sm'
                 disabled={importingSettings}
                 onClick={triggerImportSettings}
               >
-                <Upload className='size-4' />
+                {importingSettings ? (
+                  <Loader2 className='size-4 animate-spin' />
+                ) : (
+                  <Upload className='size-4' />
+                )}
                 导入配置
               </Button>
             </>
@@ -1071,10 +1349,11 @@ export function SettingsPage({ section }: { section?: string }) {
         />
 
         {loadError && (
-          <Alert variant='destructive'>
-            <AlertTitle>加载失败</AlertTitle>
-            <AlertDescription>{loadError}</AlertDescription>
-          </Alert>
+          <LoadErrorAlert
+            message={loadError}
+            onRetry={() => void loadSettings()}
+            retrying={loading}
+          />
         )}
 
         {loading && !loadedOnce ? (
@@ -1087,35 +1366,80 @@ export function SettingsPage({ section }: { section?: string }) {
           <Tabs
             value={activeSection}
             onValueChange={handleSectionChange}
-            className='grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[208px_minmax(0,1fr)] lg:items-start lg:gap-6'
+            className='grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[208px_minmax(0,1fr)] lg:items-start lg:gap-8'
           >
-            <TabsList className='flex h-auto w-full min-w-0 flex-wrap items-center justify-start gap-1 rounded-xl border bg-card p-1.5 shadow-xs lg:sticky lg:top-20 lg:w-52 lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-0.5 lg:p-2'>
-              {SETTINGS_NAV_ITEMS.map((item) => (
-                <TabsTrigger
-                  key={item.value}
-                  value={item.value}
-                  className='h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-[13px] font-normal text-muted-foreground shadow-none data-[state=active]:bg-primary/10 data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:shadow-none dark:text-muted-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-primary/15 dark:data-[state=active]:text-foreground lg:h-9'
-                >
-                  <item.icon className='size-4 shrink-0 opacity-80' />
-                  {item.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
+            <div className='relative min-w-0 lg:sticky lg:top-20'>
+              <TabsList className='no-scrollbar flex h-auto w-full min-w-0 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-xl border bg-muted/40 p-1 pe-6 lg:w-52 lg:flex-col lg:items-stretch lg:gap-0.5 lg:overflow-visible lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0'>
+                {SETTINGS_SYSTEM_NAV_ITEMS.map((item) => (
+                  <TabsTrigger
+                    key={item.value}
+                    value={item.value}
+                    className='h-8 shrink-0 flex-none justify-start gap-2.5 rounded-lg border-0 px-3 text-[13px] font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-[state=active]:bg-background data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:shadow-xs dark:text-muted-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-muted dark:data-[state=active]:text-foreground lg:h-9 lg:data-[state=active]:bg-muted lg:data-[state=active]:shadow-none'
+                  >
+                    <item.icon className='size-4 shrink-0 opacity-80' />
+                    <span>{item.label}</span>
+                    {dirtySectionSet.has(item.value) && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            className='ms-auto size-1.5 shrink-0 rounded-full bg-amber-500'
+                            aria-label={`${item.label}有未保存的修改`}
+                          />
+                        </TooltipTrigger>
+                        <TooltipContent>有未保存的修改</TooltipContent>
+                      </Tooltip>
+                    )}
+                  </TabsTrigger>
+                ))}
+                <div
+                  aria-hidden='true'
+                  className='mx-1 h-5 w-px shrink-0 bg-border lg:mx-0 lg:my-2 lg:h-px lg:w-full'
+                />
+                <div className='hidden px-3 pb-1 text-[11px] font-medium text-muted-foreground/70 lg:block'>
+                  账号与认证
+                </div>
+                {SETTINGS_AUTH_NAV_ITEMS.map((item) => (
+                  <TabsTrigger
+                    key={item.value}
+                    value={item.value}
+                    className='h-8 shrink-0 flex-none justify-start gap-2.5 rounded-lg border-0 px-3 text-[13px] font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-[state=active]:bg-background data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:shadow-xs dark:text-muted-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-muted dark:data-[state=active]:text-foreground lg:h-9 lg:data-[state=active]:bg-muted lg:data-[state=active]:shadow-none'
+                  >
+                    <item.icon className='size-4 shrink-0 opacity-80' />
+                    <span>{item.label}</span>
+                    {dirtySectionSet.has(item.value) && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            className='ms-auto size-1.5 shrink-0 rounded-full bg-amber-500'
+                            aria-label={`${item.label}有未保存的修改`}
+                          />
+                        </TooltipTrigger>
+                        <TooltipContent>有未保存的修改</TooltipContent>
+                      </Tooltip>
+                    )}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              <div
+                aria-hidden='true'
+                className='pointer-events-none absolute inset-y-px inset-e-px w-8 rounded-e-xl bg-gradient-to-l from-background/90 to-transparent lg:hidden'
+              />
+            </div>
 
             <div className='min-w-0 flex-1'>
               {/* RECORDING_TAB */}
               <TabsContent value='recording' className='grid gap-4'>
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <SlidersHorizontal className='size-4' />
                     </span>
                     <div className='min-w-0'>
                       <CardTitle className='text-sm font-semibold'>录制基础</CardTitle>
-                      <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>ffmpeg 路径、默认画质与录制超时等核心参数。</p>
+                      <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>ffmpeg 路径、默认画质、目录命名与录制超时等核心参数。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
                     <div className='grid gap-4 md:grid-cols-2'>
                       <Field label='ffmpeg 路径' htmlFor='setting-ffmpeg-path'>
                         <Input
@@ -1136,7 +1460,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={form.defaultQuality}
                           onValueChange={(value) => updateForm({ defaultQuality: value })}
                         >
-                          <SelectTrigger aria-label='默认画质'>
+                          <SelectTrigger className='w-full' aria-label='默认画质'>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -1155,7 +1479,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             updateForm({ defaultOutputFormat: Number(value) })
                           }
                         >
-                          <SelectTrigger aria-label='输出格式'>
+                          <SelectTrigger className='w-full' aria-label='输出格式'>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -1172,7 +1496,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={String(form.saveMode)}
                           onValueChange={(value) => updateForm({ saveMode: Number(value) })}
                         >
-                          <SelectTrigger aria-label='保存模式'>
+                          <SelectTrigger className='w-full' aria-label='保存模式'>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -1191,7 +1515,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             updateForm({ recordingTemplate: Number(value) })
                           }
                         >
-                          <SelectTrigger aria-label='录制模板'>
+                          <SelectTrigger className='w-full' aria-label='录制模板'>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -1203,13 +1527,28 @@ export function SettingsPage({ section }: { section?: string }) {
                           </SelectContent>
                         </Select>
                       </Field>
-                      <Field label='分段时长（分钟）' htmlFor='setting-segment-duration'>
+                      <Field
+                        label='分段时长（分钟）'
+                        htmlFor='setting-segment-duration'
+                        hint={form.saveMode === 0 ? '当前为单文件模式，切换到分段模式后生效' : undefined}
+                      >
                         <NumberInput
                           id='setting-segment-duration'
                           value={form.segmentDurationMinutes}
                           min={1}
                           max={720}
+                          disabled={form.saveMode === 0}
                           onChange={(value) => updateForm({ segmentDurationMinutes: value })}
+                        />
+                      </Field>
+                      <Field label='最大重连延迟（秒）' htmlFor='setting-reconnect-delay'>
+                        <NumberInput
+                          id='setting-reconnect-delay'
+                          value={form.reconnectDelayMaxSeconds}
+                          min={1}
+                          max={300}
+                          disabled={!form.enableAutoReconnect}
+                          onChange={(value) => updateForm({ reconnectDelayMaxSeconds: value })}
                         />
                       </Field>
                       <Field label='最大并发转码任务数' htmlFor='setting-max-transcode'>
@@ -1232,38 +1571,83 @@ export function SettingsPage({ section }: { section?: string }) {
                           onChange={(value) => updateForm({ mp4FinalizeTimeoutMinutes: value })}
                         />
                       </Field>
-                      <Field label='最大重连延迟（秒）' htmlFor='setting-reconnect-delay'>
-                        <NumberInput
-                          id='setting-reconnect-delay'
-                          value={form.reconnectDelayMaxSeconds}
-                          min={1}
-                          max={300}
-                          onChange={(value) => updateForm({ reconnectDelayMaxSeconds: value })}
-                        />
-                      </Field>
-                      <Field label='读写超时（毫秒）' htmlFor='setting-rw-timeout'>
+                      <Field
+                        label='读写超时（秒）'
+                        htmlFor='setting-rw-timeout'
+                        hint={`支持 0.1–60 秒（实际写入 FFmpeg -rw_timeout：${form.readWriteTimeoutMilliseconds} 微秒）`}
+                      >
                         <NumberInput
                           id='setting-rw-timeout'
-                          value={form.readWriteTimeoutMilliseconds}
-                          min={1000}
-                          max={60000000}
-                          onChange={(value) =>
-                            updateForm({ readWriteTimeoutMilliseconds: value })
+                          value={Number((form.readWriteTimeoutMilliseconds / 1_000_000).toFixed(2))}
+                          min={0.1}
+                          max={60}
+                          step={1}
+                          onChange={(seconds) =>
+                            updateForm({
+                              readWriteTimeoutMilliseconds: Math.round(seconds * 1_000_000)
+                            })
                           }
                         />
                       </Field>
+                    </div>
+                    <div className='grid gap-4 md:grid-cols-2'>
+                      <SwitchField
+                        label='别名用于录制目录'
+                        checked={form.useAliasForStorage}
+                        onCheckedChange={(checked) => updateForm({ useAliasForStorage: checked })}
+                      />
                       <SwitchField
                         label='启用 ffmpeg 自动重连'
                         checked={form.enableAutoReconnect}
                         onCheckedChange={(checked) => updateForm({ enableAutoReconnect: checked })}
-                        className='self-end'
                       />
                     </div>
                   </CardContent>
                 </Card>
 
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
+                    <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
+                      <RefreshCw className='size-4' />
+                    </span>
+                    <div className='min-w-0'>
+                      <CardTitle className='text-sm font-semibold'>后台巡检</CardTitle>
+                      <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>定时检测直播间状态，开播后自动开始录制。</p>
+                    </div>
+                  </CardHeader>
+                  <CardContent className='p-4 sm:p-6'>
+                    <div className='grid gap-4 md:grid-cols-3'>
+                      <SwitchField
+                        label='启用后台巡检'
+                        checked={form.enableBackgroundPolling}
+                        onCheckedChange={(checked) =>
+                          updateForm({ enableBackgroundPolling: checked })
+                        }
+                      />
+                      <SwitchField
+                        label='检测到开播后自动录制'
+                        checked={form.autoStartRecordingOnLive}
+                        disabled={!form.enableBackgroundPolling}
+                        onCheckedChange={(checked) =>
+                          updateForm({ autoStartRecordingOnLive: checked })
+                        }
+                      />
+                      <Field label='轮询间隔（秒）' htmlFor='setting-polling-interval'>
+                        <NumberInput
+                          id='setting-polling-interval'
+                          value={form.pollingIntervalSeconds}
+                          min={10}
+                          max={3600}
+                          disabled={!form.enableBackgroundPolling}
+                          onChange={(value) => updateForm({ pollingIntervalSeconds: value })}
+                        />
+                      </Field>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                <Card className='gap-0 overflow-hidden py-0'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <HardDrive className='size-4' />
                     </span>
@@ -1272,14 +1656,14 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>磁盘空间不足时暂停录制，空间恢复后自动继续。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
                     <div className='grid gap-4 md:grid-cols-2'>
                       <SwitchField
                         label='启用存储保护'
                         checked={form.enableStorageGuard}
                         onCheckedChange={(checked) => updateForm({ enableStorageGuard: checked })}
+                        className='md:col-span-2 md:max-w-xs'
                       />
-                      <div />
                       <Field
                         label='暂停阈值：空闲空间低于 (MB)'
                         htmlFor='setting-pause-threshold'
@@ -1350,7 +1734,7 @@ export function SettingsPage({ section }: { section?: string }) {
 
                 {showAdvancedSettings && (
                   <Card className='gap-0 overflow-hidden py-0'>
-                    <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                    <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                       <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                         <Trash2 className='size-4' />
                       </span>
@@ -1359,7 +1743,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>按保留天数自动清理过期录制及关联文件。</p>
                       </div>
                     </CardHeader>
-                    <CardContent className='p-6 space-y-5'>
+                    <CardContent className='space-y-5 p-4 sm:p-6'>
                       <div className='grid gap-4 md:grid-cols-4'>
                         <SwitchField
                           label='启用自动清理'
@@ -1374,12 +1758,14 @@ export function SettingsPage({ section }: { section?: string }) {
                             value={form.retentionDays}
                             min={1}
                             max={3650}
+                            disabled={!form.enableRetentionCleanup}
                             onChange={(value) => updateForm({ retentionDays: value })}
                           />
                         </Field>
                         <SwitchField
                           label='删除磁盘文件'
                           checked={form.retentionDeleteFiles}
+                          disabled={!form.enableRetentionCleanup}
                           onCheckedChange={(checked) =>
                             updateForm({ retentionDeleteFiles: checked })
                           }
@@ -1387,6 +1773,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <SwitchField
                           label='仅清理已上传任务'
                           checked={form.retentionRequireUploadSuccess}
+                          disabled={!form.enableRetentionCleanup}
                           onCheckedChange={(checked) =>
                             updateForm({ retentionRequireUploadSuccess: checked })
                           }
@@ -1397,6 +1784,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Field label='视频文件条件'>
                           <Select
                             value={form.retentionVideoFileCondition}
+                            disabled={!form.enableRetentionCleanup}
                             onValueChange={(value) =>
                               updateForm({
                                 retentionVideoFileCondition:
@@ -1404,7 +1792,11 @@ export function SettingsPage({ section }: { section?: string }) {
                               })
                             }
                           >
-                            <SelectTrigger aria-label='视频文件条件'>
+                            <SelectTrigger
+                              className='w-full'
+                              aria-label='视频文件条件'
+                              disabled={!form.enableRetentionCleanup}
+                            >
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -1416,17 +1808,28 @@ export function SettingsPage({ section }: { section?: string }) {
                             </SelectContent>
                           </Select>
                         </Field>
-                        <Field label='任务状态条件（所有分段）'>
-                          <div className='flex flex-wrap gap-2 rounded-lg border p-2.5'>
+                        <Field label='任务状态条件（所有分片）'>
+                          <div
+                            className={cn(
+                              'flex flex-wrap gap-2 rounded-lg border p-2.5',
+                              !form.enableRetentionCleanup && 'opacity-60'
+                            )}
+                          >
                             {RETENTION_TASK_STATUS_OPTIONS.map((option) => {
                               const checked = form.retentionTaskStatuses.includes(option.value)
                               return (
                                 <label
                                   key={option.value}
-                                  className='flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs'
+                                  className={cn(
+                                    'flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
+                                    form.enableRetentionCleanup
+                                      ? 'cursor-pointer hover:bg-muted/60'
+                                      : 'cursor-not-allowed'
+                                  )}
                                 >
                                   <Checkbox
                                     checked={checked}
+                                    disabled={!form.enableRetentionCleanup}
                                     onCheckedChange={(next) => {
                                       updateForm({
                                         retentionTaskStatuses:
@@ -1454,8 +1857,13 @@ export function SettingsPage({ section }: { section?: string }) {
                           size='sm'
                           variant='outline'
                           disabled={runningRetentionCleanup}
-                          onClick={() => void runRetentionCleanup()}
+                          onClick={() => setRetentionCleanupConfirmOpen(true)}
                         >
+                          {runningRetentionCleanup ? (
+                            <Loader2 className='size-3.5 animate-spin' />
+                          ) : (
+                            <Play className='size-3.5' />
+                          )}
                           立即执行清理
                         </Button>
                       </div>
@@ -1463,19 +1871,20 @@ export function SettingsPage({ section }: { section?: string }) {
                       {retentionCleanupOperation && (
                         <TestResultBox
                           tone={
-                            retentionCleanupOperation.status === 'failed' ||
-                            retentionCleanupOperation.warnings.length > 0
-                              ? 'warning'
-                              : 'success'
+                            retentionCleanupOperation.status === 'failed'
+                              ? 'error'
+                              : retentionCleanupOperation.warnings.length > 0
+                                ? 'warning'
+                                : 'success'
                           }
-                          title='当前清理任务'
+                          title={`当前清理任务 · ${RETENTION_CLEANUP_STATUS_LABELS[retentionCleanupOperation.status]}`}
                         >
-                          <div className='text-xs leading-relaxed'>
-                            状态={RETENTION_CLEANUP_STATUS_LABELS[retentionCleanupOperation.status]} ·
-                            进度={retentionCleanupProgressText} · {retentionCleanupSummary}
+                          <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-relaxed'>
+                            <span className='tabular-nums'>进度 {retentionCleanupProgressText}</span>
+                            <span>{retentionCleanupSummary}</span>
                           </div>
                           {retentionCleanupOperation.errorMessage && (
-                            <div className='text-xs break-words'>
+                            <div className='text-xs break-words text-destructive'>
                               {retentionCleanupOperation.errorMessage}
                             </div>
                           )}
@@ -1518,7 +1927,7 @@ export function SettingsPage({ section }: { section?: string }) {
                 )}
 
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <MessageSquare className='size-4' />
                     </span>
@@ -1527,7 +1936,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>控制弹幕轮询频率与留存范围。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6'>
+                  <CardContent className='p-4 sm:p-6'>
                     <div className='grid gap-4 md:grid-cols-2'>
                       <SwitchField
                         label='启用弹幕录制'
@@ -1556,7 +1965,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           }
                         />
                       </Field>
-                      <Field label='最大重试退避（秒）' htmlFor='setting-danmaku-retry'>
+                      <Field label='最大重试延迟（秒）' htmlFor='setting-danmaku-retry'>
                         <NumberInput
                           id='setting-danmaku-retry'
                           value={form.danmakuRetryDelayMaxSeconds}
@@ -1574,7 +1983,7 @@ export function SettingsPage({ section }: { section?: string }) {
 
                 {showAdvancedSettings && (
                   <Card className='gap-0 overflow-hidden py-0'>
-                    <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                    <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                       <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                         <FolderTree className='size-4' />
                       </span>
@@ -1583,11 +1992,10 @@ export function SettingsPage({ section }: { section?: string }) {
                         <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>自定义输出目录结构与文件命名规则。</p>
                       </div>
                     </CardHeader>
-                    <CardContent className='p-6 space-y-5'>
+                    <CardContent className='space-y-5 p-4 sm:p-6'>
                       <Field label='目录模板' htmlFor='setting-directory-template'>
-                        <Textarea
+                        <Input
                           id='setting-directory-template'
-                          rows={3}
                           value={form.outputDirectoryTemplate}
                           onChange={(event) =>
                             updateForm({ outputDirectoryTemplate: event.target.value })
@@ -1597,9 +2005,8 @@ export function SettingsPage({ section }: { section?: string }) {
                         />
                       </Field>
                       <Field label='输出文件名模板' htmlFor='setting-file-template'>
-                        <Textarea
+                        <Input
                           id='setting-file-template'
-                          rows={3}
                           value={form.outputFileNameTemplate}
                           onChange={(event) =>
                             updateForm({ outputFileNameTemplate: event.target.value })
@@ -1609,7 +2016,10 @@ export function SettingsPage({ section }: { section?: string }) {
                         />
                       </Field>
 
-                      <TokenChips tokens={OUTPUT_TEMPLATE_TOKENS} />
+                      <div className='grid gap-2'>
+                        <div className='text-xs font-medium text-muted-foreground'>可用变量（点击复制）</div>
+                        <TokenChips tokens={OUTPUT_TEMPLATE_TOKENS} />
+                      </div>
                     </CardContent>
                   </Card>
                 )}
@@ -1617,46 +2027,7 @@ export function SettingsPage({ section }: { section?: string }) {
               {/* UPLOAD_TAB */}
               <TabsContent value='upload' className='grid gap-4'>
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
-                    <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
-                      <RefreshCw className='size-4' />
-                    </span>
-                    <div className='min-w-0'>
-                      <CardTitle className='text-sm font-semibold'>后台巡检</CardTitle>
-                      <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>定时检测直播间状态，开播后自动开始录制。</p>
-                    </div>
-                  </CardHeader>
-                  <CardContent className='p-6'>
-                    <div className='grid gap-4 md:grid-cols-3'>
-                      <SwitchField
-                        label='启用后台巡检'
-                        checked={form.enableBackgroundPolling}
-                        onCheckedChange={(checked) =>
-                          updateForm({ enableBackgroundPolling: checked })
-                        }
-                      />
-                      <SwitchField
-                        label='检测到开播后自动录制'
-                        checked={form.autoStartRecordingOnLive}
-                        onCheckedChange={(checked) =>
-                          updateForm({ autoStartRecordingOnLive: checked })
-                        }
-                      />
-                      <Field label='轮询间隔（秒）' htmlFor='setting-polling-interval'>
-                        <NumberInput
-                          id='setting-polling-interval'
-                          value={form.pollingIntervalSeconds}
-                          min={10}
-                          max={3600}
-                          onChange={(value) => updateForm({ pollingIntervalSeconds: value })}
-                        />
-                      </Field>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <CloudUpload className='size-4' />
                     </span>
@@ -1665,8 +2036,8 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>将录制文件同步到 WebDAV、S3 或 OpenList。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
-                    <div className='grid gap-4 md:grid-cols-4'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
+                    <div className='grid gap-4 md:grid-cols-3'>
                       <SwitchField
                         label='启用上传'
                         checked={form.enableFileUpload}
@@ -1686,19 +2057,15 @@ export function SettingsPage({ section }: { section?: string }) {
                           updateForm({ deleteLocalFilesAfterUpload: checked })
                         }
                       />
-                      <SwitchField
-                        label='别名用于目录'
-                        checked={form.useAliasForStorage}
-                        onCheckedChange={(checked) => updateForm({ useAliasForStorage: checked })}
-                      />
                     </div>
                     <div className='grid gap-4 md:grid-cols-3'>
                       <Field label='上传目标'>
                         <Select
                           value={String(form.uploadTarget)}
+                          disabled={!form.enableFileUpload}
                           onValueChange={(value) => updateForm({ uploadTarget: Number(value) })}
                         >
-                          <SelectTrigger aria-label='上传目标' disabled={!form.enableFileUpload}>
+                          <SelectTrigger className='w-full' aria-label='上传目标' disabled={!form.enableFileUpload}>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -1724,6 +2091,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           <Field label='端点' htmlFor='setting-webdav-endpoint'>
                             <Input
                               id='setting-webdav-endpoint'
+                              type='url'
                               value={form.webDavUpload.endpoint}
                               placeholder='https://dav.example.com'
                               onChange={(event) =>
@@ -1757,6 +2125,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             <Input
                               id='setting-webdav-username'
                               value={form.webDavUpload.username}
+                              autoComplete='off'
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
@@ -1772,6 +2141,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             <PasswordInput
                               id='setting-webdav-password'
                               value={form.webDavUpload.password}
+                              autoComplete='new-password'
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
@@ -1799,6 +2169,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           <Field label='端点' htmlFor='setting-s3-endpoint'>
                             <Input
                               id='setting-s3-endpoint'
+                              type='url'
                               value={form.s3Upload.endpoint}
                               placeholder='https://s3.example.com'
                               onChange={(event) =>
@@ -1851,6 +2222,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             <Input
                               id='setting-s3-access-key'
                               value={form.s3Upload.accessKey}
+                              autoComplete='off'
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
@@ -1863,6 +2235,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             <PasswordInput
                               id='setting-s3-secret-key'
                               value={form.s3Upload.secretKey}
+                              autoComplete='new-password'
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
@@ -1880,7 +2253,7 @@ export function SettingsPage({ section }: { section?: string }) {
                                 s3Upload: { ...prev.s3Upload, forcePathStyle: checked }
                               }))
                             }
-                            className='md:max-w-xs'
+                            className='md:col-span-2 md:max-w-xs'
                           />
                         </div>
                       </section>
@@ -1899,74 +2272,72 @@ export function SettingsPage({ section }: { section?: string }) {
                           <Button
                             size='sm'
                             variant='outline'
+                            className='shrink-0'
                             disabled={testingOpenList}
                             onClick={() => void testOpenListConnection()}
                           >
+                            {testingOpenList ? (
+                              <Loader2 className='size-3.5 animate-spin' />
+                            ) : (
+                              <Plug className='size-3.5' />
+                            )}
                             测试连接
                           </Button>
                         </div>
 
                         {openListTestResult && (
-                          <div
-                            className={
-                              openListTestResult.success
-                                ? 'grid gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs'
-                                : 'grid gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs'
-                            }
+                          <TestResultBox
+                            tone={openListTestResult.success ? 'success' : 'warning'}
+                            title={`${openListTestResult.success ? '配置可用' : '配置异常'} · ${openListTestResult.message}`}
                           >
-                            <div className='flex flex-wrap items-center gap-2'>
-                              <span
-                                className={
-                                  openListTestResult.success
-                                    ? 'rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300'
-                                    : 'rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300'
-                                }
-                              >
-                                {openListTestResult.success ? '配置可用' : '配置异常'}
-                              </span>
-                              <span>{openListTestResult.message}</span>
-                            </div>
                             {openListTestResult.sourcePath && (
-                              <div className='flex flex-wrap items-center gap-2'>
+                              <div className='flex flex-wrap items-center gap-2 text-xs'>
                                 <span
-                                  className={
+                                  className={cn(
+                                    'rounded-md border px-1.5 py-0.5 font-medium',
                                     openListTestResult.sourcePath.success
-                                      ? 'rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300'
-                                      : 'rounded-md border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-red-700 dark:text-red-300'
-                                  }
+                                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-destructive/30 bg-destructive/10 text-destructive'
+                                  )}
                                 >
                                   源目录
                                 </span>
-                                <code className='break-all'>
+                                <code className='break-all text-foreground'>
                                   {openListTestResult.sourcePath.path}
                                 </code>
                                 <span>{openListTestResult.sourcePath.message}</span>
                               </div>
                             )}
                             {openListTestResult.destinationPath && (
-                              <div className='flex flex-wrap items-center gap-2'>
+                              <div className='flex flex-wrap items-center gap-2 text-xs'>
                                 <span
-                                  className={
+                                  className={cn(
+                                    'rounded-md border px-1.5 py-0.5 font-medium',
                                     openListTestResult.destinationPath.success
-                                      ? 'rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300'
-                                      : 'rounded-md border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-red-700 dark:text-red-300'
-                                  }
+                                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-destructive/30 bg-destructive/10 text-destructive'
+                                  )}
                                 >
                                   目标目录
                                 </span>
-                                <code className='break-all'>
+                                <code className='break-all text-foreground'>
                                   {openListTestResult.destinationPath.path}
                                 </code>
                                 <span>{openListTestResult.destinationPath.message}</span>
                               </div>
                             )}
-                          </div>
+                          </TestResultBox>
                         )}
 
                         <div className='grid gap-4 md:grid-cols-2'>
-                          <Field label='OpenList 地址' htmlFor='setting-openlist-baseurl'>
+                          <Field
+                            label='OpenList 地址'
+                            htmlFor='setting-openlist-baseurl'
+                            className='md:col-span-2'
+                          >
                             <Input
                               id='setting-openlist-baseurl'
+                              type='url'
                               value={form.openListUpload.baseUrl}
                               placeholder='https://openlist.example.com'
                               onChange={(event) =>
@@ -1984,7 +2355,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             <Input
                               id='setting-openlist-username'
                               value={form.openListUpload.username}
-                              autoComplete='username'
+                              autoComplete='off'
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
@@ -2000,7 +2371,7 @@ export function SettingsPage({ section }: { section?: string }) {
                             <PasswordInput
                               id='setting-openlist-password'
                               value={form.openListUpload.password}
-                              autoComplete='current-password'
+                              autoComplete='new-password'
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
@@ -2012,7 +2383,6 @@ export function SettingsPage({ section }: { section?: string }) {
                               }
                             />
                           </Field>
-                          <div />
                           <Field label='源挂载根目录' htmlFor='setting-openlist-source'>
                             <div className='flex gap-2'>
                               <Input
@@ -2022,11 +2392,11 @@ export function SettingsPage({ section }: { section?: string }) {
                                 placeholder='从 OpenList 现有目录中选择'
                               />
                               <Button
-                                size='sm'
                                 variant='outline'
                                 className='shrink-0'
                                 onClick={() => void openOpenListDirectoryPicker('source')}
                               >
+                                <FolderOpen className='size-4' />
                                 选择
                               </Button>
                             </div>
@@ -2040,11 +2410,11 @@ export function SettingsPage({ section }: { section?: string }) {
                                 placeholder='从 OpenList 现有目录中选择'
                               />
                               <Button
-                                size='sm'
                                 variant='outline'
                                 className='shrink-0'
                                 onClick={() => void openOpenListDirectoryPicker('destination')}
                               >
+                                <FolderOpen className='size-4' />
                                 选择
                               </Button>
                             </div>
@@ -2058,7 +2428,7 @@ export function SettingsPage({ section }: { section?: string }) {
               {/* AUTOMATION_TAB */}
               <TabsContent value='automation' className='grid gap-4'>
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <Terminal className='size-4' />
                     </span>
@@ -2067,7 +2437,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>在开播、下播与分片完成时执行本地脚本。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
                     <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
                       <SwitchField
                         label='启用事件脚本'
@@ -2080,6 +2450,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={form.eventScriptTimeoutSeconds}
                           min={1}
                           max={3600}
+                          disabled={!form.enableEventScripts}
                           onChange={(value) => updateForm({ eventScriptTimeoutSeconds: value })}
                         />
                       </Field>
@@ -2089,6 +2460,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={form.eventScriptRetryAttempts}
                           min={0}
                           max={20}
+                          disabled={!form.enableEventScripts}
                           onChange={(value) => updateForm({ eventScriptRetryAttempts: value })}
                         />
                       </Field>
@@ -2098,6 +2470,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={form.eventScriptRetryDelaySeconds}
                           min={0}
                           max={3600}
+                          disabled={!form.enableEventScripts}
                           onChange={(value) => updateForm({ eventScriptRetryDelaySeconds: value })}
                         />
                       </Field>
@@ -2135,7 +2508,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       {renderScriptSection(
                         'segment_completed',
                         '分片完成',
-                        '当 MP4 转码最终化完成且分段状态变为已完成时触发。',
+                        '当 MP4 转码完成且分片状态变为已完成时触发。',
                         {
                           enabled: form.enableSegmentCompletedScript,
                           onEnabledChange: (checked) =>
@@ -2155,7 +2528,8 @@ export function SettingsPage({ section }: { section?: string }) {
                             form.enableFileUpload &&
                             form.enableAutoUpload &&
                             form.enableSegmentCompletedScript ? (
-                              <Alert className='border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'>
+                              <Alert variant='warning'>
+                                <AlertTriangle />
                                 <AlertTitle>
                                   内置自动上传会独立执行，请勿在脚本中重复实现上传。
                                 </AlertTitle>
@@ -2169,30 +2543,57 @@ export function SettingsPage({ section }: { section?: string }) {
               </TabsContent>
               {/* NOTIFICATIONS_TAB */}
               <TabsContent value='notifications' className='grid gap-4'>
-                <div className='flex w-fit items-center gap-1 rounded-lg border bg-card p-1 shadow-xs'>
+                <div className='flex w-full items-center gap-1 rounded-lg border bg-card p-1 shadow-xs sm:w-fit'>
                   {([
-                    { value: 'webhook' as const, label: 'Webhook 通知', icon: Webhook },
-                    { value: 'email' as const, label: '邮件通知', icon: Mail }
+                    {
+                      value: 'webhook' as const,
+                      label: 'Webhook 通知',
+                      icon: Webhook,
+                      enabled: form.enableWebhookNotification
+                    },
+                    {
+                      value: 'email' as const,
+                      label: '邮件通知',
+                      icon: Mail,
+                      enabled: form.enableEmailNotification
+                    }
                   ]).map((item) => (
                     <button
                       key={item.value}
                       type='button'
                       aria-pressed={notificationChannel === item.value}
                       onClick={() => setNotificationChannel(item.value)}
-                      className={
+                      className={cn(
+                        'inline-flex h-8 flex-1 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-colors sm:flex-none',
                         notificationChannel === item.value
-                          ? 'inline-flex h-8 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow-xs'
-                          : 'inline-flex h-8 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
-                      }
+                          ? 'bg-primary text-primary-foreground shadow-xs'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                      )}
                     >
                       <item.icon className='size-4' />
-                      {item.label}
+                      <span>{item.label}</span>
+                      {item.enabled && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span
+                              className={cn(
+                                'size-1.5 shrink-0 rounded-full',
+                                notificationChannel === item.value
+                                  ? 'bg-emerald-400'
+                                  : 'bg-emerald-500'
+                              )}
+                              aria-label={`${item.label}已启用`}
+                            />
+                          </TooltipTrigger>
+                          <TooltipContent>已启用</TooltipContent>
+                        </Tooltip>
+                      )}
                     </button>
                   ))}
                 </div>
                 {notificationChannel === 'webhook' && (
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <Webhook className='size-4' />
                     </span>
@@ -2201,7 +2602,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>将录制事件以 HTTP 请求推送到外部服务。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
                     <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
                       <SwitchField
                         label='启用 Webhook'
@@ -2213,6 +2614,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <SwitchField
                         label='开播通知'
                         checked={form.notifyWebhookOnLiveStarted}
+                        disabled={!form.enableWebhookNotification}
                         onCheckedChange={(checked) =>
                           updateForm({ notifyWebhookOnLiveStarted: checked })
                         }
@@ -2220,6 +2622,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <SwitchField
                         label='异常通知'
                         checked={form.notifyWebhookOnException}
+                        disabled={!form.enableWebhookNotification}
                         onCheckedChange={(checked) =>
                           updateForm({ notifyWebhookOnException: checked })
                         }
@@ -2230,6 +2633,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={form.webhookTimeoutSeconds}
                           min={1}
                           max={300}
+                          disabled={!form.enableWebhookNotification}
                           onChange={(value) => updateForm({ webhookTimeoutSeconds: value })}
                         />
                       </Field>
@@ -2238,7 +2642,9 @@ export function SettingsPage({ section }: { section?: string }) {
                     <Field label='Webhook URL' htmlFor='setting-webhook-url'>
                       <Input
                         id='setting-webhook-url'
+                        type='url'
                         value={form.webhookUrl}
+                        disabled={!form.enableWebhookNotification}
                         placeholder='https://example.com/live-recorder/webhook'
                         onChange={(event) => updateForm({ webhookUrl: event.target.value })}
                       />
@@ -2249,6 +2655,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         id='setting-webhook-headers'
                         rows={4}
                         value={form.webhookHeaders}
+                        disabled={!form.enableWebhookNotification}
                         placeholder={'Authorization: Bearer xxx\nX-Signature: your-signature'}
                         className='font-mono text-xs'
                         onChange={(event) => updateForm({ webhookHeaders: event.target.value })}
@@ -2260,6 +2667,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         id='setting-webhook-body'
                         rows={8}
                         value={form.webhookBodyTemplate}
+                        disabled={!form.enableWebhookNotification}
                         placeholder={
                           '{\n  "event": "{{eventType}}",\n  "summary": "{{summary}}",\n  "roomId": "{{liveRoom.roomId}}",\n  "eventScriptOutput": "{{eventScriptOutput}}"\n}'
                         }
@@ -2271,19 +2679,30 @@ export function SettingsPage({ section }: { section?: string }) {
                     </Field>
 
                     <div className='grid gap-2'>
-                      <div className='text-xs font-semibold text-muted-foreground'>Webhook 变量</div>
+                      <div className='text-xs font-medium text-muted-foreground'>Webhook 变量（点击复制）</div>
                       <TokenChips tokens={WEBHOOK_TEMPLATE_TOKENS} />
                     </div>
 
                     <div className='flex justify-end'>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={testingWebhook || !canSendTestWebhook}
-                        onClick={() => void testWebhook()}
+                      <HintTooltip
+                        content={
+                          !canSendTestWebhook ? '请先填写 Webhook URL 后再测试' : undefined
+                        }
                       >
-                        测试 Webhook
-                      </Button>
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          disabled={testingWebhook || !canSendTestWebhook}
+                          onClick={() => void testWebhook()}
+                        >
+                          {testingWebhook ? (
+                            <Loader2 className='size-3.5 animate-spin' />
+                          ) : (
+                            <Send className='size-3.5' />
+                          )}
+                          测试 Webhook
+                        </Button>
+                      </HintTooltip>
                     </div>
 
                     {webhookTestResult && (
@@ -2292,7 +2711,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         title={webhookTestResult.message}
                       >
                         {webhookTestResult.detail && (
-                          <div className='text-xs break-words whitespace-pre-wrap opacity-90'>
+                          <div className='text-xs break-words whitespace-pre-wrap'>
                             {webhookTestResult.detail}
                           </div>
                         )}
@@ -2304,16 +2723,16 @@ export function SettingsPage({ section }: { section?: string }) {
 
                 {notificationChannel === 'email' && (
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <Mail className='size-4' />
                     </span>
                     <div className='min-w-0'>
                       <CardTitle className='text-sm font-semibold'>邮件通知</CardTitle>
-                      <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>通过 SMTP 发送开播通知与异常提醒。</p>
+                      <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>通过 SMTP 发送开播通知与异常通知。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
                     <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
                       <SwitchField
                         label='启用邮件通知'
@@ -2325,16 +2744,19 @@ export function SettingsPage({ section }: { section?: string }) {
                       <SwitchField
                         label='启用 SSL'
                         checked={form.emailUseSsl}
+                        disabled={!form.enableEmailNotification}
                         onCheckedChange={(checked) => updateForm({ emailUseSsl: checked })}
                       />
                       <SwitchField
-                        label='开播提醒'
+                        label='开播通知'
                         checked={form.notifyOnLiveStarted}
+                        disabled={!form.enableEmailNotification}
                         onCheckedChange={(checked) => updateForm({ notifyOnLiveStarted: checked })}
                       />
                       <SwitchField
-                        label='异常提醒'
+                        label='异常通知'
                         checked={form.notifyOnException}
+                        disabled={!form.enableEmailNotification}
                         onCheckedChange={(checked) => updateForm({ notifyOnException: checked })}
                       />
                     </div>
@@ -2344,6 +2766,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Input
                           id='setting-smtp-host'
                           value={form.emailSmtpHost}
+                          disabled={!form.enableEmailNotification}
                           placeholder='smtp.example.com'
                           onChange={(event) => updateForm({ emailSmtpHost: event.target.value })}
                         />
@@ -2354,6 +2777,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           value={form.emailSmtpPort}
                           min={1}
                           max={65535}
+                          disabled={!form.enableEmailNotification}
                           onChange={(value) => updateForm({ emailSmtpPort: value })}
                         />
                       </Field>
@@ -2361,6 +2785,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Input
                           id='setting-from-name'
                           value={form.emailFromDisplayName}
+                          disabled={!form.enableEmailNotification}
                           onChange={(event) =>
                             updateForm({ emailFromDisplayName: event.target.value })
                           }
@@ -2370,6 +2795,8 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Input
                           id='setting-smtp-username'
                           value={form.emailUsername}
+                          disabled={!form.enableEmailNotification}
+                          autoComplete='off'
                           onChange={(event) => updateForm({ emailUsername: event.target.value })}
                         />
                       </Field>
@@ -2377,13 +2804,17 @@ export function SettingsPage({ section }: { section?: string }) {
                         <PasswordInput
                           id='setting-smtp-password'
                           value={form.emailPassword}
+                          disabled={!form.enableEmailNotification}
+                          autoComplete='new-password'
                           onChange={(event) => updateForm({ emailPassword: event.target.value })}
                         />
                       </Field>
                       <Field label='发件地址' htmlFor='setting-from-address'>
                         <Input
                           id='setting-from-address'
+                          type='email'
                           value={form.emailFromAddress}
+                          disabled={!form.enableEmailNotification}
                           placeholder='noreply@example.com'
                           onChange={(event) =>
                             updateForm({ emailFromAddress: event.target.value })
@@ -2397,83 +2828,145 @@ export function SettingsPage({ section }: { section?: string }) {
                         id='setting-to-addresses'
                         rows={3}
                         value={form.emailToAddresses}
+                        disabled={!form.enableEmailNotification}
                         placeholder='多个地址可用逗号、分号或换行分隔'
                         onChange={(event) => updateForm({ emailToAddresses: event.target.value })}
                       />
                     </Field>
 
-                    <section className='grid gap-4 rounded-xl border bg-muted/30 p-4'>
-                      <div className='space-y-1 border-b pb-3'>
-                        <h4 className='text-sm font-semibold'>开播通知模板</h4>
-                        <p className='text-xs text-muted-foreground'>
-                          主题使用纯文本，正文支持 HTML 和事件脚本输出占位符。
-                        </p>
-                      </div>
-                      <Field label='主题模板' htmlFor='setting-started-subject'>
-                        <Input
-                          id='setting-started-subject'
-                          value={form.emailLiveStartedSubjectTemplate}
-                          onChange={(event) =>
-                            updateForm({ emailLiveStartedSubjectTemplate: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label='HTML 正文模板' htmlFor='setting-started-body'>
-                        <Textarea
-                          id='setting-started-body'
-                          rows={10}
-                          value={form.emailLiveStartedBodyTemplateHtml}
-                          className='font-mono text-xs'
-                          onChange={(event) =>
-                            updateForm({ emailLiveStartedBodyTemplateHtml: event.target.value })
-                          }
-                        />
-                      </Field>
-                    </section>
+                    <Collapsible
+                      open={emailTemplatesOpen}
+                      onOpenChange={setEmailTemplatesOpen}
+                      className='overflow-hidden rounded-xl border bg-muted/20'
+                    >
+                      <CollapsibleTrigger asChild>
+                        <button
+                          type='button'
+                          className='flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40'
+                        >
+                          <div className='min-w-0 space-y-0.5'>
+                            <div className='flex flex-wrap items-center gap-2 text-sm font-medium'>
+                              <span>邮件内容模板</span>
+                              <span className='rounded-md border bg-background px-1.5 py-0.5 text-xs font-normal text-muted-foreground'>
+                                可选自定义
+                              </span>
+                            </div>
+                            <p className='text-xs text-muted-foreground'>
+                              开播通知与异常通知已内置默认 HTML 模板，需要自定义样式或字段时展开编辑。
+                            </p>
+                          </div>
+                          <ChevronDown
+                            className={cn(
+                              'size-4 shrink-0 text-muted-foreground transition-transform',
+                              emailTemplatesOpen && 'rotate-180'
+                            )}
+                          />
+                        </button>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className='CollapsibleContent'>
+                        <div className='space-y-4 border-t p-4'>
+                          <section className='grid gap-4 rounded-xl border bg-background p-4'>
+                            <div className='space-y-1 border-b pb-3'>
+                              <h4 className='text-sm font-semibold'>开播通知模板</h4>
+                              <p className='text-xs text-muted-foreground'>
+                                主题使用纯文本，正文支持 HTML 和事件脚本输出占位符。
+                              </p>
+                            </div>
+                            <Field label='主题模板' htmlFor='setting-started-subject'>
+                              <Input
+                                id='setting-started-subject'
+                                value={form.emailLiveStartedSubjectTemplate}
+                                disabled={!form.enableEmailNotification}
+                                onChange={(event) =>
+                                  updateForm({
+                                    emailLiveStartedSubjectTemplate: event.target.value
+                                  })
+                                }
+                              />
+                            </Field>
+                            <Field label='HTML 正文模板' htmlFor='setting-started-body'>
+                              <Textarea
+                                id='setting-started-body'
+                                rows={8}
+                                value={form.emailLiveStartedBodyTemplateHtml}
+                                disabled={!form.enableEmailNotification}
+                                className='font-mono text-xs'
+                                onChange={(event) =>
+                                  updateForm({
+                                    emailLiveStartedBodyTemplateHtml: event.target.value
+                                  })
+                                }
+                              />
+                            </Field>
+                          </section>
 
-                    <section className='grid gap-4 rounded-xl border bg-muted/30 p-4'>
-                      <div className='space-y-1 border-b pb-3'>
-                        <h4 className='text-sm font-semibold'>异常提醒模板</h4>
-                        <p className='text-xs text-muted-foreground'>
-                          异常邮件可在 HTML 正文中插入来源、摘要、详情、任务上下文和脚本输出。
-                        </p>
-                      </div>
-                      <Field label='主题模板' htmlFor='setting-exception-subject'>
-                        <Input
-                          id='setting-exception-subject'
-                          value={form.emailExceptionSubjectTemplate}
-                          onChange={(event) =>
-                            updateForm({ emailExceptionSubjectTemplate: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label='HTML 正文模板' htmlFor='setting-exception-body'>
-                        <Textarea
-                          id='setting-exception-body'
-                          rows={12}
-                          value={form.emailExceptionBodyTemplateHtml}
-                          className='font-mono text-xs'
-                          onChange={(event) =>
-                            updateForm({ emailExceptionBodyTemplateHtml: event.target.value })
-                          }
-                        />
-                      </Field>
-                    </section>
+                          <section className='grid gap-4 rounded-xl border bg-background p-4'>
+                            <div className='space-y-1 border-b pb-3'>
+                              <h4 className='text-sm font-semibold'>异常通知模板</h4>
+                              <p className='text-xs text-muted-foreground'>
+                                异常邮件可在 HTML 正文中插入来源、摘要、详情、任务上下文和脚本输出。
+                              </p>
+                            </div>
+                            <Field label='主题模板' htmlFor='setting-exception-subject'>
+                              <Input
+                                id='setting-exception-subject'
+                                value={form.emailExceptionSubjectTemplate}
+                                disabled={!form.enableEmailNotification}
+                                onChange={(event) =>
+                                  updateForm({
+                                    emailExceptionSubjectTemplate: event.target.value
+                                  })
+                                }
+                              />
+                            </Field>
+                            <Field label='HTML 正文模板' htmlFor='setting-exception-body'>
+                              <Textarea
+                                id='setting-exception-body'
+                                rows={10}
+                                value={form.emailExceptionBodyTemplateHtml}
+                                disabled={!form.enableEmailNotification}
+                                className='font-mono text-xs'
+                                onChange={(event) =>
+                                  updateForm({
+                                    emailExceptionBodyTemplateHtml: event.target.value
+                                  })
+                                }
+                              />
+                            </Field>
+                          </section>
 
-                    <div className='grid gap-2'>
-                      <div className='text-xs font-semibold text-muted-foreground'>可用占位符</div>
-                      <TokenChips tokens={EMAIL_TEMPLATE_TOKENS} />
-                    </div>
+                          <div className='grid gap-2'>
+                            <div className='text-xs font-medium text-muted-foreground'>
+                              可用占位符（点击复制）
+                            </div>
+                            <TokenChips tokens={EMAIL_TEMPLATE_TOKENS} />
+                          </div>
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
 
                     <div className='flex justify-end'>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={testingEmail || !canSendTestEmail}
-                        onClick={() => void sendTestEmail()}
+                      <HintTooltip
+                        content={
+                          !canSendTestEmail
+                            ? '请先填写 SMTP 主机、发件地址与收件人列表后再测试'
+                            : undefined
+                        }
                       >
-                        测试邮件
-                      </Button>
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          disabled={testingEmail || !canSendTestEmail}
+                          onClick={() => void sendTestEmail()}
+                        >
+                          {testingEmail ? (
+                            <Loader2 className='size-3.5 animate-spin' />
+                          ) : (
+                            <Send className='size-3.5' />
+                          )}
+                          测试邮件
+                        </Button>
+                      </HintTooltip>
                     </div>
                   </CardContent>
                 </Card>
@@ -2482,7 +2975,7 @@ export function SettingsPage({ section }: { section?: string }) {
               {/* ACCOUNT_TAB */}
               <TabsContent value='account' className='grid gap-4'>
                 <Card id='security' className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <ShieldCheck className='size-4' />
                     </span>
@@ -2491,8 +2984,14 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>修改当前登录账户的登录密码。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6'>
-                    <div className='grid max-w-[480px] gap-4'>
+                  <CardContent className='p-4 sm:p-6'>
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        void changePassword()
+                      }}
+                      className='grid max-w-[480px] gap-4'
+                    >
                       <Field label='当前密码' htmlFor='setting-current-password'>
                         <PasswordInput
                           id='setting-current-password'
@@ -2506,7 +3005,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           }
                         />
                       </Field>
-                      <Field label='新密码' htmlFor='setting-new-password'>
+                      <Field label='新密码' htmlFor='setting-new-password' hint='至少 6 位字符'>
                         <PasswordInput
                           id='setting-new-password'
                           value={pwdForm.newPassword}
@@ -2529,13 +3028,19 @@ export function SettingsPage({ section }: { section?: string }) {
                           }
                         />
                       </Field>
-                      {pwdError && <p className='text-xs text-destructive'>{pwdError}</p>}
+                      {pwdError && (
+                        <Alert variant='destructive'>
+                          <AlertCircle />
+                          <AlertTitle>{pwdError}</AlertTitle>
+                        </Alert>
+                      )}
                       <div>
-                        <Button disabled={changingPassword} onClick={() => void changePassword()}>
-                          修改密码
+                        <Button type='submit' disabled={changingPassword}>
+                          {changingPassword && <Loader2 className='size-4 animate-spin' />}
+                          {changingPassword ? '修改中…' : '修改密码'}
                         </Button>
                       </div>
-                    </div>
+                    </form>
                   </CardContent>
                 </Card>
               </TabsContent>
@@ -2543,7 +3048,7 @@ export function SettingsPage({ section }: { section?: string }) {
               {/* SSO_TAB */}
               <TabsContent value='sso' className='grid gap-4'>
                 <Card id='sso' className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <KeyRound className='size-4' />
                     </span>
@@ -2552,7 +3057,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>接入外部身份提供商，统一账号与权限。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 space-y-5'>
+                  <CardContent className='space-y-5 p-4 sm:p-6'>
                     {ssoLoading && (
                       <div className='grid gap-2'>
                         <Skeleton className='h-9 w-full rounded-lg' />
@@ -2560,12 +3065,24 @@ export function SettingsPage({ section }: { section?: string }) {
                       </div>
                     )}
                     {ssoError && (
+                      <LoadErrorAlert
+                        message={ssoError}
+                        onRetry={() => void loadSsoSettings()}
+                        retrying={ssoLoading}
+                      />
+                    )}
+                    {!ssoSettings.enabled && !ssoSettings.allowLocalPasswordLogin && (
                       <Alert variant='destructive'>
-                        <AlertTitle>{ssoError}</AlertTitle>
+                        <AlertCircle />
+                        <AlertTitle>登录方式不可全部关闭</AlertTitle>
+                        <AlertDescription>
+                          未启用单点登录时，必须保留本地账号密码登录，否则保存后将无法进入控制台。
+                        </AlertDescription>
                       </Alert>
                     )}
                     {ssoSettings.enabled && ssoSettings.allowedGroups.length === 0 && (
-                      <Alert className='border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'>
+                      <Alert variant='warning'>
+                        <AlertTriangle />
                         <AlertTitle>尚未配置允许的用户组</AlertTitle>
                         <AlertDescription>
                           当前任何人都无法通过单点登录进入，请至少添加一个组名。
@@ -2580,12 +3097,13 @@ export function SettingsPage({ section }: { section?: string }) {
                         onCheckedChange={(checked) =>
                           setSsoSettings((prev) => ({ ...prev, enabled: checked }))
                         }
+                        className='md:col-span-2 md:max-w-xs'
                       />
-                      <div />
                       <Field label='登录按钮名称' htmlFor='setting-sso-display-name'>
                         <Input
                           id='setting-sso-display-name'
                           value={ssoSettings.displayName}
+                          disabled={!ssoSettings.enabled}
                           placeholder='例如 Keycloak / 企业 SSO'
                           onChange={(event) =>
                             setSsoSettings((prev) => ({
@@ -2598,7 +3116,9 @@ export function SettingsPage({ section }: { section?: string }) {
                       <Field label='Authority（OIDC 发行方）' htmlFor='setting-sso-authority'>
                         <Input
                           id='setting-sso-authority'
+                          type='url'
                           value={ssoSettings.authority}
+                          disabled={!ssoSettings.enabled}
                           placeholder='https://sso.example.com/realms/main'
                           onChange={(event) =>
                             setSsoSettings((prev) => ({ ...prev, authority: event.target.value }))
@@ -2609,6 +3129,8 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Input
                           id='setting-sso-client-id'
                           value={ssoSettings.clientId}
+                          disabled={!ssoSettings.enabled}
+                          autoComplete='off'
                           onChange={(event) =>
                             setSsoSettings((prev) => ({ ...prev, clientId: event.target.value }))
                           }
@@ -2618,6 +3140,8 @@ export function SettingsPage({ section }: { section?: string }) {
                         <PasswordInput
                           id='setting-sso-client-secret'
                           value={ssoSettings.clientSecret}
+                          disabled={!ssoSettings.enabled}
+                          autoComplete='new-password'
                           placeholder='留空保持不变'
                           onChange={(event) =>
                             setSsoSettings((prev) => ({
@@ -2631,6 +3155,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Input
                           id='setting-sso-scopes'
                           value={ssoSettings.scopes}
+                          disabled={!ssoSettings.enabled}
                           placeholder='openid profile email'
                           onChange={(event) =>
                             setSsoSettings((prev) => ({ ...prev, scopes: event.target.value }))
@@ -2644,6 +3169,7 @@ export function SettingsPage({ section }: { section?: string }) {
                         <Input
                           id='setting-sso-groups-claim'
                           value={ssoSettings.groupsClaim}
+                          disabled={!ssoSettings.enabled}
                           placeholder='groups,roles,realm_access.roles'
                           onChange={(event) =>
                             setSsoSettings((prev) => ({
@@ -2656,26 +3182,38 @@ export function SettingsPage({ section }: { section?: string }) {
                     </div>
 
                     <Field label='允许登录的组名'>
-                      <div className='flex flex-wrap items-center gap-2 rounded-lg border p-2'>
+                      <div
+                        className={cn(
+                          'flex flex-wrap items-center gap-2 rounded-lg border p-2',
+                          !ssoSettings.enabled && 'opacity-60'
+                        )}
+                      >
                         {ssoSettings.allowedGroups.map((group) => (
                           <span
                             key={group}
                             className='inline-flex items-center gap-1 rounded-md border bg-muted/60 px-2 py-1 text-xs'
                           >
                             {group}
-                            <button
-                              type='button'
-                              className='rounded-sm text-muted-foreground hover:text-destructive'
-                              aria-label={`移除 ${group}`}
-                              onClick={() => removeSsoGroup(group)}
-                            >
-                              <X className='size-3' />
-                            </button>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type='button'
+                                  disabled={!ssoSettings.enabled}
+                                  className='inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:pointer-events-none'
+                                  aria-label={`移除 ${group}`}
+                                  onClick={() => removeSsoGroup(group)}
+                                >
+                                  <X className='size-3' />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>移除组名</TooltipContent>
+                            </Tooltip>
                           </span>
                         ))}
                         <Input
                           value={ssoNewGroup}
-                          className='h-8 w-[200px]'
+                          disabled={!ssoSettings.enabled}
+                          className='h-8 min-w-[140px] flex-1 sm:w-[200px] sm:flex-none'
                           placeholder='输入组名后回车'
                           onChange={(event) => setSsoNewGroup(event.target.value)}
                           onKeyDown={(event) => {
@@ -2685,7 +3223,13 @@ export function SettingsPage({ section }: { section?: string }) {
                             }
                           }}
                         />
-                        <Button size='sm' variant='ghost' onClick={addSsoGroup}>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='ghost'
+                          disabled={!ssoSettings.enabled || !ssoNewGroup.trim()}
+                          onClick={addSsoGroup}
+                        >
                           <Plus className='size-3.5' />
                           添加
                         </Button>
@@ -2698,7 +3242,9 @@ export function SettingsPage({ section }: { section?: string }) {
                     >
                       <Input
                         id='setting-sso-external-url'
+                        type='url'
                         value={ssoSettings.externalBaseUrl}
+                        disabled={!ssoSettings.enabled}
                         placeholder='https://recorder.example.com'
                         onChange={(event) =>
                           setSsoSettings((prev) => ({
@@ -2713,6 +3259,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <SwitchField
                         label='自动创建本地账号'
                         checked={ssoSettings.autoProvisionUsers}
+                        disabled={!ssoSettings.enabled}
                         onCheckedChange={(checked) =>
                           setSsoSettings((prev) => ({ ...prev, autoProvisionUsers: checked }))
                         }
@@ -2727,6 +3274,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <SwitchField
                         label='启用设备码登录（移动端）'
                         checked={ssoSettings.deviceFlowEnabled}
+                        disabled={!ssoSettings.enabled}
                         onCheckedChange={(checked) =>
                           setSsoSettings((prev) => ({ ...prev, deviceFlowEnabled: checked }))
                         }
@@ -2734,6 +3282,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <SwitchField
                         label='登录页自动跳转'
                         checked={ssoSettings.autoRedirect}
+                        disabled={!ssoSettings.enabled}
                         onCheckedChange={(checked) =>
                           setSsoSettings((prev) => ({ ...prev, autoRedirect: checked }))
                         }
@@ -2745,6 +3294,7 @@ export function SettingsPage({ section }: { section?: string }) {
                           min={0}
                           max={3600}
                           step={30}
+                          disabled={!ssoSettings.enabled}
                           onChange={(value) =>
                             setSsoSettings((prev) => ({ ...prev, clockSkewSeconds: value }))
                           }
@@ -2752,149 +3302,184 @@ export function SettingsPage({ section }: { section?: string }) {
                       </Field>
                     </div>
 
-                    <div className='flex items-center gap-3 text-xs font-semibold text-muted-foreground'>
-                      <span className='h-px flex-1 bg-border' />
-                      手动端点（非标准 OIDC 提供方）
-                      <span className='h-px flex-1 bg-border' />
-                    </div>
+                    {showAdvancedSettings ? (
+                      <>
+                        <div className='flex items-center gap-3 text-xs font-semibold text-muted-foreground'>
+                          <span className='h-px flex-1 bg-border' />
+                          手动端点（非标准 OIDC 提供方）
+                          <span className='h-px flex-1 bg-border' />
+                        </div>
 
-                    <div className='grid gap-4 md:grid-cols-2'>
-                      <Field label='Authorize URL' htmlFor='setting-sso-authorize-url'>
-                        <Input
-                          id='setting-sso-authorize-url'
-                          value={ssoSettings.authorizeUrl}
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              authorizeUrl: event.target.value
-                            }))
-                          }
-                        />
-                      </Field>
-                      <Field label='Token URL' htmlFor='setting-sso-token-url'>
-                        <Input
-                          id='setting-sso-token-url'
-                          value={ssoSettings.tokenUrl}
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({ ...prev, tokenUrl: event.target.value }))
-                          }
-                        />
-                      </Field>
-                      <Field label='UserInfo URL' htmlFor='setting-sso-userinfo-url'>
-                        <Input
-                          id='setting-sso-userinfo-url'
-                          value={ssoSettings.userInfoUrl}
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              userInfoUrl: event.target.value
-                            }))
-                          }
-                        />
-                      </Field>
-                      <Field label='End Session URL' htmlFor='setting-sso-end-session-url'>
-                        <Input
-                          id='setting-sso-end-session-url'
-                          value={ssoSettings.endSessionUrl}
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              endSessionUrl: event.target.value
-                            }))
-                          }
-                        />
-                      </Field>
-                    </div>
+                        <div className='grid gap-4 md:grid-cols-2'>
+                          <Field label='Authorize URL' htmlFor='setting-sso-authorize-url'>
+                            <Input
+                              id='setting-sso-authorize-url'
+                              type='url'
+                              value={ssoSettings.authorizeUrl}
+                              disabled={!ssoSettings.enabled}
+                              onChange={(event) =>
+                                setSsoSettings((prev) => ({
+                                  ...prev,
+                                  authorizeUrl: event.target.value
+                                }))
+                              }
+                            />
+                          </Field>
+                          <Field label='Token URL' htmlFor='setting-sso-token-url'>
+                            <Input
+                              id='setting-sso-token-url'
+                              type='url'
+                              value={ssoSettings.tokenUrl}
+                              disabled={!ssoSettings.enabled}
+                              onChange={(event) =>
+                                setSsoSettings((prev) => ({ ...prev, tokenUrl: event.target.value }))
+                              }
+                            />
+                          </Field>
+                          <Field label='UserInfo URL' htmlFor='setting-sso-userinfo-url'>
+                            <Input
+                              id='setting-sso-userinfo-url'
+                              type='url'
+                              value={ssoSettings.userInfoUrl}
+                              disabled={!ssoSettings.enabled}
+                              onChange={(event) =>
+                                setSsoSettings((prev) => ({
+                                  ...prev,
+                                  userInfoUrl: event.target.value
+                                }))
+                              }
+                            />
+                          </Field>
+                          <Field label='End Session URL' htmlFor='setting-sso-end-session-url'>
+                            <Input
+                              id='setting-sso-end-session-url'
+                              type='url'
+                              value={ssoSettings.endSessionUrl}
+                              disabled={!ssoSettings.enabled}
+                              onChange={(event) =>
+                                setSsoSettings((prev) => ({
+                                  ...prev,
+                                  endSessionUrl: event.target.value
+                                }))
+                              }
+                            />
+                          </Field>
+                        </div>
 
-                    <Field label='声明映射'>
-                      <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-                        <Input
-                          value={ssoSettings.subjectClaim}
-                          placeholder='sub'
-                          aria-label='subject claim'
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              subjectClaim: event.target.value
-                            }))
-                          }
-                        />
-                        <Input
-                          value={ssoSettings.usernameClaim}
-                          placeholder='preferred_username'
-                          aria-label='username claim'
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              usernameClaim: event.target.value
-                            }))
-                          }
-                        />
-                        <Input
-                          value={ssoSettings.displayNameClaim}
-                          placeholder='name'
-                          aria-label='display name claim'
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              displayNameClaim: event.target.value
-                            }))
-                          }
-                        />
-                        <Input
-                          value={ssoSettings.emailClaim}
-                          placeholder='email'
-                          aria-label='email claim'
-                          onChange={(event) =>
-                            setSsoSettings((prev) => ({
-                              ...prev,
-                              emailClaim: event.target.value
-                            }))
-                          }
-                        />
+                        <div className='space-y-3'>
+                          <div className='text-xs font-semibold text-muted-foreground'>
+                            用户声明字段映射
+                          </div>
+                          <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+                            <Field label='用户唯一标识' htmlFor='setting-sso-subject-claim'>
+                              <Input
+                                id='setting-sso-subject-claim'
+                                value={ssoSettings.subjectClaim}
+                                disabled={!ssoSettings.enabled}
+                                placeholder='sub'
+                                onChange={(event) =>
+                                  setSsoSettings((prev) => ({
+                                    ...prev,
+                                    subjectClaim: event.target.value
+                                  }))
+                                }
+                              />
+                            </Field>
+                            <Field label='用户名字段' htmlFor='setting-sso-username-claim'>
+                              <Input
+                                id='setting-sso-username-claim'
+                                value={ssoSettings.usernameClaim}
+                                disabled={!ssoSettings.enabled}
+                                placeholder='preferred_username'
+                                onChange={(event) =>
+                                  setSsoSettings((prev) => ({
+                                    ...prev,
+                                    usernameClaim: event.target.value
+                                  }))
+                                }
+                              />
+                            </Field>
+                            <Field label='显示名称字段' htmlFor='setting-sso-displayname-claim'>
+                              <Input
+                                id='setting-sso-displayname-claim'
+                                value={ssoSettings.displayNameClaim}
+                                disabled={!ssoSettings.enabled}
+                                placeholder='name'
+                                onChange={(event) =>
+                                  setSsoSettings((prev) => ({
+                                    ...prev,
+                                    displayNameClaim: event.target.value
+                                  }))
+                                }
+                              />
+                            </Field>
+                            <Field label='邮箱字段' htmlFor='setting-sso-email-claim'>
+                              <Input
+                                id='setting-sso-email-claim'
+                                value={ssoSettings.emailClaim}
+                                disabled={!ssoSettings.enabled}
+                                placeholder='email'
+                                onChange={(event) =>
+                                  setSsoSettings((prev) => ({
+                                    ...prev,
+                                    emailClaim: event.target.value
+                                  }))
+                                }
+                              />
+                            </Field>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div className='rounded-lg border border-dashed bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground'>
+                        如需自定义非标准 OIDC 手动端点或用户声明字段映射，请开启右上角「高级设置」。
                       </div>
-                    </Field>
+                    )}
 
                     <div className='flex flex-wrap items-center justify-end gap-2'>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={ssoTesting}
-                        onClick={() => void testSsoSettings()}
+                      <HintTooltip
+                        content={
+                          !ssoSettings.enabled
+                            ? '请先启用单点登录并填写发行方地址后再测试'
+                            : undefined
+                        }
                       >
-                        测试连接
-                      </Button>
-                      <Button size='sm' disabled={ssoSaving} onClick={() => void saveSsoSettings()}>
-                        保存设置
-                      </Button>
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          disabled={ssoTesting || !ssoSettings.enabled}
+                          onClick={() => void testSsoSettings()}
+                        >
+                          {ssoTesting ? (
+                            <Loader2 className='size-3.5 animate-spin' />
+                          ) : (
+                            <Plug className='size-3.5' />
+                          )}
+                          测试连接
+                        </Button>
+                      </HintTooltip>
                     </div>
 
                     {ssoTestResult && (
-                      <Alert
-                        className={
-                          ssoTestResult.success
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-                            : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-                        }
+                      <TestResultBox
+                        tone={ssoTestResult.success ? 'success' : 'warning'}
+                        title={ssoTestResult.message}
                       >
-                        <AlertTitle>{ssoTestResult.message}</AlertTitle>
-                        <AlertDescription>
-                          <div className='grid gap-1 text-xs'>
-                            <div>Issuer：{ssoTestResult.issuer || '-'}</div>
-                            <div>Authorize：{ssoTestResult.authorizeEndpoint || '-'}</div>
-                            <div>Token：{ssoTestResult.tokenEndpoint || '-'}</div>
-                            <div>UserInfo：{ssoTestResult.userInfoEndpoint || '-'}</div>
-                            <div>回调地址：{ssoTestResult.redirectUri || '-'}</div>
-                          </div>
-                          {ssoTestResult.warnings.length > 0 && (
-                            <ul className='mt-2 list-disc space-y-0.5 pl-5 text-xs'>
-                              {ssoTestResult.warnings.map((warning) => (
-                                <li key={warning}>{warning}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </AlertDescription>
-                      </Alert>
+                        <div className='grid gap-1 text-xs'>
+                          <div className='break-all'>Issuer：{ssoTestResult.issuer || '--'}</div>
+                          <div className='break-all'>Authorize：{ssoTestResult.authorizeEndpoint || '--'}</div>
+                          <div className='break-all'>Token：{ssoTestResult.tokenEndpoint || '--'}</div>
+                          <div className='break-all'>UserInfo：{ssoTestResult.userInfoEndpoint || '--'}</div>
+                          <div className='break-all'>回调地址：{ssoTestResult.redirectUri || '--'}</div>
+                        </div>
+                        {ssoTestResult.warnings.length > 0 && (
+                          <ul className='mt-1 list-disc space-y-0.5 pl-5 text-xs'>
+                            {ssoTestResult.warnings.map((warning) => (
+                              <li key={warning}>{warning}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </TestResultBox>
                     )}
                   </CardContent>
                 </Card>
@@ -2903,7 +3488,7 @@ export function SettingsPage({ section }: { section?: string }) {
               {/* PLATFORM_TAB */}
               <TabsContent value='platform' className='grid gap-4'>
                 <Card className='gap-0 overflow-hidden py-0'>
-                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-5 py-4'>
+                  <CardHeader className='grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-b bg-muted/30 px-4 py-4 sm:px-5'>
                     <span className='flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground shadow-xs'>
                       <Globe className='size-4' />
                     </span>
@@ -2912,7 +3497,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>为各直播平台单独配置代理、UA 与 Cookie。</p>
                     </div>
                   </CardHeader>
-                  <CardContent className='p-6 grid gap-5'>
+                  <CardContent className='grid gap-5 p-4 sm:p-6'>
                     <div className='flex flex-wrap gap-1.5' role='group' aria-label='选择直播平台'>
                       {platformOptionList.map((platform) => {
                         const active = platform.key === selectedPlatformKey
@@ -2929,8 +3514,18 @@ export function SettingsPage({ section }: { section?: string }) {
                                 : 'inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground'
                             }
                           >
-                            {platform.label}
-                            {proxyEnabled && <span className='size-1.5 rounded-full bg-emerald-500' />}
+                            <span>{platform.label}</span>
+                            {proxyEnabled && (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    className='size-1.5 rounded-full bg-emerald-500'
+                                    aria-label={`${platform.label}已启用代理`}
+                                  />
+                                </TooltipTrigger>
+                                <TooltipContent>已启用代理</TooltipContent>
+                              </Tooltip>
+                            )}
                           </button>
                         )
                       })}
@@ -2947,25 +3542,31 @@ export function SettingsPage({ section }: { section?: string }) {
                           key={platform.key}
                           className='grid gap-4 rounded-xl border bg-muted/30 p-4'
                         >
-                          <div className='flex flex-col gap-3 border-b pb-3 sm:flex-row sm:items-start sm:justify-between'>
+                          <div className='flex flex-wrap items-center justify-between gap-3 border-b pb-3'>
                             <h4 className='text-sm font-semibold'>{platform.label}</h4>
-                            <Switch
-                              aria-label={`${platform.label} 启用代理`}
-                              checked={current.proxy.enabled}
-                              onCheckedChange={(checked) =>
-                                updatePlatform(platform.key, (prev) => ({
-                                  ...prev,
-                                  proxy: { ...prev.proxy, enabled: checked }
-                                }))
-                              }
-                            />
+                            <label className='inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent/50'>
+                              <span>启用代理</span>
+                              <Switch
+                                aria-label={`${platform.label} 启用代理`}
+                                checked={current.proxy.enabled}
+                                onCheckedChange={(checked) =>
+                                  updatePlatform(platform.key, (prev) => ({
+                                    ...prev,
+                                    proxy: { ...prev.proxy, enabled: checked }
+                                  }))
+                                }
+                              />
+                            </label>
                           </div>
                           <div className='grid gap-4 md:grid-cols-2'>
                             <Field label='代理 URL' htmlFor={`setting-proxy-${platform.key}`}>
                               <Input
                                 id={`setting-proxy-${platform.key}`}
+                                type='url'
                                 value={current.proxy.proxyUrl}
+                                disabled={!current.proxy.enabled}
                                 placeholder='http://127.0.0.1:7890'
+                                className='bg-background'
                                 onChange={(event) =>
                                   updatePlatform(platform.key, (prev) => ({
                                     ...prev,
@@ -2977,7 +3578,9 @@ export function SettingsPage({ section }: { section?: string }) {
                             <Field label='Referer' htmlFor={`setting-referer-${platform.key}`}>
                               <Input
                                 id={`setting-referer-${platform.key}`}
+                                type='url'
                                 value={current.referer}
+                                className='bg-background'
                                 onChange={(event) =>
                                   updatePlatform(platform.key, (prev) => ({
                                     ...prev,
@@ -2991,11 +3594,10 @@ export function SettingsPage({ section }: { section?: string }) {
                               htmlFor={`setting-user-agent-${platform.key}`}
                               className='md:col-span-2'
                             >
-                              <Textarea
+                              <Input
                                 id={`setting-user-agent-${platform.key}`}
-                                rows={2}
                                 value={current.userAgent}
-                                className='font-mono text-xs'
+                                className='bg-background font-mono text-xs'
                                 onChange={(event) =>
                                   updatePlatform(platform.key, (prev) => ({
                                     ...prev,
@@ -3014,7 +3616,7 @@ export function SettingsPage({ section }: { section?: string }) {
                                 rows={3}
                                 value={current.cookie}
                                 placeholder='可选 Cookie'
-                                className='font-mono text-xs'
+                                className='bg-background font-mono text-xs'
                                 onChange={(event) =>
                                   updatePlatform(platform.key, (prev) => ({
                                     ...prev,
@@ -3030,13 +3632,17 @@ export function SettingsPage({ section }: { section?: string }) {
                   </CardContent>
                 </Card>
               </TabsContent>
+
+              <TabsContent value='api-keys' className='grid gap-4'>
+                <ApiKeysSection active={activeSection === 'api-keys'} />
+              </TabsContent>
             </div>
           </Tabs>
         )}
 
         {isDirty && (
           <div
-            className='sticky bottom-4 z-30 mx-auto flex w-full max-w-2xl flex-col gap-3 rounded-2xl border bg-background/95 px-4 py-3 shadow-lg backdrop-blur sm:flex-row sm:items-center sm:justify-between'
+            className='sticky bottom-3 z-30 mx-auto flex w-full max-w-2xl flex-col gap-3 rounded-2xl border bg-background/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur sm:bottom-4 sm:flex-row sm:items-center sm:justify-between'
             role='status'
             aria-live='polite'
           >
@@ -3046,19 +3652,36 @@ export function SettingsPage({ section }: { section?: string }) {
                 <span className='relative inline-flex size-2 rounded-full bg-amber-500' />
               </span>
               <div className='min-w-0'>
-                <div className='text-sm font-medium leading-tight'>有未保存的修改</div>
+                <div className='truncate text-sm leading-tight font-medium'>
+                  有未保存的修改
+                </div>
                 <div className='mt-0.5 text-xs text-muted-foreground'>
-                  保存后对新开的录制与上传任务生效。
+                  保存后对新开的录制与认证流程生效，按 Ctrl+S 可快速保存。
                 </div>
               </div>
             </div>
             <div className='flex shrink-0 items-center gap-2'>
-              <Button variant='outline' size='sm' disabled={saving} onClick={discardSettingsChanges}>
+              <Button
+                variant='outline'
+                size='sm'
+                className='flex-1 sm:flex-none'
+                disabled={isSavingAny}
+                onClick={discardSettingsChanges}
+              >
                 放弃修改
               </Button>
-              <Button size='sm' disabled={saving} onClick={() => void saveSettings()}>
-                <Save className='size-4' />
-                保存设置
+              <Button
+                size='sm'
+                className='flex-1 sm:flex-none'
+                disabled={isSavingAny}
+                onClick={() => void saveAllSettings()}
+              >
+                {isSavingAny ? (
+                  <Loader2 className='size-4 animate-spin' />
+                ) : (
+                  <Save className='size-4' />
+                )}
+                {isSavingAny ? '保存中…' : '保存修改'}
               </Button>
             </div>
           </div>
@@ -3076,6 +3699,24 @@ export function SettingsPage({ section }: { section?: string }) {
         cancelBtnText='继续编辑'
         destructive
         handleConfirm={confirmDiscardChanges}
+      />
+
+      <ConfirmDialog
+        open={retentionCleanupConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open && !runningRetentionCleanup) setRetentionCleanupConfirmOpen(false)
+        }}
+        title='立即执行保留清理'
+        desc={
+          isDirty
+            ? '当前有未保存的配置修改，本次清理将按已保存的保留规则执行，确认继续吗？'
+            : `将按已保存的保留策略（保留 ${form.retentionDays} 天${form.retentionDeleteFiles ? '，同时删除磁盘文件' : ''}）清理过期录制，确认执行吗？`
+        }
+        confirmText='开始清理'
+        cancelBtnText='取消'
+        destructive={form.retentionDeleteFiles}
+        isLoading={runningRetentionCleanup}
+        handleConfirm={() => void runRetentionCleanup()}
       />
 
       <Dialog

@@ -23,6 +23,7 @@ public sealed class OperationsController : ControllerBase
         _broadcaster = broadcaster;
     }
 
+    /// <summary>列出后台异步任务（支持仅筛选运行中任务）。</summary>
     [HttpGet]
     public async Task<ActionResult<OperationJobListResponse>> List(
         [FromQuery] bool active = false,
@@ -30,6 +31,7 @@ public sealed class OperationsController : ControllerBase
         CancellationToken cancellationToken = default) =>
         Ok(await _coordinator.ListAsync(active, take, cancellationToken));
 
+    /// <summary>根据任务 ID 查询后台异步任务的状态、进度与执行结果（用于轮询 202 Accepted 接口）。</summary>
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<OperationJobDto>> Get(Guid id, CancellationToken cancellationToken)
     {
@@ -37,6 +39,7 @@ public sealed class OperationsController : ControllerBase
         return job is null ? NotFound() : Ok(job);
     }
 
+    /// <summary>请求取消正在排队或执行中的后台异步任务。</summary>
     [HttpPost("{id:guid}/cancel")]
     public async Task<ActionResult<OperationJobDto>> Cancel(Guid id, CancellationToken cancellationToken)
     {

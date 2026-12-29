@@ -4,6 +4,7 @@ import {
   buildOperationsStreamUrl,
   cancelOperation,
   getOperation,
+  getOperationJobTitle,
   isTerminalStatus,
   listOperations,
   operationJobStatusLabels,
@@ -15,7 +16,7 @@ const TRACKED_STORAGE_KEY = "live-recorder-operation-jobs";
 const POLL_INTERVAL_MS = 2000;
 
 function readTrackedIds(): string[] {
-  const raw = localStorage.getItem(TRACKED_STORAGE_KEY) ?? sessionStorage.getItem(TRACKED_STORAGE_KEY);
+  const raw = localStorage.getItem(TRACKED_STORAGE_KEY);
   if (!raw) {
     return [];
   }
@@ -29,9 +30,7 @@ function readTrackedIds(): string[] {
 }
 
 function persistTrackedIds(ids: string[]) {
-  const payload = JSON.stringify(ids.slice(0, 50));
-  localStorage.setItem(TRACKED_STORAGE_KEY, payload);
-  sessionStorage.setItem(TRACKED_STORAGE_KEY, payload);
+  localStorage.setItem(TRACKED_STORAGE_KEY, JSON.stringify(ids.slice(0, 50)));
 }
 
 interface OperationsState {
@@ -94,20 +93,21 @@ function applyJob(job: OperationJob, notify = true) {
       }
     }
 
+    const title = getOperationJobTitle(job);
     const label = operationJobStatusLabels[job.status] ?? job.status;
     if (job.status === "succeeded") {
       toast.success("后台任务完成", {
-        description: job.message ?? `${job.kind} 已完成`,
+        description: job.message ?? `${title}已完成`,
         duration: 4000
       });
     } else if (job.status === "cancelled") {
       toast.info("后台任务已取消", {
-        description: job.message ?? `${job.kind} 已取消`,
+        description: job.message ?? `${title}已取消`,
         duration: 3000
       });
     } else {
       toast.error(`后台任务${label}`, {
-        description: job.errorMessage ?? job.message ?? `${job.kind} 失败`,
+        description: job.errorMessage ?? job.message ?? `${title}失败`,
         duration: 8000
       });
     }
@@ -123,9 +123,25 @@ async function refreshAllInternal() {
   useOperationsStore.setState({ loading: true });
   try {
     const response = await listOperations(true, 50);
+    const activeIds = new Set(response.items.map((item) => item.id));
     for (const job of response.items) {
       applyJob(job, false);
     }
+
+    // Reconcile previously active jobs that disappeared from activeOnly=true (e.g. finished while SSE disconnected).
+    const staleActiveJobs = Object.values(useOperationsStore.getState().jobs).filter(
+      (job) => !isTerminalStatus(job.status) && !activeIds.has(job.id)
+    );
+    await Promise.all(
+      staleActiveJobs.map(async (stale) => {
+        try {
+          const latest = await getOperation(stale.id);
+          applyJob(latest, true);
+        } catch {
+          // If the backend no longer has this job, keep polling non-fatal.
+        }
+      })
+    );
 
     useOperationsStore.setState({ errorMessage: null });
   } catch (error) {
@@ -179,9 +195,9 @@ export const useOperationsStore = create<OperationsState>()((set, get) => ({
     try {
       const job = await cancelOperation(id);
       applyJob(job, false);
-      toast.info("已发送取消请求。");
+      toast.info("已发送取消请求");
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "取消失败，请稍后重试。"));
+      toast.error(getApiErrorMessage(error, "取消失败，请稍后重试"));
     }
   },
 

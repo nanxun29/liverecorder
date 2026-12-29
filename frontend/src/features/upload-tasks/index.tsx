@@ -2,28 +2,38 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
-  AlertCircle,
   CircleCheck,
   CircleX,
   CloudUpload,
+  Loader2,
+  MoreHorizontal,
   RefreshCw,
-  Search,
-  Upload
+  RotateCcw,
+  Upload,
+  X
 } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/api/client'
+import type { OperationJob } from '@/api/operations'
 import { useJobSubmission } from '@/hooks/use-job-submission'
-import { useViewport } from '@/hooks/use-viewport'
+import { useIsDesktop } from '@/hooks/use-mobile'
+import { useOperationsStore } from '@/stores/operations-store'
 import { Main } from '@/components/layout/main'
 import { PageHeader, StatsStrip, StatsStripItem } from '@/components/page-header'
 import { EmptyState } from '@/components/empty-state'
+import { HeaderStatusPill, LoadErrorAlert } from '@/components/page-error-alert'
 import { PlatformMark } from '@/components/platform-mark'
+import { SearchInput } from '@/components/search-input'
 import { StatusBadge } from '@/components/status-badge'
 import { PaginationBar } from '@/components/pagination-bar'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import {
   Select,
   SelectContent,
@@ -61,7 +71,7 @@ const FILTER_OPTIONS = [
 function formatProgress(value?: number) {
   return typeof value === 'number' && Number.isFinite(value)
     ? `${Math.max(0, Math.min(100, value)).toFixed(1)}%`
-    : '-'
+    : '--'
 }
 
 function canUpload(task: UploadTaskItem) {
@@ -82,7 +92,7 @@ function mergeItems(previousItems: UploadTaskItem[], nextItems: UploadTaskItem[]
 
 export function UploadTasksPage() {
   const navigate = useNavigate()
-  const { isWideDesktop } = useViewport()
+  const isWideDesktop = useIsDesktop()
   const { submitJob } = useJobSubmission()
 
   const [initialLoading, setInitialLoading] = useState(false)
@@ -108,6 +118,7 @@ export function UploadTasksPage() {
   const [uploadingTaskId, setUploadingTaskId] = useState<string | null>(null)
   const [retryingFailed, setRetryingFailed] = useState(false)
   const [uploadingAllPending, setUploadingAllPending] = useState(false)
+  const [resumingQueue, setResumingQueue] = useState(false)
   const [retryConfirmOpen, setRetryConfirmOpen] = useState(false)
 
   const pageSize = isWideDesktop ? 12 : 8
@@ -314,7 +325,7 @@ export function UploadTasksPage() {
         ? `/record-tasks/${task.recordTaskId}/upload/retry`
         : `/record-tasks/${task.recordTaskId}/upload`
       await submitJob(endpoint, undefined, {
-        successMessage: '上传已提交到后台，可在进度卡片中查看或取消。',
+        successMessage: '上传已提交到后台，可在顶部进度栏查看或取消',
         onSettled: () => {
           void loadRef.current({ cancelPrevious: true, preserveScroll: true })
         }
@@ -327,7 +338,7 @@ export function UploadTasksPage() {
   async function retryAllFailed() {
     const retryableCount = matchingRetryableCount
     if (retryableCount === 0) {
-      toast.info('当前筛选条件下没有可重试任务。')
+      toast.info('当前筛选条件下没有可重试任务')
       return
     }
 
@@ -350,7 +361,7 @@ export function UploadTasksPage() {
           query: taskSearch.trim() || null
         },
         {
-          successMessage: '批量重试已提交到后台，可在进度卡片中查看或取消。',
+          successMessage: '批量重试已提交到后台，可在顶部进度栏查看或取消',
           onSettled: () => {
             void loadRef.current({ cancelPrevious: true, preserveScroll: true })
           }
@@ -364,7 +375,7 @@ export function UploadTasksPage() {
   async function uploadAllPending() {
     const pendingItems = items.filter((item) => item.uploadStatus === 0)
     if (pendingItems.length === 0) {
-      toast.info('当前没有待上传的任务。')
+      toast.info('当前页没有待上传的任务')
       return
     }
 
@@ -372,28 +383,24 @@ export function UploadTasksPage() {
     let submittedCount = 0
 
     try {
-      // Each item becomes its own cancellable background job instead of one long blocking loop.
       for (const item of pendingItems) {
-        const job = await submitJob(`/record-tasks/${item.recordTaskId}/upload`, undefined, {
-          successMessage: '启动成功',
-          onSettled: () => {
+        try {
+          const { data } = await apiClient.post<OperationJob>(`/record-tasks/${item.recordTaskId}/upload`)
+          useOperationsStore.getState().track(data, () => {
             void loadRef.current({ cancelPrevious: true, preserveScroll: true })
-          }
-        })
-
-        if (job) {
+          })
           submittedCount += 1
+        } catch {
+          // Continue submitting remaining pending items; summary toast reports final ratio.
         }
       }
 
-      if (submittedCount > 0) {
-        toast.success(
-          `批量上传已提交 ${submittedCount}/${pendingItems.length} 个后台任务，可在进度卡片中逐个取消。`
-        )
+      if (submittedCount === pendingItems.length) {
+        toast.success(`批量上传已提交 ${submittedCount} 个后台任务，可在顶部进度栏查看或取消`)
+      } else if (submittedCount > 0) {
+        toast.warning(`批量上传已提交 ${submittedCount}/${pendingItems.length} 个后台任务，部分任务提交失败`)
       } else {
-        toast.warning(
-          `批量上传已提交 ${submittedCount}/${pendingItems.length} 个后台任务，可在进度卡片中逐个取消。`
-        )
+        toast.error('未能提交任何待上传任务，请稍后重试')
       }
       await loadRef.current({ cancelPrevious: true, preserveScroll: true })
     } finally {
@@ -402,13 +409,17 @@ export function UploadTasksPage() {
   }
 
   async function resumeQueue() {
+    if (resumingQueue) return
+    setResumingQueue(true)
     try {
       const { data } = await apiClient.post<UploadQueueHealth>('/upload-queue/openlist/resume')
       setQueueHealth(data)
-      toast.success('OpenList 认证成功，上传队列已恢复。')
+      toast.success(`${providerName} 认证成功，上传队列已恢复`)
       await loadRef.current({ cancelPrevious: true, preserveScroll: true })
     } catch (error) {
-      toast.error(getApiErrorMessage(error, 'OpenList 仍不可用，请检查账号、密码和限流状态。'))
+      toast.error(getApiErrorMessage(error, `${providerName} 仍不可用，请检查账号、密码和限流状态`))
+    } finally {
+      setResumingQueue(false)
     }
   }
 
@@ -446,98 +457,182 @@ export function UploadTasksPage() {
     void navigate({ to: '/record-tasks/$id', params: { id: task.recordTaskId } })
   }
 
+  function clearFilters() {
+    setTaskSearch('')
+    setUploadStatusFilter('all')
+    setCurrentPage(1)
+    latest.current.taskSearch = ''
+    latest.current.uploadStatusFilter = 'all'
+    latest.current.currentPage = 1
+    runLoadAndSchedule({ cancelPrevious: true, preserveScroll: true })
+  }
+
+  const hasFilters = taskSearch.trim() !== '' || uploadStatusFilter !== 'all'
+  const providerName =
+    items.find((item) => item.lastUploadProvider?.trim())?.lastUploadProvider?.trim() || 'OpenList'
+
   const healthTitle =
     queueHealth.state === 'RateLimited'
-      ? 'OpenList 正在限流'
+      ? `${providerName} 正在限流`
       : queueHealth.state === 'Disabled'
         ? '上传队列已暂停'
-        : 'OpenList 认证需要处理'
+        : `${providerName} 认证需要处理`
+
+  const healthPillLabel =
+    queueHealth.state === 'RateLimited'
+      ? `${providerName} 限流中`
+      : queueHealth.state === 'Disabled'
+        ? '上传队列已暂停'
+        : `${providerName} 认证异常`
+
+  const extractPrimaryReason = (reason?: string | null) => {
+    const trimmed = reason?.trim() ?? ''
+    if (!trimmed) {
+      return queueHealth.state === 'RateLimited'
+        ? `${providerName} 请求触发限流。`
+        : queueHealth.state === 'Disabled'
+          ? '上传队列当前已暂停。'
+          : `${providerName} 认证失效，需要重新验证。`
+    }
+    const match = trimmed.match(/^.+?[。！？!\n]/)
+    if (match) return match[0].trim()
+    const dotIndex = trimmed.indexOf('. ')
+    return dotIndex > 0 ? trimmed.slice(0, dotIndex + 1).trim() : trimmed
+  }
+
+  const healthPrimaryReason = extractPrimaryReason(queueHealth.reason)
+
+  const shouldShowRowError = (row: UploadTaskItem) => {
+    const msg = row.uploadErrorMessage?.trim()
+    if (!msg) return false
+    if (queueHealth.isPaused && row.uploadStatus === 5) {
+      const normalizedMsg = msg.replace(/[。！!.\s]+$/g, '')
+      const normalizedReason = healthPrimaryReason.replace(/[。！!.\s]+$/g, '')
+      const matchesPrimaryReason =
+        Boolean(normalizedReason) &&
+        (normalizedMsg.includes(normalizedReason) || normalizedReason.includes(normalizedMsg))
+      const matchesQueuePauseError =
+        /队列已.*暂停|全局暂停|暂停期间/i.test(msg) ||
+        (queueHealth.state === 'RateLimited' &&
+          /限流|请求过多|过于频繁|频率|rate\s*limit|too many|429|throttl/i.test(msg)) ||
+        (queueHealth.state === 'AuthenticationBlocked' &&
+          /认证|登录|凭据|密码|token|auth|401|403/i.test(msg))
+      if (matchesPrimaryReason || matchesQueuePauseError) {
+        return false
+      }
+    }
+    return true
+  }
 
   const healthStats = useMemo(
     () => [
-      { label: '已完成', value: succeededCount, icon: CircleCheck },
-      { label: '待上传', value: notUploadedCount, icon: Upload },
-      { label: '队列处理中', value: queuedCount + uploadingCount, icon: CloudUpload },
+      { label: '已完成', value: succeededCount, icon: CircleCheck, filterValue: '1' },
+      { label: '待上传', value: notUploadedCount, icon: Upload, filterValue: '0' },
+      { label: '队列处理中', value: queuedCount + uploadingCount, icon: CloudUpload, filterValue: '3' },
       {
         label: '需要处理',
         value: failedCount + failedArtifactCount + waitingRetryCount,
-        icon: CircleX
+        icon: CircleX,
+        filterValue: '2'
       }
     ],
     [succeededCount, notUploadedCount, queuedCount, uploadingCount, failedCount, failedArtifactCount, waitingRetryCount]
   )
 
   return (
-    <Main className='space-y-6'>
+    <Main className='space-y-4 sm:space-y-6'>
       <PageHeader
         title='上传任务'
+        badge={
+          queueHealth.isPaused ? (
+            <HeaderStatusPill
+              label={healthPillLabel}
+              title={healthTitle}
+              description={
+                <>
+                  {healthPrimaryReason}
+                  {queueHealth.retryAt && (
+                    <span className='mt-1 block tabular-nums'>
+                      预计可重试：{formatDate(queueHealth.retryAt)}
+                    </span>
+                  )}
+                </>
+              }
+              tone='warning'
+            />
+          ) : undefined
+        }
         actions={
-          <Button
-            variant='outline'
-            disabled={refreshing}
-            onClick={() => runLoadAndSchedule({ cancelPrevious: true, preserveScroll: true })}
-          >
-            <RefreshCw className={refreshing ? 'animate-spin' : 'size-4'} />
-            刷新
-          </Button>
+          <>
+            {queueHealth.isPaused && queueHealth.state !== 'Disabled' && (
+              <Button
+                variant='outline'
+                className='h-8 border-amber-500/40 px-2.5 text-amber-700 hover:bg-amber-500/10 hover:text-amber-700 sm:h-9 sm:px-3 dark:text-amber-300'
+                aria-label={resumingQueue ? '正在验证' : '验证并恢复队列'}
+                disabled={resumingQueue}
+                onClick={() => void resumeQueue()}
+              >
+                {resumingQueue ? (
+                  <Loader2 className='size-4 animate-spin' />
+                ) : (
+                  <RotateCcw className='size-4' />
+                )}
+                {resumingQueue ? (
+                  '正在验证…'
+                ) : (
+                  <span>
+                    <span className='hidden sm:inline'>验证并</span>恢复队列
+                  </span>
+                )}
+              </Button>
+            )}
+            <Button
+              variant='outline'
+              className='size-8 px-0 sm:h-9 sm:w-auto sm:px-3'
+              disabled={refreshing}
+              onClick={() => runLoadAndSchedule({ cancelPrevious: true, preserveScroll: true })}
+            >
+              <RefreshCw className={refreshing ? 'size-4 animate-spin' : 'size-4'} />
+              <span className='sr-only sm:not-sr-only'>刷新</span>
+            </Button>
+          </>
         }
       />
 
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertCircle className='size-4' />
-          <AlertTitle>加载失败</AlertTitle>
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
-      )}
-
-      {queueHealth.isPaused && (
-        <div
-          className='flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between'
-          role='status'
-        >
-          <div className='flex min-w-0 items-start gap-3'>
-            <span className='mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400'>
-              <AlertCircle className='size-4' />
-            </span>
-            <div className='min-w-0 space-y-0.5'>
-              <strong className='block text-sm font-semibold'>{healthTitle}</strong>
-              <p className='text-xs text-muted-foreground'>
-                {queueHealth.reason || '队列已停止发起新请求，任务重试次数不会继续消耗。'}
-                {queueHealth.retryAt && (
-                  <> · 预计可重试 {formatDate(queueHealth.retryAt)}</>
-                )}
-              </p>
-            </div>
-          </div>
-          {queueHealth.state !== 'Disabled' && (
-            <Button size='sm' onClick={() => void resumeQueue()}>
-              验证并恢复队列
-            </Button>
-          )}
-        </div>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={() => runLoadAndSchedule({ cancelPrevious: true, preserveScroll: true })}
+          retrying={refreshing}
+        />
       )}
 
       <StatsStrip className='sm:grid-cols-2 lg:grid-cols-4'>
         {healthStats.map((stat) => (
-          <StatsStripItem key={stat.label} {...stat} />
+          <StatsStripItem
+            key={stat.label}
+            label={stat.label}
+            value={stat.value}
+            icon={stat.icon}
+            active={uploadStatusFilter === stat.filterValue}
+            onClick={() =>
+              handleFilterChange(uploadStatusFilter === stat.filterValue ? 'all' : stat.filterValue)
+            }
+          />
         ))}
       </StatsStrip>
 
       <Card className='upload-card gap-0 overflow-hidden py-0'>
-        <div className='flex flex-col gap-3 border-b px-5 py-4 xl:flex-row xl:items-center'>
-          <div className='flex flex-1 flex-wrap items-center gap-2'>
-            <div className='relative w-full sm:w-80'>
-              <Search className='pointer-events-none absolute top-1/2 inset-s-2.5 size-4 -translate-y-1/2 text-muted-foreground' />
-              <Input
-                value={taskSearch}
-                onChange={(event) => handleSearchChange(event.target.value)}
-                placeholder='搜索直播间、任务、文件或远端路径'
-                className='ps-8'
-              />
-            </div>
+        <div className='flex flex-col gap-2.5 border-b px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-4 xl:flex-row xl:items-center'>
+          <div className='flex flex-1 items-center gap-1.5 sm:flex-wrap sm:gap-2'>
+            <SearchInput
+              value={taskSearch}
+              onChange={handleSearchChange}
+              placeholder='搜索直播间、任务、文件或远端路径'
+              className='min-w-0 flex-1 sm:w-80 sm:flex-none'
+            />
             <Select value={uploadStatusFilter} onValueChange={handleFilterChange}>
-              <SelectTrigger className='w-[132px]' aria-label='上传状态筛选'>
+              <SelectTrigger className='w-[92px] shrink-0 sm:w-[132px]' aria-label='上传状态筛选'>
                 <SelectValue placeholder='全部状态' />
               </SelectTrigger>
               <SelectContent>
@@ -548,26 +643,87 @@ export function UploadTasksPage() {
                 ))}
               </SelectContent>
             </Select>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant='outline'
+                  size='sm'
+                  className='h-9 shrink-0 px-2.5 sm:hidden'
+                  aria-label='批量操作'
+                >
+                  <MoreHorizontal className='size-4' />
+                  操作
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align='end'>
+                <DropdownMenuItem
+                  disabled={uploadingAllPending}
+                  onClick={() => void uploadAllPending()}
+                >
+                  {uploadingAllPending ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : (
+                    <Upload className='size-4' />
+                  )}
+                  上传本页待上传
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={retryingFailed}
+                  onClick={() => void retryAllFailed()}
+                >
+                  {retryingFailed ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : (
+                    <RotateCcw className='size-4' />
+                  )}
+                  重试全部匹配
+                </DropdownMenuItem>
+                {hasFilters && (
+                  <DropdownMenuItem onClick={clearFilters}>
+                    <X className='size-4' />
+                    重置筛选
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {hasFilters && (
+              <Button
+                variant='ghost'
+                className='hidden px-2.5 sm:inline-flex'
+                onClick={clearFilters}
+              >
+                重置
+                <X className='size-3.5' />
+              </Button>
+            )}
           </div>
-          <div className='flex flex-wrap items-center gap-2'>
+          <div className='hidden flex-wrap items-center gap-2 sm:flex'>
             <span className='text-xs text-muted-foreground tabular-nums xl:mr-auto'>
               本页 {filteredItems.length} / 共 {totalCount}
             </span>
             <Button
               variant='outline'
-              size='sm'
               disabled={uploadingAllPending}
               onClick={() => void uploadAllPending()}
             >
+              {uploadingAllPending ? (
+                <Loader2 className='size-4 animate-spin' />
+              ) : (
+                <Upload className='size-4' />
+              )}
               上传本页待上传
             </Button>
             <Button
               variant='outline'
-              size='sm'
-              className='border-amber-500/40 text-amber-700 hover:text-amber-700 dark:text-amber-300'
+              className='border-amber-500/40 text-amber-700 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300'
               disabled={retryingFailed}
               onClick={() => void retryAllFailed()}
             >
+              {retryingFailed ? (
+                <Loader2 className='size-4 animate-spin' />
+              ) : (
+                <RotateCcw className='size-4' />
+              )}
               重试全部匹配
             </Button>
           </div>
@@ -581,13 +737,19 @@ export function UploadTasksPage() {
           </div>
         ) : filteredItems.length === 0 ? (
           <div className='p-4'>
-            <EmptyState title={items.length === 0 ? '暂无上传任务' : '没有匹配的上传任务'} />
+            <EmptyState
+              title={hasFilters ? '没有匹配的上传任务' : '暂无上传任务'}
+              actionText={hasFilters ? '清除筛选' : undefined}
+              onAction={hasFilters ? clearFilters : undefined}
+            />
           </div>
         ) : (
           <>
             {!isWideDesktop ? (
               <div className='grid gap-3 p-4'>
-                {filteredItems.map((row) => (
+                {filteredItems.map((row) => {
+                  const isRowUploading = uploadingTaskId === row.recordTaskId
+                  return (
                   <article
                     key={row.recordTaskId}
                     className='upload-item-card grid gap-3 rounded-xl border bg-card p-4'
@@ -596,7 +758,7 @@ export function UploadTasksPage() {
                       <div className='grid min-w-0 gap-0.5'>
                         <strong className='truncate text-sm font-semibold'>{row.liveRoomTitle}</strong>
                         <span className='inline-flex flex-wrap items-center gap-1 text-xs text-muted-foreground'>
-                          <PlatformMark name={platformLabelMap[row.platform] ?? '-'} />·{' '}
+                          <PlatformMark name={platformLabelMap[row.platform] ?? '--'} />·{' '}
                           {row.roomId} · #{row.segmentIndex}
                         </span>
                       </div>
@@ -610,7 +772,7 @@ export function UploadTasksPage() {
 
                     <div className='rounded-lg bg-muted/40 p-2.5'>
                       <div className='font-mono text-xs break-all text-muted-foreground'>
-                        {row.filePath || '-'}
+                        {row.filePath || '--'}
                       </div>
                       <div className='mt-1 text-xs font-medium'>
                         {formatFileSize(row.fileSizeBytes)}
@@ -634,7 +796,7 @@ export function UploadTasksPage() {
                       </div>
                     )}
 
-                    {row.uploadErrorMessage && (
+                    {shouldShowRowError(row) && (
                       <div className='rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive'>
                         {row.uploadErrorMessage}
                       </div>
@@ -645,13 +807,13 @@ export function UploadTasksPage() {
                         <div className='min-w-0'>
                           <div className='text-muted-foreground'>远端路径</div>
                           <div className='mt-0.5 font-mono text-xs break-all'>
-                            {row.remoteVideoPath || '-'}
+                            {row.remoteVideoPath || '--'}
                           </div>
                         </div>
                         <div className='min-w-0'>
                           <div className='text-muted-foreground'>上传时间</div>
                           <div className='mt-0.5'>
-                            {row.lastUploadProvider || '-'} · {formatDate(row.lastUploadedAt)}
+                            {row.lastUploadProvider || '--'} · {formatDate(row.lastUploadedAt)}
                           </div>
                         </div>
                       </div>
@@ -665,35 +827,41 @@ export function UploadTasksPage() {
                         <Button
                           size='sm'
                           className='flex-1'
-                          disabled={uploadingTaskId === row.recordTaskId}
+                          disabled={isRowUploading}
                           onClick={() => void uploadTask(row)}
                         >
+                          {isRowUploading && <Loader2 className='size-3.5 animate-spin' />}
                           {[2, 5].includes(row.uploadStatus) ? '立即重试' : '立即上传'}
                         </Button>
                       )}
                     </div>
                   </article>
-                ))}
+                  )
+                })}
               </div>
             ) : (
               <div className='overflow-x-auto'>
-                <Table className='min-w-[900px] table-fixed'>
+                <Table className='w-full table-fixed'>
                   <TableHeader>
                     <TableRow className='bg-muted/30 hover:bg-muted/30'>
                       <TableHead className='w-[22%] ps-4'>任务</TableHead>
-                      <TableHead className='w-[18%]'>状态与进度</TableHead>
-                      <TableHead className='w-[23%]'>本地文件</TableHead>
-                      <TableHead className='w-[23%]'>远端结果</TableHead>
-                      <TableHead className='w-[136px] pe-4 text-right'>操作</TableHead>
+                      <TableHead className='w-[20%]'>状态与进度</TableHead>
+                      <TableHead className='w-[22%]'>本地文件</TableHead>
+                      <TableHead className='w-[20%]'>远端结果</TableHead>
+                      <TableHead className='w-[128px] pe-4 text-right'>操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredItems.map((row) => (
+                    {filteredItems.map((row) => {
+                      const isRowUploading = uploadingTaskId === row.recordTaskId
+                      return (
                       <TableRow key={row.recordTaskId} className='align-top'>
                         <TableCell className='ps-4'>
-                          <div className='text-sm font-medium'>{row.liveRoomTitle}</div>
-                          <div className='mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground'>
-                            <PlatformMark name={platformLabelMap[row.platform] ?? '-'} />·{' '}
+                          <div className='line-clamp-2 text-sm leading-snug font-medium break-words' title={row.liveRoomTitle}>
+                            {row.liveRoomTitle}
+                          </div>
+                          <div className='mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground'>
+                            <PlatformMark name={platformLabelMap[row.platform] ?? '--'} />·{' '}
                             <span className='font-mono'>{row.roomId}</span>
                             <span>· #{row.segmentIndex}</span>
                           </div>
@@ -726,27 +894,29 @@ export function UploadTasksPage() {
                               )}
                             </div>
                           )}
-                          {row.uploadErrorMessage && (
-                            <div className='mt-1.5 max-w-[220px] text-xs leading-relaxed break-words text-destructive'>
+                          {shouldShowRowError(row) && (
+                            <div className='mt-1.5 line-clamp-3 text-xs leading-relaxed break-words text-destructive' title={row.uploadErrorMessage}>
                               {row.uploadErrorMessage}
                             </div>
                           )}
                         </TableCell>
                         <TableCell>
-                          <div className='font-mono text-xs break-all text-muted-foreground'>
-                            {row.filePath || '-'}
+                          <div className='font-mono text-xs leading-relaxed break-all text-muted-foreground'>
+                            {row.filePath || '--'}
                           </div>
-                          <div className='mt-1 text-xs'>{formatFileSize(row.fileSizeBytes)}</div>
+                          <div className='mt-1 text-xs font-medium tabular-nums'>
+                            {formatFileSize(row.fileSizeBytes)}
+                          </div>
                         </TableCell>
                         <TableCell>
-                          <div className='font-mono text-xs break-all text-muted-foreground'>
-                            {row.remoteVideoPath || '-'}
+                          <div className='font-mono text-xs leading-relaxed break-all text-muted-foreground'>
+                            {row.remoteVideoPath || '--'}
                           </div>
                           <div className='mt-1 text-xs text-muted-foreground'>
-                            {row.lastUploadProvider || '-'} · {formatDate(row.lastUploadedAt)}
+                            {row.lastUploadProvider || '--'} · {formatDate(row.lastUploadedAt)}
                           </div>
                         </TableCell>
-                        <TableCell className='pe-4'>
+                        <TableCell className='pe-4 whitespace-nowrap'>
                           <div className='flex items-center justify-end gap-1.5'>
                             <Button size='sm' variant='outline' onClick={() => openDetail(row)}>
                               查看
@@ -754,28 +924,32 @@ export function UploadTasksPage() {
                             {canUpload(row) && (
                               <Button
                                 size='sm'
-                                disabled={uploadingTaskId === row.recordTaskId}
+                                disabled={isRowUploading}
                                 onClick={() => void uploadTask(row)}
                               >
+                                {isRowUploading && <Loader2 className='size-3.5 animate-spin' />}
                                 {[2, 5].includes(row.uploadStatus) ? '重试' : '上传'}
                               </Button>
                             )}
                           </div>
                         </TableCell>
                       </TableRow>
-                    ))}
+                      )
+                    })}
                   </TableBody>
                 </Table>
               </div>
             )}
 
-            <div className='border-t px-4 py-3'>
-              <PaginationBar
-                page={currentPage}
-                totalPages={totalPages}
-                onPageChange={handlePageChange}
-              />
-            </div>
+            {totalPages > 1 && (
+              <div className='border-t px-4 py-3'>
+                <PaginationBar
+                  page={currentPage}
+                  totalPages={totalPages}
+                  onPageChange={handlePageChange}
+                />
+              </div>
+            )}
           </>
         )}
       </Card>

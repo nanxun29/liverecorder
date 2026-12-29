@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   ArrowRight,
-  ArrowUpRight,
   Clock,
   Film,
   Plus,
@@ -15,54 +14,19 @@ import type { DashboardData, DashboardRecentSession } from '@/types'
 import { sessionStatusLabelMap } from '@/types'
 import { Main } from '@/components/layout/main'
 import { PageHeader, StatCard } from '@/components/page-header'
-import { Alert, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { LoadErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/empty-state'
 import { PlatformMark } from '@/components/platform-mark'
 import { StatusBadge } from '@/components/status-badge'
 import { StorageCapacity } from '@/components/storage-capacity'
 import { cn } from '@/lib/utils'
-
-function formatDuration(seconds?: number) {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '--'
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (hours > 0) return `${hours} 小时 ${minutes} 分`
-  return `${Math.max(1, minutes)} 分钟`
-}
-
-function formatTimer(seconds?: number) {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '--:--:--'
-  const hours = Math.floor(seconds / 3600).toString().padStart(2, '0')
-  const minutes = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0')
-  const remainder = Math.floor(seconds % 60).toString().padStart(2, '0')
-  return `${hours}:${minutes}:${remainder}`
-}
-
-function formatDataSize(bytes?: number) {
-  if (typeof bytes !== 'number' || bytes < 0) return '--'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
-}
-
-function formatDate(value?: string) {
-  if (!value) return '--'
-  return new Date(value).toLocaleString([], {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
+import { formatDurationSeconds as formatDuration, formatFileSize as formatDataSize, formatShortDate as formatDate, formatTimer } from '@/lib/format'
 
 function formatRelativeHint(value?: string | null) {
-  if (!value) return '队列空闲'
+  if (!value) return '暂无排队任务'
   const elapsed = Math.max(0, Date.now() - new Date(value).getTime())
   const minutes = Math.floor(elapsed / 60_000)
   if (minutes < 1) return '最早任务刚刚进入队列'
@@ -120,8 +84,11 @@ export function DashboardPage() {
     void loadData()
   }, [loadData])
 
-  const activeSessions =
-    data?.recentSessions.filter((item) => [1, 2, 3, 7].includes(item.status)).slice(0, 3) ?? []
+  const allActiveSessions =
+    data?.recentSessions.filter((item) => [1, 2, 3].includes(item.status)) ?? []
+  const activeSessions = allActiveSessions.slice(0, 5)
+  const otherSessions =
+    data?.recentSessions.filter((item) => ![1, 2, 3].includes(item.status)) ?? []
   const topMaxDuration = Math.max(1, ...(data?.topRooms.map((room) => room.totalDurationSeconds) ?? [1]))
 
   return (
@@ -145,9 +112,11 @@ export function DashboardPage() {
       />
 
       {loadError && (
-        <Alert variant='destructive'>
-          <AlertTitle>{loadError}</AlertTitle>
-        </Alert>
+        <LoadErrorAlert
+          message={loadError}
+          onRetry={() => void loadData()}
+          retrying={loading}
+        />
       )}
 
       {loading && !data && (
@@ -167,13 +136,15 @@ export function DashboardPage() {
           <div className='grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4'>
             <StatCard
               label='正在录制'
+              to='/record-tasks'
               className='min-w-0'
-              value={String(data.activeRecordingCount).padStart(2, '0')}
+              value={data.activeRecordingCount}
               icon={Radio}
               hint={`${data.liveRoomCount} 在线 · ${data.totalRoomCount} 已添加`}
             />
             <StatCard
               label='等待转码'
+              to='/transcode-tasks'
               className='min-w-0'
               value={data.pendingTranscodeCount}
               icon={Film}
@@ -181,6 +152,7 @@ export function DashboardPage() {
             />
             <StatCard
               label='等待上传'
+              to='/upload-tasks'
               className='min-w-0'
               value={data.pendingUploadCount}
               icon={Upload}
@@ -188,6 +160,7 @@ export function DashboardPage() {
             />
             <StatCard
               label='今日录制'
+              to='/daily-reviews'
               className='min-w-0'
               value={formatDuration(data.todayRecordingSeconds)}
               icon={Clock}
@@ -195,174 +168,139 @@ export function DashboardPage() {
             />
           </div>
 
-          <Tabs defaultValue='overview' className='space-y-4'>
-            <TabsList className='h-auto w-full flex-wrap justify-start gap-1 p-1 sm:w-fit'>
-              <TabsTrigger value='overview'>实时概览</TabsTrigger>
-              <TabsTrigger value='sessions' className='gap-2'>
-                最近会话
-                <Badge variant='secondary' className='px-1.5'>
-                  {data.recentSessions.length}
-                </Badge>
-              </TabsTrigger>
-              <TabsTrigger value='ranking' className='gap-2'>
-                今日排行
-                <Badge variant='secondary' className='px-1.5'>
-                  {data.topRooms.length}
-                </Badge>
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value='overview'>
-              <div className='grid gap-4 xl:grid-cols-3'>
-                <Card className='min-w-0 gap-0 self-start overflow-hidden py-0 xl:col-span-2'>
-                  <CardHead
-                    title='正在录制'
-                    hint={`${activeSessions.length} 个进行中`}
-                    extra={
-                      <span className='relative flex size-2'>
-                        <span className='absolute inline-flex size-full animate-ping rounded-full bg-red-400 opacity-75' />
-                        <span className='relative inline-flex size-2 rounded-full bg-red-500' />
-                      </span>
-                    }
-                  />
-                  <div className='p-4'>
-                    {activeSessions.length > 0 ? (
-                      <div className='divide-y rounded-lg border'>
-                        {activeSessions.map((session) => (
-                          <Link
-                            key={session.id}
-                            to='/record-sessions/$id'
-                            params={{ id: session.id }}
-                            className='flex items-center gap-3 px-4 py-3 transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-muted/50'
-                          >
-                            <span className='flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary'>
-                              {roomInitial(session)}
+          <div className='grid gap-4 lg:grid-cols-7'>
+            <div className='min-w-0 space-y-4 lg:col-span-4'>
+              <Card className='min-w-0 gap-0 overflow-hidden py-0'>
+                <CardHead
+                  title='正在录制'
+                  hint={`${allActiveSessions.length} 个进行中`}
+                  extra={
+                    <div className='flex items-center gap-2.5'>
+                      {allActiveSessions.length > 0 && (
+                        <span className='relative flex size-2'>
+                          <span className='absolute inline-flex size-full animate-ping rounded-full bg-red-400 opacity-75' />
+                          <span className='relative inline-flex size-2 rounded-full bg-red-500' />
+                        </span>
+                      )}
+                      <Button size='sm' variant='ghost' asChild className='h-7 px-2 text-xs text-muted-foreground'>
+                        <Link to='/record-tasks'>
+                          全部任务 <ArrowRight className='size-3.5' />
+                        </Link>
+                      </Button>
+                    </div>
+                  }
+                />
+                <div className='p-4'>
+                  {activeSessions.length > 0 ? (
+                    <div className='divide-y rounded-lg border'>
+                      {activeSessions.map((session) => (
+                        <Link
+                          key={session.id}
+                          to='/record-sessions/$id'
+                          params={{ id: session.id }}
+                          className='flex items-center gap-3 px-4 py-3 transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-muted/50'
+                        >
+                          <span className='flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary'>
+                            {roomInitial(session)}
+                          </span>
+                          <span className='min-w-0 flex-1'>
+                            <span className='block truncate text-sm font-medium'>
+                              {session.liveRoomTitle}
                             </span>
-                            <span className='min-w-0 flex-1'>
-                              <span className='block truncate text-sm font-medium'>
-                                {session.liveRoomTitle}
-                              </span>
-                              <span className='mt-0.5 flex items-center gap-1.5 truncate text-xs text-muted-foreground'>
-                                <PlatformMark name={session.platformName} showLabel={false} />
-                                {session.segmentCount} 个分片 · {formatDuration(session.durationSeconds)}
-                              </span>
+                            <span className='mt-0.5 flex items-center gap-1.5 truncate text-xs text-muted-foreground'>
+                              <PlatformMark name={session.platformName} showLabel={false} />
+                              {session.segmentCount} 个分片 · {formatDuration(session.durationSeconds)}
                             </span>
-                            <span className='shrink-0 rounded-md bg-red-500/10 px-2 py-1 font-mono text-xs font-medium text-red-600 tabular-nums dark:text-red-400'>
-                              {formatTimer(session.durationSeconds)}
-                            </span>
-                          </Link>
-                        ))}
-                      </div>
-                    ) : (
-                      <EmptyState title='当前没有正在录制的直播间' />
-                    )}
-                  </div>
-                </Card>
+                          </span>
+                          <span className='shrink-0 rounded-md bg-red-500/10 px-2 py-1 font-mono text-xs font-medium text-red-600 tabular-nums dark:text-red-400'>
+                            {formatTimer(session.durationSeconds)}
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState title='当前没有正在录制的直播间' />
+                  )}
+                </div>
+              </Card>
 
-                <Card className='min-w-0 gap-0 overflow-hidden py-0'>
-                  <CardHead title='存储容量' />
-                  <div className='p-5'>
-                    <StorageCapacity status={data.storageStatus} />
-                  </div>
-                </Card>
-              </div>
-            </TabsContent>
-
-            <TabsContent value='sessions'>
               <Card className='min-w-0 gap-0 overflow-hidden py-0'>
                 <CardHead
                   title='最近会话'
-                  hint={`共 ${data.recentSessions.length} 条`}
+                  hint={`最近 ${Math.min(5, otherSessions.length)} 条`}
                   extra={
-                    <Button size='sm' variant='ghost' asChild className='text-muted-foreground'>
+                    <Button size='sm' variant='ghost' asChild className='h-7 px-2 text-xs text-muted-foreground'>
                       <Link to='/record-tasks'>
-                        全部会话 <ArrowRight />
+                        全部任务 <ArrowRight className='size-3.5' />
                       </Link>
                     </Button>
                   }
                 />
                 {data.recentSessions.length === 0 ? (
-                  <div className='p-6'>
-                    <EmptyState title='暂无录制会话' />
+                  <div className='p-4'>
+                    <EmptyState title='暂无其他录制会话' />
                   </div>
                 ) : (
-                  <div className='overflow-x-auto'>
-                    <table className='w-full text-sm'>
-                      <thead>
-                        <tr className='border-b bg-muted/30 text-left text-xs text-muted-foreground'>
-                          <th className='px-5 py-2.5 font-medium'>直播间</th>
-                          <th className='w-24 px-3 py-2.5 font-medium'>分片</th>
-                          <th className='w-32 px-3 py-2.5 font-medium'>开始时间</th>
-                          <th className='w-24 px-3 py-2.5 font-medium'>状态</th>
-                          <th className='w-16 px-5 py-2.5' />
-                        </tr>
-                      </thead>
-                      <tbody className='divide-y'>
-                        {data.recentSessions.slice(0, 8).map((session) => (
-                          <tr key={session.id} className='group hover:bg-muted/40'>
-                            <td className='px-5 py-3'>
-                              <div className='flex items-center gap-2.5'>
-                                <span className='flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold'>
-                                  {roomInitial(session)}
-                                </span>
-                                <span className='min-w-0'>
-                                  <span className='block truncate font-medium'>
-                                    {session.liveRoomTitle}
-                                  </span>
-                                  <span className='block truncate text-xs text-muted-foreground'>
-                                    {session.platformName}
-                                  </span>
-                                </span>
-                              </div>
-                            </td>
-                            <td className='px-3 py-3 text-xs text-muted-foreground tabular-nums'>
-                              {session.segmentCount} 个
-                            </td>
-                            <td className='px-3 py-3 text-xs whitespace-nowrap text-muted-foreground'>
-                              {formatDate(session.startedAt)}
-                            </td>
-                            <td className='px-3 py-3'>
-                              <StatusBadge
-                                size='sm'
-                                label={sessionStatus(session)}
-                                status={session.status}
-                                context='session'
-                              />
-                            </td>
-                            <td className='px-5 py-3 text-right'>
-                              <Button
-                                size='icon'
-                                variant='ghost'
-                                className='size-7 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100'
-                                asChild
-                              >
-                                <Link
-                                  to='/record-sessions/$id'
-                                  params={{ id: session.id }}
-                                  aria-label={`查看 ${session.liveRoomTitle}`}
-                                >
-                                  <ArrowUpRight className='size-4' />
-                                </Link>
-                              </Button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className='divide-y'>
+                    {otherSessions.slice(0, 5).map((session) => (
+                      <Link
+                        key={session.id}
+                        to='/record-sessions/$id'
+                        params={{ id: session.id }}
+                        className='flex items-center gap-3 px-5 py-3 transition-colors hover:bg-muted/40'
+                      >
+                        <span className='flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold'>
+                          {roomInitial(session)}
+                        </span>
+                        <div className='min-w-0 flex-1'>
+                          <div className='truncate text-sm font-medium'>{session.liveRoomTitle}</div>
+                          <div className='mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground'>
+                            <span>{session.platformName}</span>
+                            <span>·</span>
+                            <span className='tabular-nums'>{session.segmentCount} 个分片</span>
+                            <span>·</span>
+                            <span className='tabular-nums'>{formatDate(session.startedAt)}</span>
+                          </div>
+                        </div>
+                        <StatusBadge
+                          size='sm'
+                          label={sessionStatus(session)}
+                          status={session.status}
+                          context='session'
+                        />
+                      </Link>
+                    ))}
                   </div>
                 )}
               </Card>
-            </TabsContent>
+            </div>
 
-            <TabsContent value='ranking'>
+            <div className='min-w-0 space-y-4 lg:col-span-3'>
               <Card className='min-w-0 gap-0 overflow-hidden py-0'>
-                <CardHead title='今日录制排行' hint='按直播间的今日录制时长排序' />
+                <CardHead title='存储容量' />
+                <div className='p-5'>
+                  <StorageCapacity status={data.storageStatus} />
+                </div>
+              </Card>
+
+              <Card className='min-w-0 gap-0 overflow-hidden py-0'>
+                <CardHead
+                  title='今日录制排行'
+                  hint='按今日录制时长'
+                  extra={
+                    <Button size='sm' variant='ghost' asChild className='h-7 px-2 text-xs text-muted-foreground'>
+                      <Link to='/daily-reviews'>
+                        回顾日报 <ArrowRight className='size-3.5' />
+                      </Link>
+                    </Button>
+                  }
+                />
                 <div className='p-5'>
                   {data.topRooms.length === 0 ? (
                     <EmptyState title='今日暂无录制' />
                   ) : (
-                    <ol className='grid gap-x-8 gap-y-4 md:grid-cols-2'>
-                      {data.topRooms.map((room, index) => {
+                    <ol className='space-y-4'>
+                      {data.topRooms.slice(0, 5).map((room, index) => {
                         const percent = Math.max(
                           6,
                           Math.round((room.totalDurationSeconds / topMaxDuration) * 100)
@@ -371,7 +309,7 @@ export function DashboardPage() {
                           <li key={room.liveRoomId}>
                             <Link
                               to='/live-rooms'
-                              className='group block space-y-2 rounded-lg p-1 -m-1 transition-colors hover:bg-muted/40'
+                              className='group -m-1 block space-y-1.5 rounded-lg p-1 transition-colors hover:bg-muted/40'
                             >
                               <div className='flex items-center gap-2.5'>
                                 <span
@@ -411,8 +349,8 @@ export function DashboardPage() {
                   )}
                 </div>
               </Card>
-            </TabsContent>
-          </Tabs>
+            </div>
+          </div>
         </>
       )}
     </Main>
