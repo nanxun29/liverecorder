@@ -74,7 +74,9 @@ public sealed class OpenListUploadQueueService
             Username = settings.OpenListUpload.Username,
             Password = settings.OpenListUpload.Password
         };
-        await _openListClient.EnsureAuthenticatedAsync(connection, forceRefresh: true, cancellationToken);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+        await _openListClient.EnsureAuthenticatedAsync(connection, forceRefresh: true, timeoutCts.Token);
         _healthState.MarkHealthy();
         return _healthState.GetSnapshot();
     }
@@ -116,7 +118,11 @@ public sealed class OpenListUploadQueueService
                 item.Result != null &&
                 item.Result.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
                 item.UpdatedAt <= completedBefore &&
-                !string.IsNullOrWhiteSpace(item.Result.FilePath))
+                !string.IsNullOrWhiteSpace(item.Result.FilePath) &&
+                !_dbContext.RecordCompletionDispatches.Any(dispatch =>
+                    dispatch.RecordTaskId == item.Id &&
+                    dispatch.CompletedAt != null &&
+                    dispatch.UploadDispatched))
             .OrderBy(static item => item.UpdatedAt)
             .Select(static item => item.Id)
             .Take(Math.Clamp(take, 1, MaxAutomaticRecoveryBatchSize))
@@ -362,7 +368,8 @@ public sealed class OpenListUploadQueueService
 
         var cleanupJob = await _dbContext.RecordUploadJobs
             .Include(static item => item.RecordTask)
-            .Where(item => item.Status == RecordArtifactUploadStatus.Succeeded &&
+            .Where(item => (item.Status == RecordArtifactUploadStatus.Succeeded ||
+                            item.Status == RecordArtifactUploadStatus.Failed) &&
                            (item.PendingCleanupVideoPath != null || item.PendingCleanupDanmakuPath != null) &&
                            (!item.NextCleanupAttemptAt.HasValue || item.NextCleanupAttemptAt <= now))
             .OrderBy(static item => item.NextCleanupAttemptAt)
@@ -417,6 +424,22 @@ public sealed class OpenListUploadQueueService
             Username = settings.OpenListUpload.Username,
             Password = settings.OpenListUpload.Password
         };
+
+        // If remote upload already completed and this job is only retrying post-upload local cleanup,
+        // skip remote auth and local video existence validation so a previously deleted video never
+        // turns a completed upload into Failed.
+        if (job.CurrentArtifact == RecordUploadArtifactStage.Completed)
+        {
+            job.SyncDeleteLocalFilesAfterUpload(settings.DeleteLocalFilesAfterUpload, now);
+            if (job.Status != RecordArtifactUploadStatus.Uploading)
+            {
+                job.BeginAttempt(now);
+            }
+
+            await CompleteJobAsync(job, result, connection, settings.OutputRoot, cancellationToken);
+            return true;
+        }
+
         try
         {
             await _openListClient.EnsureAuthenticatedAsync(connection, cancellationToken: cancellationToken);
@@ -439,7 +462,7 @@ public sealed class OpenListUploadQueueService
                 result.MarkUploadStarted("openlist", now);
             }
 
-            await ScheduleRetryOrFailAsync(job, result, ex.Message, clearExternalTask: false, cancellationToken);
+            await ScheduleRetryOrFailAsync(job, result, ex.Message, clearExternalTask: false, cancellationToken, connection);
             return true;
         }
 
@@ -448,13 +471,15 @@ public sealed class OpenListUploadQueueService
             return true;
         }
 
+        job.SyncDeleteLocalFilesAfterUpload(settings.DeleteLocalFilesAfterUpload, now);
+
         var validationError = await GetUploadValidationErrorAsync(
             job.RecordTask,
             NormalizeAbsolutePath(result.FilePath),
             cancellationToken);
         if (!string.IsNullOrWhiteSpace(validationError))
         {
-            await MarkFailedAsync(job, result, validationError, cancellationToken);
+            await MarkFailedAsync(job, result, validationError, cancellationToken, connection);
             return true;
         }
 
@@ -468,11 +493,11 @@ public sealed class OpenListUploadQueueService
 
         try
         {
-            await ProcessJobStepAsync(job, result, connection, cancellationToken);
+            await ProcessJobStepAsync(job, result, connection, settings.OutputRoot, cancellationToken);
         }
         catch (OpenListUploadConflictException ex)
         {
-            await MarkFailedAsync(job, result, ex.Message, cancellationToken);
+            await MarkFailedAsync(job, result, ex.Message, cancellationToken, connection);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -493,7 +518,7 @@ public sealed class OpenListUploadQueueService
         }
         catch (Exception ex)
         {
-            await ScheduleRetryOrFailAsync(job, result, ex.Message, clearExternalTask: false, cancellationToken);
+            await ScheduleRetryOrFailAsync(job, result, ex.Message, clearExternalTask: false, cancellationToken, connection);
         }
 
         return true;
@@ -590,16 +615,18 @@ public sealed class OpenListUploadQueueService
         }
         else if (job.HasArtifactDrift(endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes, sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes))
         {
+            var connection = new OpenListConnectionRequest
+            {
+                BaseUrl = endpoint,
+                Username = settings.OpenListUpload.Username,
+                Password = settings.OpenListUpload.Password
+            };
             if (!string.IsNullOrWhiteSpace(job.ExternalTaskId))
             {
-                var connection = new OpenListConnectionRequest
-                {
-                    BaseUrl = endpoint,
-                    Username = settings.OpenListUpload.Username,
-                    Password = settings.OpenListUpload.Password
-                };
                 _ = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
             }
+
+            await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
             job.RefreshForArtifactDrift(
                 endpoint, sourceVideoPath, targetVideoPath, videoSizeBytes,
                 sourceDanmakuPath, targetDanmakuPath, danmakuSizeBytes,
@@ -609,16 +636,26 @@ public sealed class OpenListUploadQueueService
         }
         else
         {
+            var preserveCompletedVideo =
+                job.CurrentArtifact == RecordUploadArtifactStage.Danmaku &&
+                !string.IsNullOrWhiteSpace(sourceDanmakuPath) &&
+                !string.IsNullOrWhiteSpace(result.RemoteVideoPath) &&
+                string.Equals(
+                    OpenListClient.NormalizePath(result.RemoteVideoPath),
+                    OpenListClient.NormalizePath(job.TargetVideoPath),
+                    StringComparison.Ordinal);
+
             job.RefreshRequest(
                 endpoint,
                 sourceVideoPath,
-                targetVideoPath,
+                preserveCompletedVideo ? job.TargetVideoPath : targetVideoPath,
                 videoSizeBytes,
                 sourceDanmakuPath,
                 targetDanmakuPath,
                 danmakuSizeBytes,
                 settings.DeleteLocalFilesAfterUpload,
-                now);
+                now,
+                preserveCompletedVideo: preserveCompletedVideo);
         }
 
         result.MarkUploadQueued("openlist", now);
@@ -681,11 +718,12 @@ public sealed class OpenListUploadQueueService
         RecordUploadJob job,
         RecordResult result,
         OpenListConnectionRequest connection,
+        string outputRoot,
         CancellationToken cancellationToken)
     {
         if (job.CurrentArtifact == RecordUploadArtifactStage.Completed)
         {
-            await CompleteJobAsync(job, result, cancellationToken);
+            await CompleteJobAsync(job, result, connection, outputRoot, cancellationToken);
             return;
         }
 
@@ -706,7 +744,7 @@ public sealed class OpenListUploadQueueService
                     return;
                 }
 
-                await CompleteCurrentArtifactAsync(job, result, cancellationToken);
+                await CompleteCurrentArtifactAsync(job, result, connection, outputRoot, cancellationToken);
                 return;
             }
 
@@ -726,35 +764,15 @@ public sealed class OpenListUploadQueueService
                 return;
             }
 
-            await ScheduleRetryOrFailAsync(job, result, $"OpenList 任务结束后两分钟内仍未发现目标文件 '{transferTargetPath}'。", true, cancellationToken);
+            await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
+            await ScheduleRetryOrFailAsync(job, result, $"OpenList 任务结束后两分钟内仍未发现目标文件 '{transferTargetPath}'。", true, cancellationToken, connection);
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(job.ExternalTaskId))
         {
-            var lastProgressAt = job.LastProgressAt ?? job.ExternalTaskStartedAt;
-            if (lastProgressAt.HasValue && now - lastProgressAt.Value > ExternalTaskStallTimeout)
-            {
-                var cancelled = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
-                if (cancelled)
-                {
-                    await ScheduleRetryOrFailAsync(job, result, $"OpenList 复制任务连续 60 分钟没有进度，已取消并准备重试：{job.ExternalTaskId}", true, cancellationToken);
-                }
-                else
-                {
-                    await MarkFailedAsync(job, result, $"OpenList 复制任务连续 60 分钟没有进度且无法取消，需要人工检查：{job.ExternalTaskId}", cancellationToken);
-                }
-
-                return;
-            }
-
-            if (job.ExternalTaskStartedAt.HasValue && now - job.ExternalTaskStartedAt.Value > ExternalTaskTimeout)
-            {
-                _ = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
-                await ScheduleRetryOrFailAsync(job, result, $"OpenList 复制任务运行超过 24 小时，已停止跟踪并准备重试：{job.ExternalTaskId}", true, cancellationToken);
-                return;
-            }
-
+            // Query real OpenList task state FIRST so tasks that already finished during app downtime (> 60m)
+            // are verified and accepted instead of being cancelled and duplicated.
             var task = await _openListClient.TryGetCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
             if (task is null)
             {
@@ -767,7 +785,7 @@ public sealed class OpenListUploadQueueService
                     }
                     else
                     {
-                        await CompleteCurrentArtifactAsync(job, result, cancellationToken);
+                        await CompleteCurrentArtifactAsync(job, result, connection, outputRoot, cancellationToken);
                     }
                 }
                 else if (missingTaskVerification == TargetVerification.Conflict)
@@ -776,7 +794,8 @@ public sealed class OpenListUploadQueueService
                 }
                 else
                 {
-                    await ScheduleRetryOrFailAsync(job, result, $"OpenList 复制任务不存在：{job.ExternalTaskId}", true, cancellationToken);
+                    await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
+                    await ScheduleRetryOrFailAsync(job, result, $"OpenList 复制任务不存在：{job.ExternalTaskId}", true, cancellationToken, connection);
                 }
 
                 return;
@@ -787,7 +806,7 @@ public sealed class OpenListUploadQueueService
             {
                 job.StartVerification(now);
                 await _dbContext.SaveChangesAsync(cancellationToken);
-                await ProcessJobStepAsync(job, result, connection, cancellationToken);
+                await ProcessJobStepAsync(job, result, connection, outputRoot, cancellationToken);
                 return;
             }
 
@@ -796,7 +815,33 @@ public sealed class OpenListUploadQueueService
                 var error = string.IsNullOrWhiteSpace(task.Error)
                     ? $"OpenList 复制任务以状态 {task.State} 结束。"
                     : task.Error;
-                await ScheduleRetryOrFailAsync(job, result, error, true, cancellationToken);
+                await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
+                await ScheduleRetryOrFailAsync(job, result, error, true, cancellationToken, connection);
+                return;
+            }
+
+            var lastProgressAt = job.LastProgressAt ?? job.ExternalTaskStartedAt;
+            if (lastProgressAt.HasValue && now - lastProgressAt.Value > ExternalTaskStallTimeout)
+            {
+                var cancelled = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
+                await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
+                if (cancelled)
+                {
+                    await ScheduleRetryOrFailAsync(job, result, $"OpenList 复制任务连续 60 分钟没有进度，已取消并准备重试：{job.ExternalTaskId}", true, cancellationToken, connection);
+                }
+                else
+                {
+                    await MarkFailedAsync(job, result, $"OpenList 复制任务连续 60 分钟没有进度且无法取消，需要人工检查：{job.ExternalTaskId}", cancellationToken, connection);
+                }
+
+                return;
+            }
+
+            if (job.ExternalTaskStartedAt.HasValue && now - job.ExternalTaskStartedAt.Value > ExternalTaskTimeout)
+            {
+                _ = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
+                await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
+                await ScheduleRetryOrFailAsync(job, result, $"OpenList 复制任务运行超过 24 小时，已停止跟踪并准备重试：{job.ExternalTaskId}", true, cancellationToken, connection);
                 return;
             }
 
@@ -812,7 +857,7 @@ public sealed class OpenListUploadQueueService
         var existingTarget = await VerifyTargetAsync(connection, targetPath, localPath, expectedSize, allowSizeOnlyMatch: false, cancellationToken);
         if (existingTarget == TargetVerification.Match)
         {
-            await CompleteCurrentArtifactAsync(job, result, cancellationToken);
+            await CompleteCurrentArtifactAsync(job, result, connection, outputRoot, cancellationToken);
             return;
         }
 
@@ -874,12 +919,13 @@ public sealed class OpenListUploadQueueService
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        var stagingDirectory = GetDirectoryName(stagedPath);
         var targetFileName = GetFileName(targetPath);
         var renamedStagedPath = stagedPath;
         if (!string.Equals(GetFileName(stagedPath), targetFileName, StringComparison.Ordinal))
         {
             await _openListClient.RenameAsync(connection, stagedPath, targetFileName, cancellationToken);
-            renamedStagedPath = OpenListClient.CombinePath(GetDirectoryName(stagedPath), targetFileName);
+            renamedStagedPath = OpenListClient.CombinePath(stagingDirectory, targetFileName);
             job.UpdateTransferTargetPath(renamedStagedPath, DateTimeOffset.UtcNow);
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
@@ -888,6 +934,8 @@ public sealed class OpenListUploadQueueService
         job.CompleteTransferPromotion(now);
         job.StartVerification(now);
         await _dbContext.SaveChangesAsync(cancellationToken);
+
+        await _openListClient.TryDeleteEmptyStagingDirectoryAsync(connection, stagingDirectory, cancellationToken);
     }
 
     private async Task<bool> TryRecoverInterruptedPromotionAsync(
@@ -912,6 +960,7 @@ public sealed class OpenListUploadQueueService
             job.CompleteTransferPromotion(now);
             job.StartVerification(now);
             await _dbContext.SaveChangesAsync(cancellationToken);
+            await _openListClient.TryDeleteEmptyStagingDirectoryAsync(connection, GetDirectoryName(stagedPath), cancellationToken);
             return true;
         }
 
@@ -937,6 +986,8 @@ public sealed class OpenListUploadQueueService
     private async Task CompleteCurrentArtifactAsync(
         RecordUploadJob job,
         RecordResult result,
+        OpenListConnectionRequest connection,
+        string outputRoot,
         CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
@@ -953,13 +1004,15 @@ public sealed class OpenListUploadQueueService
         await _dbContext.SaveChangesAsync(cancellationToken);
         if (job.CurrentArtifact == RecordUploadArtifactStage.Completed)
         {
-            await CompleteJobAsync(job, result, cancellationToken);
+            await CompleteJobAsync(job, result, connection, outputRoot, cancellationToken);
         }
     }
 
     private async Task CompleteJobAsync(
         RecordUploadJob job,
         RecordResult result,
+        OpenListConnectionRequest connection,
+        string outputRoot,
         CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
@@ -969,7 +1022,7 @@ public sealed class OpenListUploadQueueService
         {
             try
             {
-                deletedLocalFiles = DeleteLocalArtifacts(job, result);
+                deletedLocalFiles = DeleteLocalArtifacts(job, result, outputRoot);
             }
             catch (Exception ex)
             {
@@ -982,7 +1035,8 @@ public sealed class OpenListUploadQueueService
             }
         }
 
-        if (cleanupWarning is not null && job.AttemptCount < MaxAttempts)
+        // Allow up to 3 extra retries dedicated to post-upload local cleanup even if upload used all MaxAttempts.
+        if (cleanupWarning is not null && job.AttemptCount < MaxAttempts + 3)
         {
             var nextAttemptAt = now.Add(CleanupRetryDelay);
             job.ScheduleRetry($"远端上传已完成，本地清理失败：{cleanupWarning}", nextAttemptAt, now, clearExternalTask: true);
@@ -1000,13 +1054,7 @@ public sealed class OpenListUploadQueueService
             now);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        var settings = await _settingsService.GetAsync(cancellationToken);
-        await TryCleanupReplacedRemoteArtifactsAsync(job, new OpenListConnectionRequest
-        {
-            BaseUrl = job.ProviderEndpoint,
-            Username = settings.OpenListUpload.Username,
-            Password = settings.OpenListUpload.Password
-        }, cancellationToken);
+        await TryCleanupReplacedRemoteArtifactsAsync(job, connection, cancellationToken);
 
         await _systemLogService.WriteAsync(
             cleanupWarning is null ? SystemLogLevel.Info : SystemLogLevel.Warning,
@@ -1050,6 +1098,8 @@ public sealed class OpenListUploadQueueService
         {
             _ = await _openListClient.TryCancelCopyTaskAsync(connection, job.ExternalTaskId, cancellationToken);
         }
+
+        await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
 
         var now = DateTimeOffset.UtcNow;
         job.RefreshForArtifactDrift(
@@ -1095,16 +1145,46 @@ public sealed class OpenListUploadQueueService
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    private async Task TryCleanupStagedRemoteArtifactsAsync(
+        OpenListConnectionRequest? connection,
+        string? transferTargetPath,
+        CancellationToken cancellationToken)
+    {
+        if (connection is null || string.IsNullOrWhiteSpace(transferTargetPath))
+        {
+            return;
+        }
+
+        var normalized = OpenListClient.NormalizePath(transferTargetPath);
+        var stagingDir = GetDirectoryName(normalized);
+        if (!GetFileName(stagingDir).StartsWith(".liverecorder-staging-", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            await _openListClient.DeleteFileAsync(connection, normalized, cancellationToken);
+        }
+        catch
+        {
+            // Best-effort cleanup of staged file.
+        }
+
+        await _openListClient.TryDeleteEmptyStagingDirectoryAsync(connection, stagingDir, cancellationToken);
+    }
+
     private async Task ScheduleRetryOrFailAsync(
         RecordUploadJob job,
         RecordResult result,
         string error,
         bool clearExternalTask,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OpenListConnectionRequest? connection = null)
     {
         if (job.AttemptCount >= MaxAttempts)
         {
-            await MarkFailedAsync(job, result, error, cancellationToken);
+            await MarkFailedAsync(job, result, error, cancellationToken, connection);
             return;
         }
 
@@ -1130,8 +1210,11 @@ public sealed class OpenListUploadQueueService
         RecordUploadJob job,
         RecordResult result,
         string error,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OpenListConnectionRequest? connection = null)
     {
+        await TryCleanupStagedRemoteArtifactsAsync(connection, job.TransferTargetPath, cancellationToken);
+
         var now = DateTimeOffset.UtcNow;
         job.MarkFailed(error, now);
         result.MarkUploadFailed("openlist", error, now);
@@ -1214,15 +1297,30 @@ public sealed class OpenListUploadQueueService
             _ => throw new InvalidOperationException("上传作业没有待处理产物。")
         };
 
-    private static bool DeleteLocalArtifacts(RecordUploadJob job, RecordResult result)
+    private static bool DeleteLocalArtifacts(RecordUploadJob job, RecordResult result, string outputRoot)
     {
-        var paths = new List<string> { NormalizeAbsolutePath(result.FilePath) };
-        if (!string.IsNullOrWhiteSpace(job.SourceDanmakuPath))
+        var absoluteOutputRoot = Path.GetFullPath(outputRoot, AppContext.BaseDirectory);
+        var primaryVideoPath = NormalizeAbsolutePath(result.FilePath);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primaryVideoPath };
+
+        var taskOutputPath = NormalizeNullableAbsolutePath(job.RecordTask?.OutputFilePath);
+        if (!string.IsNullOrWhiteSpace(taskOutputPath) &&
+            !string.Equals(taskOutputPath, primaryVideoPath, StringComparison.OrdinalIgnoreCase))
         {
-            var danmakuPath = NormalizeNullableAbsolutePath(result.DanmakuFilePath);
-            if (!string.IsNullOrWhiteSpace(danmakuPath))
+            paths.Add(taskOutputPath);
+        }
+
+        var danmakuPath = NormalizeNullableAbsolutePath(result.DanmakuFilePath);
+        if (!string.IsNullOrWhiteSpace(danmakuPath))
+        {
+            paths.Add(danmakuPath);
+        }
+        else if (!string.IsNullOrWhiteSpace(primaryVideoPath))
+        {
+            var guessedXml = Path.ChangeExtension(primaryVideoPath, ".xml");
+            if (File.Exists(guessedXml))
             {
-                paths.Add(danmakuPath);
+                paths.Add(guessedXml);
             }
         }
 
@@ -1234,9 +1332,33 @@ public sealed class OpenListUploadQueueService
             {
                 File.Delete(path);
             }
+
+            RecordUploadService.TryDeleteThumbnailForVideo(absoluteOutputRoot, path);
+            RecordUploadService.TryPruneEmptyParentDirectories(Path.GetDirectoryName(path), absoluteOutputRoot);
+        }
+
+        if (job.RecordTask is not null)
+        {
+            TryDeleteSessionRecoveryBackupQuietly(primaryVideoPath, job.RecordTask.RecordSessionId, absoluteOutputRoot);
         }
 
         return artifactPaths.Length > 0 && artifactPaths.All(static path => !File.Exists(path));
+    }
+
+    private static void TryDeleteSessionRecoveryBackupQuietly(string primaryVideoPath, Guid recordSessionId, string absoluteOutputRoot)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(primaryVideoPath);
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            var sessionRecoveryDir = Path.Combine(dir, ".liverecorder-recovery", recordSessionId.ToString("N"));
+            if (Directory.Exists(sessionRecoveryDir))
+            {
+                Directory.Delete(sessionRecoveryDir, recursive: true);
+                RecordUploadService.TryPruneEmptyParentDirectories(Path.GetDirectoryName(sessionRecoveryDir), absoluteOutputRoot);
+            }
+        }
+        catch { }
     }
 
     private static void ValidateSettings(OpenListUploadSettingsDto settings)

@@ -96,7 +96,7 @@ export function ApiKeysSection({ active }: { active: boolean }) {
   const [loading, setLoading] = useState(false)
   const [loadedOnce, setLoadedOnce] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [togglingIds, setTogglingIds] = useState<Set<string>>(() => new Set())
   const [deleteTarget, setDeleteTarget] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState(false)
 
@@ -187,7 +187,18 @@ export function ApiKeysSection({ active }: { active: boolean }) {
   }
 
   const toggleEnabled = async (item: ApiKeyItem, nextEnabled: boolean) => {
-    setTogglingId(item.id)
+    if (togglingIds.has(item.id)) return
+    const previousEnabled = item.isEnabled
+
+    setTogglingIds((prev) => {
+      const next = new Set(prev)
+      next.add(item.id)
+      return next
+    })
+    setKeys((prev) =>
+      prev.map((row) => (row.id === item.id ? { ...row, isEnabled: nextEnabled } : row))
+    )
+
     try {
       const { data } = await apiClient.patch<ApiKeyItem>(`/auth/api-keys/${item.id}`, {
         isEnabled: nextEnabled
@@ -195,9 +206,16 @@ export function ApiKeysSection({ active }: { active: boolean }) {
       setKeys((prev) => prev.map((row) => (row.id === data.id ? data : row)))
       toast.success(nextEnabled ? '密钥已启用' : '密钥已停用')
     } catch (error) {
+      setKeys((prev) =>
+        prev.map((row) => (row.id === item.id ? { ...row, isEnabled: previousEnabled } : row))
+      )
       toast.error(getApiErrorMessage(error, '更新密钥状态失败'))
     } finally {
-      setTogglingId(null)
+      setTogglingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
     }
   }
 
@@ -427,7 +445,7 @@ export function ApiKeysSection({ active }: { active: boolean }) {
                                     <Switch
                                       aria-label={`启用或停用密钥 ${item.name}`}
                                       checked={item.isEnabled}
-                                      disabled={expired || togglingId === item.id}
+                                      disabled={expired || togglingIds.has(item.id)}
                                       onCheckedChange={(checked) => void toggleEnabled(item, checked)}
                                     />
                                   </span>
@@ -494,7 +512,7 @@ export function ApiKeysSection({ active }: { active: boolean }) {
                           <Switch
                             aria-label={`启用或停用密钥 ${item.name}`}
                             checked={item.isEnabled}
-                            disabled={expired || togglingId === item.id}
+                            disabled={expired || togglingIds.has(item.id)}
                             onCheckedChange={(checked) => void toggleEnabled(item, checked)}
                           />
                           <span>{item.isEnabled ? '已启用' : '已停用'}</span>

@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ArrowUpRight, ChevronDown, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
+import {
+  ArrowUpRight,
+  ChevronDown,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2
+} from 'lucide-react'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Main } from '@/components/layout/main'
@@ -16,6 +25,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Collapsible,
   CollapsibleContent,
@@ -44,10 +54,12 @@ import {
   TableRow
 } from '@/components/ui/table'
 import type {
+  OrphanArtifactCleanupRequest,
+  OrphanArtifactCleanupResult,
+  OrphanArtifactScanResult,
   RecoverableLiveRoom,
   RecordingFailureItem,
   RecordingFailureListResponse,
-  RecoveryActionResult,
   RecoveryOverview
 } from '@/types'
 import {
@@ -56,6 +68,23 @@ import {
 } from '@/types'
 import { formatDate, formatDurationSeconds, formatFileSize } from '@/lib/format'
 import { cn } from '@/lib/utils'
+
+const ORPHAN_CATEGORY_OPTIONS = [
+  { key: 'tempFiles', label: '临时转码/修复文件' },
+  { key: 'recoveryBackups', label: '合并备份目录' },
+  { key: 'orphanThumbnails', label: '孤立缩略图' },
+  { key: 'orphanMediaFiles', label: '未关联媒体文件' }
+] as const
+
+const ORPHAN_CATEGORY_LABEL_MAP: Record<string, string> = {
+  tempFiles: '临时转码/修复文件',
+  recoveryBackups: '合并备份目录',
+  orphanThumbnails: '孤立缩略图',
+  orphanMediaFiles: '未关联媒体文件',
+  emptyDirectories: '空目录'
+}
+
+const DEFAULT_ORPHAN_CATEGORIES = ['tempFiles', 'recoveryBackups', 'orphanThumbnails']
 
 const RECORDING_FAILURE_KINDS = [
   { label: '全部原因', value: 'all' },
@@ -119,7 +148,7 @@ export function RecoveryPage() {
   const [loading, setLoading] = useState(false)
   const [retryAllLoading, setRetryAllLoading] = useState(false)
   const [retryAllConfirmOpen, setRetryAllConfirmOpen] = useState(false)
-  const [runningKey, setRunningKey] = useState('')
+  const [pendingKeys, setPendingKeys] = useState<Set<string>>(() => new Set())
   const [loadError, setLoadError] = useState('')
   const [overview, setOverview] = useState<RecoveryOverview | null>(null)
   const [recordingFailures, setRecordingFailures] = useState<RecordingFailureItem[]>([])
@@ -130,11 +159,51 @@ export function RecoveryPage() {
   const [pendingAccept, setPendingAccept] = useState<RecordingFailureItem | null>(null)
   const [mergedOpen, setMergedOpen] = useState(false)
 
+  const [orphanScan, setOrphanScan] = useState<OrphanArtifactScanResult | null>(null)
+  const [orphanScanning, setOrphanScanning] = useState(false)
+  const [orphanCleaning, setOrphanCleaning] = useState(false)
+  const [orphanCleanupConfirmOpen, setOrphanCleanupConfirmOpen] = useState(false)
+  const [selectedOrphanCategories, setSelectedOrphanCategories] = useState<Set<string>>(
+    () => new Set(DEFAULT_ORPHAN_CATEGORIES)
+  )
+  const [pruneEmptyDirectories, setPruneEmptyDirectories] = useState(true)
+
   const liveRooms = overview?.liveRooms ?? []
   const finalizationsCount = overview?.finalizations?.length ?? 0
   const mergedArtifacts = overview?.mergedArtifacts ?? []
   const recordingFailurePageSize = isMobile ? 8 : 20
   const pageSizeRef = useRef(recordingFailurePageSize)
+  const latestFailureQueryRef = useRef({
+    page: recordingFailurePage,
+    kind: recordingFailureKind,
+    pageSize: recordingFailurePageSize
+  })
+  latestFailureQueryRef.current = {
+    page: recordingFailurePage,
+    kind: recordingFailureKind,
+    pageSize: recordingFailurePageSize
+  }
+  const failuresAbortRef = useRef<AbortController | null>(null)
+  const failuresRequestSerialRef = useRef(0)
+  const orphanScanAbortRef = useRef<AbortController | null>(null)
+
+  const addPendingKey = useCallback((key: string) => {
+    setPendingKeys((prev) => {
+      if (prev.has(key)) return prev
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+  }, [])
+
+  const removePendingKey = useCallback((key: string) => {
+    setPendingKeys((prev) => {
+      if (!prev.has(key)) return prev
+      const next = new Set(prev)
+      next.delete(key)
+      return next
+    })
+  }, [])
 
   const loadOverview = useCallback(async () => {
     setLoading(true)
@@ -151,7 +220,16 @@ export function RecoveryPage() {
   }, [])
 
   const loadRecordingFailures = useCallback(
-    async (page = recordingFailurePage, kind = recordingFailureKind) => {
+    async (
+      page = latestFailureQueryRef.current.page,
+      kind = latestFailureQueryRef.current.kind
+    ) => {
+      failuresAbortRef.current?.abort()
+      const controller = new AbortController()
+      failuresAbortRef.current = controller
+      const serial = ++failuresRequestSerialRef.current
+      const pageSize = latestFailureQueryRef.current.pageSize
+
       setRecordingFailureLoading(true)
       try {
         const { data } = await apiClient.get<RecordingFailureListResponse>(
@@ -159,24 +237,40 @@ export function RecoveryPage() {
           {
             params: {
               failureKind: kind !== 'all' ? kind : undefined,
-              skip: (page - 1) * recordingFailurePageSize,
-              take: recordingFailurePageSize
-            }
+              skip: (page - 1) * pageSize,
+              take: pageSize
+            },
+            signal: controller.signal
           }
         )
+        if (serial !== failuresRequestSerialRef.current) {
+          return
+        }
         setRecordingFailures(data.items)
         setRecordingFailureTotal(data.totalCount)
       } catch (error) {
+        if (controller.signal.aborted || isRequestCancelled(error)) {
+          return
+        }
         toast.error(getApiErrorMessage(error, '录制失败产物加载失败'))
       } finally {
-        setRecordingFailureLoading(false)
+        if (serial === failuresRequestSerialRef.current) {
+          failuresAbortRef.current = null
+          setRecordingFailureLoading(false)
+        }
       }
     },
-    [recordingFailureKind, recordingFailurePage, recordingFailurePageSize]
+    []
   )
 
   useEffect(() => {
     void Promise.all([loadOverview(), loadRecordingFailures(1, 'all')])
+    return () => {
+      failuresAbortRef.current?.abort()
+      failuresAbortRef.current = null
+      orphanScanAbortRef.current?.abort()
+      orphanScanAbortRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -184,39 +278,32 @@ export function RecoveryPage() {
     if (pageSizeRef.current === recordingFailurePageSize) return
     pageSizeRef.current = recordingFailurePageSize
     setRecordingFailurePage(1)
-    void loadRecordingFailures(1, recordingFailureKind)
+    latestFailureQueryRef.current.page = 1
+    latestFailureQueryRef.current.pageSize = recordingFailurePageSize
+    void loadRecordingFailures(1, latestFailureQueryRef.current.kind)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recordingFailurePageSize])
 
-  function showActionResult(result: RecoveryActionResult) {
-    const summary = result.messages[0] ?? `成功 ${result.successCount}，失败 ${result.failedCount}`
-
-    if (result.failedCount > 0 && result.successCount === 0) {
-      toast.warning(summary)
-      return
-    }
-
-    if (result.failedCount > 0) {
-      toast.warning(`成功 ${result.successCount} 项，失败 ${result.failedCount} 项`)
-      return
-    }
-
-    toast.success(summary)
-  }
-
   async function acceptRecordingArtifact(item: RecordingFailureItem, confirmShortArtifact: boolean) {
-    setRunningKey(`accept:${item.recordTaskId}`)
-    try {
-      const { data } = await apiClient.post<RecoveryActionResult>(
-        `/recovery/recording-failures/${item.recordTaskId}/accept`,
-        { confirmShortArtifact }
+    const key = `accept:${item.recordTaskId}`
+    addPendingKey(key)
+    const job = await submitJob(
+      `/recovery/recording-failures/${item.recordTaskId}/accept`,
+      { confirmShortArtifact },
+      {
+        successMessage: '认领校验任务已提交，可在顶部进度栏查看或取消',
+        onSettled: () => {
+          removePendingKey(key)
+          void Promise.all([loadOverview(), loadRecordingFailures()])
+        }
+      }
+    )
+    if (job !== null) {
+      setPendingAccept((current) =>
+        current?.recordTaskId === item.recordTaskId ? null : current
       )
-      showActionResult(data)
-      await Promise.all([loadOverview(), loadRecordingFailures()])
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '分片校验未通过'))
-    } finally {
-      setRunningKey('')
+    } else {
+      removePendingKey(key)
     }
   }
 
@@ -230,32 +317,32 @@ export function RecoveryPage() {
   }
 
   async function repairRecordingArtifact(item: RecordingFailureItem) {
-    setRunningKey(`repair:${item.recordTaskId}`)
-    try {
-      await submitJob(`/recovery/recording-failures/${item.recordTaskId}/repair`, undefined, {
-        successMessage: '修复任务已提交，可在顶部进度栏取消',
-        onSettled: () => {
-          void loadRecordingFailures()
-        }
-      })
-    } finally {
-      setRunningKey('')
+    const key = `repair:${item.recordTaskId}`
+    addPendingKey(key)
+    const job = await submitJob(`/recovery/recording-failures/${item.recordTaskId}/repair`, undefined, {
+      successMessage: '修复任务已提交，可在顶部进度栏取消',
+      onSettled: () => {
+        removePendingKey(key)
+        void loadRecordingFailures()
+      }
+    })
+    if (job === null) {
+      removePendingKey(key)
     }
   }
 
   async function retryLiveRoom(liveRoomId: string) {
-    setRunningKey(`retry:${liveRoomId}`)
-
-    try {
-      const { data } = await apiClient.post<RecoveryActionResult>(
-        `/recovery/live-rooms/${liveRoomId}/retry`
-      )
-      showActionResult(data)
-      await loadOverview()
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '重试开录失败，请稍后重试'))
-    } finally {
-      setRunningKey('')
+    const key = `retry:${liveRoomId}`
+    addPendingKey(key)
+    const job = await submitJob(`/recovery/live-rooms/${liveRoomId}/retry`, undefined, {
+      successMessage: '重试开录已提交，可在顶部进度栏查看或取消',
+      onSettled: () => {
+        removePendingKey(key)
+        void loadOverview()
+      }
+    })
+    if (job === null) {
+      removePendingKey(key)
     }
   }
 
@@ -278,12 +365,15 @@ export function RecoveryPage() {
   function handleRecordingFailureFilter(value: string) {
     setRecordingFailureKind(value)
     setRecordingFailurePage(1)
+    latestFailureQueryRef.current.kind = value
+    latestFailureQueryRef.current.page = 1
     void loadRecordingFailures(1, value)
   }
 
   function handleRecordingFailurePage(page: number) {
     setRecordingFailurePage(page)
-    void loadRecordingFailures(page, recordingFailureKind)
+    latestFailureQueryRef.current.page = page
+    void loadRecordingFailures(page, latestFailureQueryRef.current.kind)
   }
 
   async function refreshAll() {
@@ -291,6 +381,113 @@ export function RecoveryPage() {
       loadOverview(),
       loadRecordingFailures(recordingFailurePage, recordingFailureKind)
     ])
+  }
+
+  const scanOrphanArtifacts = useCallback(async () => {
+    orphanScanAbortRef.current?.abort()
+    const controller = new AbortController()
+    orphanScanAbortRef.current = controller
+    setOrphanScanning(true)
+    try {
+      const { data } = await apiClient.get<OrphanArtifactScanResult>(
+        '/recovery/orphan-artifacts',
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) {
+        return
+      }
+      setOrphanScan(data)
+    } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        return
+      }
+      toast.error(getApiErrorMessage(error, '扫描磁盘残余失败，请稍后重试'))
+    } finally {
+      if (orphanScanAbortRef.current === controller) {
+        orphanScanAbortRef.current = null
+        setOrphanScanning(false)
+      }
+    }
+  }, [])
+
+  function toggleOrphanCategory(category: string, checked: boolean) {
+    setSelectedOrphanCategories((prev) => {
+      const next = new Set(prev)
+      if (checked) {
+        next.add(category)
+      } else {
+        next.delete(category)
+      }
+      return next
+    })
+  }
+
+  const orphanCategoryStats = new Map(
+    (orphanScan?.categories ?? []).map((item) => [item.category, item])
+  )
+  const selectedOrphanSummary = Array.from(selectedOrphanCategories).reduce(
+    (acc, key) => {
+      const stat = orphanCategoryStats.get(key)
+      if (stat) {
+        acc.count += stat.count
+        acc.bytes += stat.totalBytes
+      }
+      return acc
+    },
+    { count: 0, bytes: 0 }
+  )
+  const hasOrphanFindings = Boolean(
+    orphanScan && (orphanScan.totalFileCount > 0 || orphanScan.emptyDirectoryCount > 0)
+  )
+  const willPruneEmptyDirs = Boolean(
+    orphanScan && pruneEmptyDirectories && orphanScan.emptyDirectoryCount > 0
+  )
+  const canRunOrphanCleanup = selectedOrphanSummary.count > 0 || willPruneEmptyDirs
+
+  async function confirmOrphanCleanup() {
+    if (orphanCleaning || !canRunOrphanCleanup) return
+    setOrphanCleaning(true)
+    try {
+      const payload: OrphanArtifactCleanupRequest = {
+        categories: Array.from(selectedOrphanCategories),
+        relativePaths: [],
+        pruneEmptyDirectories
+      }
+      const { data } = await apiClient.post<OrphanArtifactCleanupResult>(
+        '/recovery/orphan-artifacts/cleanup',
+        payload
+      )
+      setOrphanCleanupConfirmOpen(false)
+
+      const summaryParts: string[] = []
+      if (data.deletedFileCount > 0) {
+        summaryParts.push(
+          `已清理 ${data.deletedFileCount} 个文件（释放 ${formatFileSize(data.freedBytes)}）`
+        )
+      }
+      if (data.deletedDirectoryCount > 0) {
+        summaryParts.push(`移除 ${data.deletedDirectoryCount} 个空目录`)
+      }
+      if (summaryParts.length > 0) {
+        toast.success(summaryParts.join('，'))
+      } else {
+        toast.info('未删除任何文件或目录')
+      }
+
+      if (data.warnings.length > 0) {
+        toast.warning(
+          data.warnings.length === 1
+            ? data.warnings[0]
+            : `${data.warnings[0]}（共 ${data.warnings.length} 条提示）`
+        )
+      }
+
+      await scanOrphanArtifacts()
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '清理磁盘残余失败，请稍后重试'))
+    } finally {
+      setOrphanCleaning(false)
+    }
   }
 
   return (
@@ -451,10 +648,10 @@ export function RecoveryPage() {
                         <Button
                           size='sm'
                           className='flex-1'
-                          disabled={runningKey === `accept:${row.recordTaskId}`}
+                          disabled={pendingKeys.has(`accept:${row.recordTaskId}`)}
                           onClick={() => handleAcceptClick(row)}
                         >
-                          {runningKey === `accept:${row.recordTaskId}` && (
+                          {pendingKeys.has(`accept:${row.recordTaskId}`) && (
                             <Loader2 className='size-3.5 animate-spin' />
                           )}
                           确认有效
@@ -465,10 +662,10 @@ export function RecoveryPage() {
                           size='sm'
                           variant='outline'
                           className='flex-1'
-                          disabled={runningKey === `repair:${row.recordTaskId}`}
+                          disabled={pendingKeys.has(`repair:${row.recordTaskId}`)}
                           onClick={() => void repairRecordingArtifact(row)}
                         >
-                          {runningKey === `repair:${row.recordTaskId}` && (
+                          {pendingKeys.has(`repair:${row.recordTaskId}`) && (
                             <Loader2 className='size-3.5 animate-spin' />
                           )}
                           修复
@@ -479,10 +676,10 @@ export function RecoveryPage() {
                           size='sm'
                           variant='outline'
                           className='flex-1'
-                          disabled={runningKey === `retry:${row.liveRoomId}`}
+                          disabled={pendingKeys.has(`retry:${row.liveRoomId}`)}
                           onClick={() => void retryLiveRoom(row.liveRoomId)}
                         >
-                          {runningKey === `retry:${row.liveRoomId}` && (
+                          {pendingKeys.has(`retry:${row.liveRoomId}`) && (
                             <Loader2 className='size-3.5 animate-spin' />
                           )}
                           重试开录
@@ -549,10 +746,10 @@ export function RecoveryPage() {
                             {row.canAccept && (
                               <Button
                                 size='sm'
-                                disabled={runningKey === `accept:${row.recordTaskId}`}
+                                disabled={pendingKeys.has(`accept:${row.recordTaskId}`)}
                                 onClick={() => handleAcceptClick(row)}
                               >
-                                {runningKey === `accept:${row.recordTaskId}` && (
+                                {pendingKeys.has(`accept:${row.recordTaskId}`) && (
                                   <Loader2 className='size-3.5 animate-spin' />
                                 )}
                                 确认有效
@@ -562,10 +759,10 @@ export function RecoveryPage() {
                               <Button
                                 size='sm'
                                 variant='outline'
-                                disabled={runningKey === `repair:${row.recordTaskId}`}
+                                disabled={pendingKeys.has(`repair:${row.recordTaskId}`)}
                                 onClick={() => void repairRecordingArtifact(row)}
                               >
-                                {runningKey === `repair:${row.recordTaskId}` && (
+                                {pendingKeys.has(`repair:${row.recordTaskId}`) && (
                                   <Loader2 className='size-3.5 animate-spin' />
                                 )}
                                 修复
@@ -575,10 +772,10 @@ export function RecoveryPage() {
                               <Button
                                 size='sm'
                                 variant='outline'
-                                disabled={runningKey === `retry:${row.liveRoomId}`}
+                                disabled={pendingKeys.has(`retry:${row.liveRoomId}`)}
                                 onClick={() => void retryLiveRoom(row.liveRoomId)}
                               >
-                                {runningKey === `retry:${row.liveRoomId}` && (
+                                {pendingKeys.has(`retry:${row.liveRoomId}`) && (
                                   <Loader2 className='size-3.5 animate-spin' />
                                 )}
                                 重试开录
@@ -683,10 +880,10 @@ export function RecoveryPage() {
                       <Button
                         size='sm'
                         className='w-full'
-                        disabled={runningKey === `retry:${row.liveRoomId}`}
+                        disabled={pendingKeys.has(`retry:${row.liveRoomId}`)}
                         onClick={() => void retryLiveRoom(row.liveRoomId)}
                       >
-                        {runningKey === `retry:${row.liveRoomId}` && (
+                        {pendingKeys.has(`retry:${row.liveRoomId}`) && (
                           <Loader2 className='size-3.5 animate-spin' />
                         )}
                         重试开录
@@ -752,10 +949,10 @@ export function RecoveryPage() {
                           <Button
                             size='sm'
                             variant='outline'
-                            disabled={runningKey === `retry:${row.liveRoomId}`}
+                            disabled={pendingKeys.has(`retry:${row.liveRoomId}`)}
                             onClick={() => void retryLiveRoom(row.liveRoomId)}
                           >
-                            {runningKey === `retry:${row.liveRoomId}` && (
+                            {pendingKeys.has(`retry:${row.liveRoomId}`) && (
                               <Loader2 className='size-3.5 animate-spin' />
                             )}
                             重试开录
@@ -770,6 +967,177 @@ export function RecoveryPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <Card className='gap-0 overflow-hidden py-0'>
+        <div className='flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5'>
+          <div className='flex min-w-0 flex-wrap items-center gap-2'>
+            <HardDrive className='size-4 shrink-0 text-muted-foreground' />
+            <span className='text-sm font-semibold'>磁盘残余清理</span>
+            {orphanScan && (
+              <Badge variant='secondary' className='px-1.5 tabular-nums'>
+                {orphanScan.totalFileCount} 项 · {formatFileSize(orphanScan.totalBytes)}
+              </Badge>
+            )}
+            {orphanScan && orphanScan.emptyDirectoryCount > 0 && (
+              <Badge variant='outline' className='px-1.5 tabular-nums'>
+                空目录 {orphanScan.emptyDirectoryCount}
+              </Badge>
+            )}
+          </div>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={orphanScanning || orphanCleaning}
+              onClick={() => void scanOrphanArtifacts()}
+            >
+              {orphanScanning ? (
+                <Loader2 className='size-3.5 animate-spin' />
+              ) : (
+                <Search className='size-3.5' />
+              )}
+              扫描残余
+            </Button>
+            {hasOrphanFindings && (
+              <Button
+                size='sm'
+                variant='destructive'
+                disabled={orphanCleaning || orphanScanning || !canRunOrphanCleanup}
+                onClick={() => setOrphanCleanupConfirmOpen(true)}
+              >
+                {orphanCleaning ? (
+                  <Loader2 className='size-3.5 animate-spin' />
+                ) : (
+                  <Trash2 className='size-3.5' />
+                )}
+                清理选中
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {orphanScanning && !orphanScan ? (
+          <div className='space-y-2 border-t p-4'>
+            {Array.from({ length: 3 }).map((_, index) => (
+              <Skeleton key={index} className='h-10 w-full rounded-lg' />
+            ))}
+          </div>
+        ) : orphanScan ? (
+          !hasOrphanFindings ? (
+            <div className='border-t px-5 py-6 text-center text-xs text-muted-foreground'>
+              未发现可清理的磁盘残余
+            </div>
+          ) : (
+            <div className='border-t'>
+              <div className='grid min-w-0 grid-cols-1 gap-2 p-4 sm:grid-cols-2 lg:grid-cols-3'>
+                {ORPHAN_CATEGORY_OPTIONS.map((option) => {
+                  const stat = orphanCategoryStats.get(option.key)
+                  const count = stat?.count ?? 0
+                  const bytes = stat?.totalBytes ?? 0
+                  const checked = selectedOrphanCategories.has(option.key)
+                  return (
+                    <label
+                      key={option.key}
+                      className={cn(
+                        'flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors hover:bg-muted/40',
+                        checked && 'border-primary/40 bg-primary/5'
+                      )}
+                    >
+                      <span className='flex min-w-0 items-center gap-2'>
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={(value) =>
+                            toggleOrphanCategory(option.key, value === true)
+                          }
+                        />
+                        <span className='truncate font-medium'>{option.label}</span>
+                      </span>
+                      <span className='shrink-0 text-muted-foreground tabular-nums'>
+                        {count} · {formatFileSize(bytes)}
+                      </span>
+                    </label>
+                  )
+                })}
+                <label
+                  className={cn(
+                    'flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors hover:bg-muted/40',
+                    pruneEmptyDirectories && 'border-primary/40 bg-primary/5'
+                  )}
+                >
+                  <span className='flex min-w-0 items-center gap-2'>
+                    <Checkbox
+                      checked={pruneEmptyDirectories}
+                      onCheckedChange={(value) => setPruneEmptyDirectories(value === true)}
+                    />
+                    <span className='truncate font-medium'>空目录</span>
+                  </span>
+                  <span className='shrink-0 text-muted-foreground tabular-nums'>
+                    {orphanScan.emptyDirectoryCount} 个
+                  </span>
+                </label>
+              </div>
+
+              {orphanScan.items.length > 0 && (
+                <div className='border-t'>
+                  <div className='max-h-64 overflow-y-auto'>
+                    {isMobile ? (
+                      <div className='divide-y'>
+                        {orphanScan.items.map((item) => (
+                          <div key={item.relativePath} className='min-w-0 space-y-1 px-4 py-2.5'>
+                            <div className='font-mono text-xs break-all text-foreground'>
+                              {item.relativePath}
+                            </div>
+                            <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+                              <Badge variant='secondary' className='px-1.5 font-normal'>
+                                {ORPHAN_CATEGORY_LABEL_MAP[item.category] ?? item.category}
+                              </Badge>
+                              <span className='text-muted-foreground tabular-nums'>
+                                {formatFileSize(item.sizeBytes)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <Table className='w-full table-fixed'>
+                        <TableHeader>
+                          <TableRow className='bg-muted/30 hover:bg-muted/30'>
+                            <TableHead className='ps-5'>文件路径</TableHead>
+                            <TableHead className='w-[156px]'>分类</TableHead>
+                            <TableHead className='w-[108px] pe-5 text-right'>大小</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {orphanScan.items.map((item) => (
+                            <TableRow key={item.relativePath}>
+                              <TableCell className='ps-5 font-mono text-xs break-all text-muted-foreground'>
+                                {item.relativePath}
+                              </TableCell>
+                              <TableCell className='whitespace-nowrap'>
+                                <Badge variant='secondary' className='px-1.5 font-normal'>
+                                  {ORPHAN_CATEGORY_LABEL_MAP[item.category] ?? item.category}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className='pe-5 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums'>
+                                {formatFileSize(item.sizeBytes)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    )}
+                  </div>
+                  {orphanScan.truncated && (
+                    <div className='border-t px-4 py-2 text-xs text-muted-foreground tabular-nums sm:px-5'>
+                      仅预览前 {orphanScan.items.length} 项，清理将按选中分类处理全部匹配文件
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        ) : null}
+      </Card>
 
       {mergedArtifacts.length > 0 && (
         <Collapsible open={mergedOpen} onOpenChange={setMergedOpen}>
@@ -857,7 +1225,9 @@ export function RecoveryPage() {
       <ConfirmDialog
         open={!!pendingAccept}
         onOpenChange={(open) => {
-          if (!open) setPendingAccept(null)
+          if (!open && !(pendingAccept && pendingKeys.has(`accept:${pendingAccept.recordTaskId}`))) {
+            setPendingAccept(null)
+          }
         }}
         title='确认认领短分片'
         desc={
@@ -867,11 +1237,12 @@ export function RecoveryPage() {
         }
         confirmText='确认认领'
         cancelBtnText='取消'
+        isLoading={
+          pendingAccept ? pendingKeys.has(`accept:${pendingAccept.recordTaskId}`) : false
+        }
         handleConfirm={() => {
-          const item = pendingAccept
-          setPendingAccept(null)
-          if (item) {
-            void acceptRecordingArtifact(item, true)
+          if (pendingAccept) {
+            void acceptRecordingArtifact(pendingAccept, true)
           }
         }}
       />
@@ -885,6 +1256,25 @@ export function RecoveryPage() {
         cancelBtnText='取消'
         isLoading={retryAllLoading}
         handleConfirm={() => void retryAllLiveRooms()}
+        className='sm:max-w-md'
+      />
+
+      <ConfirmDialog
+        open={orphanCleanupConfirmOpen}
+        onOpenChange={(open) => !orphanCleaning && setOrphanCleanupConfirmOpen(open)}
+        title='确认清理磁盘残余'
+        desc={
+          selectedOrphanSummary.count > 0 && willPruneEmptyDirs
+            ? `将删除 ${selectedOrphanSummary.count} 个文件（约 ${formatFileSize(selectedOrphanSummary.bytes)}）并移除空目录，操作不可撤销。`
+            : selectedOrphanSummary.count > 0
+              ? `将删除 ${selectedOrphanSummary.count} 个文件（约 ${formatFileSize(selectedOrphanSummary.bytes)}），操作不可撤销。`
+              : `将移除 ${orphanScan?.emptyDirectoryCount ?? 0} 个空目录。`
+        }
+        confirmText='确认清理'
+        cancelBtnText='取消'
+        destructive
+        isLoading={orphanCleaning}
+        handleConfirm={() => void confirmOrphanCleanup()}
         className='sm:max-w-md'
       />
     </Main>

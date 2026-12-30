@@ -498,7 +498,9 @@ public sealed class OAuthService : IOAuthService
 
         try
         {
-            var endpoints = await ResolveEndpointsAsync(settings, cancellationToken, skipCache: true);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+            var endpoints = await ResolveEndpointsAsync(settings, timeoutCts.Token, skipCache: true);
             if (string.IsNullOrWhiteSpace(endpoints.AuthorizeEndpoint))
             {
                 warnings.Add("未发现 authorize 端点，请手动填写授权地址。");

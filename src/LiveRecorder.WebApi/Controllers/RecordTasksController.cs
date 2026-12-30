@@ -197,8 +197,15 @@ public sealed class RecordTasksController : ControllerBase
     }
 
     [HttpPost("start")]
-    public async Task<ActionResult<RecordTaskDto>> Start([FromBody] StartRecordTaskRequest request, CancellationToken cancellationToken) =>
-        Ok(await _recordService.StartAsync(request, cancellationToken));
+    public async Task<ActionResult<OperationJobDto>> Start(
+        [FromBody] StartRecordTaskRequest request,
+        CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.RecordTaskStart,
+            request,
+            concurrencyKey: $"{OperationJobKinds.RecordTaskStart}:{request.LiveRoomId}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     [HttpPost("{id:guid}/stop")]
     public async Task<ActionResult<RecordTaskDto>> Stop(Guid id, CancellationToken cancellationToken) =>
@@ -272,6 +279,17 @@ public sealed class RecordTasksController : ControllerBase
             OperationJobKinds.UploadTask,
             new RecordTaskOperationPayload { TaskId = id },
             concurrencyKey: $"{OperationJobKinds.UploadTask}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
+
+    [HttpPost("upload/batch")]
+    public async Task<ActionResult<OperationJobDto>> UploadBatch(
+        [FromBody] BatchUploadRecordTasksRequest request,
+        CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.UploadBatchTasks,
+            request,
+            concurrencyKey: OperationJobKinds.UploadBatchTasks,
             requestedByUserId: CurrentUserId(),
             cancellationToken));
 

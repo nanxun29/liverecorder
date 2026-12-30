@@ -8,6 +8,12 @@ public static class OperationJobKinds
 
     public const string LiveRoomImport = "liveRooms.import";
 
+    public const string LiveRoomRefresh = "liveRooms.refresh";
+
+    public const string LiveRoomDelete = "liveRooms.delete";
+
+    public const string RecordTaskStart = "recordTasks.start";
+
     public const string RecordTaskDelete = "recordTasks.delete";
 
     public const string RecordTaskDeleteMissingFiles = "recordTasks.deleteMissingFiles";
@@ -15,6 +21,8 @@ public static class OperationJobKinds
     public const string RecordTaskTranscode = "recordTasks.transcode";
 
     public const string RecordTaskEventScript = "recordTasks.eventScript";
+
+    public const string RecoveryRetryLiveRoom = "recovery.retryLiveRoom";
 
     public const string RecoveryRetryLiveRooms = "recovery.retryLiveRooms";
 
@@ -24,15 +32,21 @@ public static class OperationJobKinds
 
     public const string RecoveryRepairArtifact = "recovery.repairArtifact";
 
+    public const string RecoveryAcceptArtifact = "recovery.acceptArtifact";
+
     public const string MediaTranscodeFile = "media.transcodeFile";
 
     public const string UploadSession = "upload.session";
 
     public const string UploadTask = "upload.task";
 
+    public const string UploadBatchTasks = "upload.batchTasks";
+
     public const string UploadRetryMatching = "upload.retryMatching";
 
     public const string DailyReportPush = "reports.dailyPush";
+
+    public const string SettingsTestEventScript = "settings.testEventScript";
 }
 
 public static class OperationJobStatuses

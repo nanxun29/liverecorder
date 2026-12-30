@@ -394,29 +394,46 @@ public sealed class LiveRoomService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var results = new List<BatchLiveRoomItemResultDto>();
-        foreach (var liveRoomId in request.LiveRoomIds.Distinct())
+        var distinctIds = request.LiveRoomIds.Distinct().ToArray();
+        var results = new List<BatchLiveRoomItemResultDto>(distinctIds.Length);
+        var updatedRooms = new List<LiveRoom>();
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var liveRoomId in distinctIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            try
-            {
-                await SetEnabledAsync(liveRoomId, request.IsEnabled, cancellationToken);
-                results.Add(new BatchLiveRoomItemResultDto
-                {
-                    LiveRoomId = liveRoomId,
-                    Success = true
-                });
-            }
-            catch (Exception ex)
+            var room = await _liveRoomRepository.GetByIdAsync(liveRoomId, cancellationToken);
+            if (room is null)
             {
                 results.Add(new BatchLiveRoomItemResultDto
                 {
                     LiveRoomId = liveRoomId,
                     Success = false,
-                    ErrorMessage = ex.Message
+                    ErrorMessage = "Live room was not found."
                 });
+                continue;
             }
+
+            room.SetEnabled(request.IsEnabled, now);
+            updatedRooms.Add(room);
+            results.Add(new BatchLiveRoomItemResultDto
+            {
+                LiveRoomId = liveRoomId,
+                Success = true
+            });
+        }
+
+        if (updatedRooms.Count > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await _systemLogService.WriteAsync(
+                SystemLogLevel.Info,
+                "LiveRoom",
+                request.IsEnabled
+                    ? $"Batch enabled {updatedRooms.Count} live room(s)."
+                    : $"Batch disabled {updatedRooms.Count} live room(s).",
+                cancellationToken: cancellationToken);
         }
 
         return BuildBatchResult(request.LiveRoomIds.Count, results);
@@ -493,10 +510,19 @@ public sealed class LiveRoomService
         return Map(room, effectiveSettings, hasActiveSession);
     }
 
-    public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task DeleteAsync(Guid id, CancellationToken cancellationToken = default) =>
+        DeleteAsync(id, deleteFiles: false, cancellationToken);
+
+    public async Task DeleteAsync(Guid id, bool deleteFiles, CancellationToken cancellationToken = default)
     {
         var room = await _liveRoomRepository.GetByIdAsync(id, cancellationToken)
             ?? throw new KeyNotFoundException("Live room was not found.");
+
+        var sessions = await _recordSessionRepository.ListAsync(room.Id, cancellationToken);
+        if (sessions.SelectMany(static s => s.RecordTasks).Any(static task => RecordService.IsUploadProtected(task)))
+        {
+            throw new InvalidOperationException("该直播间仍有在途上传或待清理远端文件，请等待上传完成后再删除。");
+        }
 
         if (_ffmpegService is not null)
         {
@@ -520,6 +546,42 @@ public sealed class LiveRoomService
             }
         }
 
+        if (deleteFiles && sessions.Count > 0)
+        {
+            string? allowedOutputRoot = null;
+            try
+            {
+                var settings = await _systemSettingsService.GetAsync(cancellationToken);
+                allowedOutputRoot = settings.OutputRoot;
+            }
+            catch
+            {
+                // Best-effort root resolution.
+            }
+
+            var warnings = new List<string>();
+            var deletedFiles = new List<string>();
+            var deletedDanmaku = new List<string>();
+            foreach (var session in sessions)
+            {
+                foreach (var task in session.RecordTasks)
+                {
+                    RecordService.TryDeleteRecordOutput(
+                        task,
+                        warnings,
+                        deletedFiles,
+                        deletedDanmaku,
+                        allowedOutputRoot,
+                        cancellationToken);
+                }
+
+                RecordService.TryDeleteSessionRecoveryDirectories(
+                    session.Id,
+                    session.RecordTasks.SelectMany(static task => new[] { task.Result?.FilePath, task.OutputFilePath }),
+                    allowedOutputRoot);
+            }
+        }
+
         await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(
             liveRoomId: room.Id,
             treatMatchingLiveRoomAsMissing: true,
@@ -531,25 +593,35 @@ public sealed class LiveRoomService
         await _systemLogService.WriteAsync(
             SystemLogLevel.Warning,
             "LiveRoom",
-            $"Live room {room.RoomId} was deleted.",
+            deleteFiles
+                ? $"Live room {room.RoomId} and its local recording files were deleted."
+                : $"Live room {room.RoomId} was deleted.",
             liveRoomId: room.Id,
             cancellationToken: cancellationToken);
     }
 
+    public Task<BatchLiveRoomsResultDto> DeleteBatchAsync(
+        BatchDeleteLiveRoomsRequest request,
+        CancellationToken cancellationToken = default) =>
+        DeleteBatchAsync(request, progress: null, cancellationToken);
+
     public async Task<BatchLiveRoomsResultDto> DeleteBatchAsync(
         BatchDeleteLiveRoomsRequest request,
+        IProgress<int>? progress,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var results = new List<BatchLiveRoomItemResultDto>();
-        foreach (var liveRoomId in request.LiveRoomIds.Distinct())
+        var distinctIds = request.LiveRoomIds.Distinct().ToArray();
+        var results = new List<BatchLiveRoomItemResultDto>(distinctIds.Length);
+        var processed = 0;
+        foreach (var liveRoomId in distinctIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             try
             {
-                await DeleteAsync(liveRoomId, cancellationToken);
+                await DeleteAsync(liveRoomId, request.DeleteFiles, cancellationToken);
                 results.Add(new BatchLiveRoomItemResultDto
                 {
                     LiveRoomId = liveRoomId,
@@ -565,6 +637,9 @@ public sealed class LiveRoomService
                     ErrorMessage = ex.Message
                 });
             }
+
+            processed++;
+            progress?.Report(processed);
         }
 
         return BuildBatchResult(request.LiveRoomIds.Count, results);

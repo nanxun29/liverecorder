@@ -73,7 +73,9 @@ public sealed class TranscodeTaskService
     {
         if (recordTask.OutputFormat != RecordOutputFormat.Mp4 ||
             runtimeState is not null ||
-            IsActiveStatus(recordTask.Status))
+            IsActiveRecordingStatus(recordTask.Status) ||
+            (recordTask.Status == RecordTaskStatus.Processing &&
+             recordTask.ErrorMessage?.StartsWith("[artifact-repair]", StringComparison.Ordinal) == true))
         {
             return false;
         }
@@ -106,6 +108,12 @@ public sealed class TranscodeTaskService
                 return normalizedOutput;
             }
 
+            var manifestPath = $"{normalizedOutput}.segments.json";
+            if (File.Exists(manifestPath))
+            {
+                return manifestPath;
+            }
+
             var candidate = Path.ChangeExtension(normalizedOutput, ".ts");
             if (File.Exists(candidate))
             {
@@ -129,6 +137,6 @@ public sealed class TranscodeTaskService
             ? path
             : Path.GetFullPath(path, AppContext.BaseDirectory);
 
-    private static bool IsActiveStatus(RecordTaskStatus status) =>
-        status is RecordTaskStatus.Starting or RecordTaskStatus.Running or RecordTaskStatus.Stopping or RecordTaskStatus.Processing;
+    private static bool IsActiveRecordingStatus(RecordTaskStatus status) =>
+        status is RecordTaskStatus.Pending or RecordTaskStatus.Starting or RecordTaskStatus.Running or RecordTaskStatus.Stopping;
 }

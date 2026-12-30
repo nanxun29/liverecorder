@@ -158,7 +158,7 @@ public sealed class RecordSessionsController : ControllerBase
         {
             try
             {
-                var ticket = await recordMediaService.CreatePreviewTicketAsync(task.Id, cancellationToken);
+                var ticket = await recordMediaService.CreatePreviewTicketForTaskAsync(task, cancellationToken);
                 var ticketUrl = linkGenerator.GetUriByAction(
                                     HttpContext,
                                     action: nameof(MediaController.GetRecordTaskMedia),

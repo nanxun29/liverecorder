@@ -68,6 +68,20 @@ public sealed class StoppedOrphanRecordSessionCleanupService
             var taskCount = trackedSession.RecordTasks.Count;
             var relatedLiveRoomId = trackedSession.LiveRoomId;
 
+            var warnings = new List<string>();
+            var deletedFiles = new List<string>();
+            var deletedDanmaku = new List<string>();
+            foreach (var task in trackedSession.RecordTasks)
+            {
+                RecordService.TryDeleteRecordOutput(
+                    task,
+                    warnings,
+                    deletedFiles,
+                    deletedDanmaku,
+                    allowedOutputRoot: null,
+                    cancellationToken);
+            }
+
             if (relatedLogs.Count > 0)
             {
                 _systemLogRepository.RemoveRange(relatedLogs);
@@ -92,7 +106,7 @@ public sealed class StoppedOrphanRecordSessionCleanupService
                 SystemLogLevel.Warning,
                 "RecordSession",
                 "Automatically cleaned a stopped orphan session without valid video segments.",
-                detail: $"sessionId={trackedSession.Id}; taskCount={taskCount}; liveRoomId={relatedLiveRoomId}",
+                detail: $"sessionId={trackedSession.Id}; taskCount={taskCount}; liveRoomId={relatedLiveRoomId}; deletedFiles={deletedFiles.Count}; deletedDanmaku={deletedDanmaku.Count}",
                 cancellationToken: cancellationToken);
         }
 

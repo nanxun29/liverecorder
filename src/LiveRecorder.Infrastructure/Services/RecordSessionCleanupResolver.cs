@@ -93,7 +93,9 @@ public sealed class RecordSessionCleanupResolver
                 task.RecordSessionId == item.Id && task.UploadJob != null &&
                 (task.UploadJob.Status == RecordArtifactUploadStatus.Queued ||
                  task.UploadJob.Status == RecordArtifactUploadStatus.Uploading ||
-                 task.UploadJob.Status == RecordArtifactUploadStatus.WaitingRetry)))
+                 task.UploadJob.Status == RecordArtifactUploadStatus.WaitingRetry ||
+                 task.UploadJob.PendingCleanupVideoPath != null ||
+                 task.UploadJob.PendingCleanupDanmakuPath != null)))
             .Where(item => _dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id && !task.IsHiddenArtifactSource));
 
         if (createdBeforeUtc.HasValue)
@@ -153,7 +155,14 @@ public sealed class RecordSessionCleanupResolver
                                   item.Status != RecordSessionStatus.Pending &&
                                   item.Status != RecordSessionStatus.Running &&
                                   item.Status != RecordSessionStatus.Stopping)
-            .Where(item => !_dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id));
+            .Where(item => !_dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id && !task.IsHiddenArtifactSource))
+            .Where(item => !_dbContext.RecordTasks.Any(task =>
+                task.RecordSessionId == item.Id && task.UploadJob != null &&
+                (task.UploadJob.Status == RecordArtifactUploadStatus.Queued ||
+                 task.UploadJob.Status == RecordArtifactUploadStatus.Uploading ||
+                 task.UploadJob.Status == RecordArtifactUploadStatus.WaitingRetry ||
+                 task.UploadJob.PendingCleanupVideoPath != null ||
+                 task.UploadJob.PendingCleanupDanmakuPath != null)));
 
         if (createdBeforeUtc.HasValue)
         {

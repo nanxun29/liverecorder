@@ -166,10 +166,7 @@ public sealed class CompletionDispatchService
 
             if (dispatchErrors.Count > 0)
             {
-                dispatch.ScheduleRetry(
-                    string.Join("；", dispatchErrors),
-                    DateTimeOffset.UtcNow.Add(RetryDelay),
-                    DateTimeOffset.UtcNow);
+                ScheduleRetryOrAbandon(dispatch, string.Join("；", dispatchErrors), DateTimeOffset.UtcNow);
             }
 
             await _dbContext.SaveChangesAsync(cancellationToken);
@@ -180,13 +177,38 @@ public sealed class CompletionDispatchService
         }
         catch (Exception ex)
         {
-            dispatch.ScheduleRetry(ex.Message, DateTimeOffset.UtcNow.Add(RetryDelay), DateTimeOffset.UtcNow);
+            ScheduleRetryOrAbandon(dispatch, ex.Message, DateTimeOffset.UtcNow);
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
         finally
         {
             dispatchLock.Release();
         }
+    }
+
+    internal const int MaxDispatchAttempts = 10;
+
+    internal static TimeSpan ComputeRetryDelay(int attemptCount) => attemptCount switch
+    {
+        <= 0 => TimeSpan.FromMinutes(1),
+        1 => TimeSpan.FromMinutes(2),
+        2 => TimeSpan.FromMinutes(5),
+        3 => TimeSpan.FromMinutes(15),
+        _ => TimeSpan.FromMinutes(30)
+    };
+
+    private static void ScheduleRetryOrAbandon(
+        Domain.Entities.RecordCompletionDispatch dispatch,
+        string error,
+        DateTimeOffset now)
+    {
+        if (dispatch.AttemptCount + 1 >= MaxDispatchAttempts)
+        {
+            dispatch.MarkSkipped($"已达到最大重试次数 ({MaxDispatchAttempts})，停止自动分发：{error}", now);
+            return;
+        }
+
+        dispatch.ScheduleRetry(error, now.Add(ComputeRetryDelay(dispatch.AttemptCount)), now);
     }
 
     private static SemaphoreSlim GetSessionDispatchLock(Guid recordSessionId)

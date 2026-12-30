@@ -104,16 +104,6 @@ public sealed class RecordSessionService
             return null;
         }
 
-        if (IsActiveStatus(session.Status))
-        {
-            await _ffmpegService.TryReconcileInactiveSessionAsync(id, cancellationToken);
-            session = await LoadSessionSnapshotAsync(id, cancellationToken);
-            if (session is null)
-            {
-                return null;
-            }
-        }
-
         var relatedLogs = await _sessionAnalyticsService.ListRelatedLogsAsync(session, cancellationToken);
         var runtimeStates = _ffmpegService.GetTaskRuntimeStates(
             session.RecordTasks.Select(static item => item.Id).ToArray());
@@ -310,9 +300,9 @@ public sealed class RecordSessionService
                 session = sessionSnapshot;
             }
 
-            if (session.RecordTasks.Any(task => RecordService.IsUploadProtected(task.UploadJob?.Status ?? task.Result?.UploadStatus)))
+            if (session.RecordTasks.Any(static task => RecordService.IsUploadProtected(task)))
             {
-                warnings.Add($"Session {session.Id} contains OpenList uploads or cleanup retries and was not deleted.");
+                warnings.Add($"Session {session.Id} contains OpenList uploads or pending remote cleanup and was not deleted.");
                 continue;
             }
 
@@ -362,6 +352,11 @@ public sealed class RecordSessionService
                         allowedOutputRoot,
                         cancellationToken);
                 }
+
+                RecordService.TryDeleteSessionRecoveryDirectories(
+                    session.Id,
+                    session.RecordTasks.SelectMany(static task => new[] { task.Result?.FilePath, task.OutputFilePath }),
+                    allowedOutputRoot);
             }
 
             var relatedLogs = await ListRelatedLogsAsync(session.Id, taskIds, cancellationToken);

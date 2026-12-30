@@ -14,20 +14,40 @@ public sealed class RecoveryController : ControllerBase
 {
     private readonly RecoveryService _recoveryService;
     private readonly OperationJobCoordinator _operationJobCoordinator;
+    private readonly ArtifactGarbageCollectorService _artifactGarbageCollectorService;
 
-    public RecoveryController(RecoveryService recoveryService, OperationJobCoordinator operationJobCoordinator)
+    public RecoveryController(
+        RecoveryService recoveryService,
+        OperationJobCoordinator operationJobCoordinator,
+        ArtifactGarbageCollectorService artifactGarbageCollectorService)
     {
         _recoveryService = recoveryService;
         _operationJobCoordinator = operationJobCoordinator;
+        _artifactGarbageCollectorService = artifactGarbageCollectorService;
     }
 
     [HttpGet]
     public async Task<ActionResult<RecoveryOverviewDto>> Get(CancellationToken cancellationToken) =>
         Ok(await _recoveryService.GetOverviewAsync(cancellationToken));
 
+    [HttpGet("orphan-artifacts")]
+    public async Task<ActionResult<OrphanArtifactScanResultDto>> ScanOrphanArtifacts(CancellationToken cancellationToken) =>
+        Ok(await _artifactGarbageCollectorService.ScanOrphanArtifactsAsync(cancellationToken));
+
+    [HttpPost("orphan-artifacts/cleanup")]
+    public async Task<ActionResult<OrphanArtifactCleanupResultDto>> CleanupOrphanArtifacts(
+        [FromBody] OrphanArtifactCleanupRequest request,
+        CancellationToken cancellationToken) =>
+        Ok(await _artifactGarbageCollectorService.CleanupOrphanArtifactsAsync(request, cancellationToken));
+
     [HttpPost("live-rooms/{id:guid}/retry")]
-    public async Task<ActionResult<RecoveryActionResultDto>> RetryLiveRoom(Guid id, CancellationToken cancellationToken) =>
-        Ok(await _recoveryService.RetryLiveRoomAsync(id, cancellationToken));
+    public async Task<ActionResult<OperationJobDto>> RetryLiveRoom(Guid id, CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.RecoveryRetryLiveRoom,
+            new LiveRoomIdOperationPayload { LiveRoomId = id },
+            concurrencyKey: $"{OperationJobKinds.RecoveryRetryLiveRoom}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     /// <summary>Retries every recoverable live room as a cancellable background operation.</summary>
     [HttpPost("live-rooms/retry-all")]
@@ -67,11 +87,20 @@ public sealed class RecoveryController : ControllerBase
         Ok(await _recoveryService.ListRecordingFailuresAsync(failureKind, skip, take, cancellationToken));
 
     [HttpPost("recording-failures/{taskId:guid}/accept")]
-    public async Task<ActionResult<RecoveryActionResultDto>> AcceptRecordingFailure(
+    public async Task<ActionResult<OperationJobDto>> AcceptRecordingFailure(
         Guid taskId,
         [FromBody] AcceptRecordingArtifactRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _recoveryService.AcceptRecordingArtifactAsync(taskId, request.ConfirmShortArtifact, cancellationToken));
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.RecoveryAcceptArtifact,
+            new RecoveryAcceptArtifactOperationPayload
+            {
+                TaskId = taskId,
+                ConfirmShortArtifact = request.ConfirmShortArtifact
+            },
+            concurrencyKey: $"{OperationJobKinds.RecoveryAcceptArtifact}:{taskId}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     /// <summary>Repairs a failed artifact as a cancellable background operation (ffmpeg remux).</summary>
     [HttpPost("recording-failures/{taskId:guid}/repair")]

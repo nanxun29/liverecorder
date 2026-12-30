@@ -183,42 +183,49 @@ export function RoomSettingsDialog({
     }
 
     setLoading(true)
-    let metadataSavedRoom: LiveRoom | null = null
     try {
-      const { data: metaData } = await apiClient.put<LiveRoom>(`/live-rooms/${room.id}/metadata`, {
-        remark: nullableString(form.remark),
-        isPinned: form.isPinned,
-        alias: nullableString(form.alias),
-        isPriority: form.isPriority,
-        pollingIntervalSecondsOverride: polling.ok ? polling.value : null
-      })
-      metadataSavedRoom = metaData
+      const [metaRes, settingsRes] = await Promise.all([
+        apiClient.put<LiveRoom>(`/live-rooms/${room.id}/metadata`, {
+          remark: nullableString(form.remark),
+          isPinned: form.isPinned,
+          alias: nullableString(form.alias),
+          isPriority: form.isPriority,
+          pollingIntervalSecondsOverride: polling.ok ? polling.value : null
+        }),
+        apiClient.put<LiveRoom>(`/live-rooms/${room.id}/settings`, {
+          preferredQualityOverride: nullableStringFromSelect(form.preferredQualityOverride),
+          outputFormatOverride: nullableNumberFromSelect(form.outputFormatOverride),
+          saveModeOverride: nullableNumberFromSelect(form.saveModeOverride),
+          recordingTemplateOverride: nullableNumberFromSelect(form.recordingTemplateOverride),
+          segmentDurationMinutesOverride: segmentDuration.ok ? segmentDuration.value : null,
+          enableAutoReconnectOverride: parseNullableBoolean(form.enableAutoReconnectOverride),
+          reconnectDelayMaxSecondsOverride: reconnectDelay.ok ? reconnectDelay.value : null,
+          readWriteTimeoutMillisecondsOverride: rwTimeoutMicroseconds,
+          enableDanmakuRecordingOverride: parseNullableBoolean(form.enableDanmakuRecordingOverride),
+          danmakuIncludeNonChatEventsOverride: parseNullableBoolean(form.danmakuIncludeNonChatEventsOverride),
+          danmakuMinPollIntervalMillisecondsOverride: danmakuPoll.ok ? danmakuPoll.value : null,
+          danmakuRetryDelayMaxSecondsOverride: danmakuRetry.ok ? danmakuRetry.value : null
+        })
+      ])
 
-      const { data } = await apiClient.put<LiveRoom>(`/live-rooms/${room.id}/settings`, {
-        preferredQualityOverride: nullableStringFromSelect(form.preferredQualityOverride),
-        outputFormatOverride: nullableNumberFromSelect(form.outputFormatOverride),
-        saveModeOverride: nullableNumberFromSelect(form.saveModeOverride),
-        recordingTemplateOverride: nullableNumberFromSelect(form.recordingTemplateOverride),
-        segmentDurationMinutesOverride: segmentDuration.ok ? segmentDuration.value : null,
-        enableAutoReconnectOverride: parseNullableBoolean(form.enableAutoReconnectOverride),
-        reconnectDelayMaxSecondsOverride: reconnectDelay.ok ? reconnectDelay.value : null,
-        readWriteTimeoutMillisecondsOverride: rwTimeoutMicroseconds,
-        enableDanmakuRecordingOverride: parseNullableBoolean(form.enableDanmakuRecordingOverride),
-        danmakuIncludeNonChatEventsOverride: parseNullableBoolean(form.danmakuIncludeNonChatEventsOverride),
-        danmakuMinPollIntervalMillisecondsOverride: danmakuPoll.ok ? danmakuPoll.value : null,
-        danmakuRetryDelayMaxSecondsOverride: danmakuRetry.ok ? danmakuRetry.value : null
-      })
+      const merged: LiveRoom = {
+        ...settingsRes.data,
+        remark: metaRes.data.remark,
+        isPinned: metaRes.data.isPinned,
+        alias: metaRes.data.alias,
+        isPriority: metaRes.data.isPriority,
+        pollingIntervalSecondsOverride: metaRes.data.pollingIntervalSecondsOverride,
+        updatedAt:
+          metaRes.data.updatedAt > settingsRes.data.updatedAt
+            ? metaRes.data.updatedAt
+            : settingsRes.data.updatedAt
+      }
 
-      onSaved(data)
+      onSaved(merged)
       toast.success('直播间配置已保存')
       onOpenChange(false)
     } catch (error) {
-      if (metadataSavedRoom) {
-        onSaved(metadataSavedRoom)
-        toast.error(roomError(error, '基础信息已保存，但录制覆盖保存失败，请重试'))
-      } else {
-        toast.error(roomError(error, '保存直播间配置失败，请稍后重试'))
-      }
+      toast.error(roomError(error, '保存直播间配置失败，请稍后重试'))
     } finally {
       setLoading(false)
     }

@@ -395,67 +395,71 @@ public sealed class EventScriptService : IEventScriptService
 
         ScriptExecutionOutcome outcome;
         SystemLogLevel outcomeLevel;
+        string? customLogOutput;
         try
         {
-            process.Start();
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 3600)));
-            await process.WaitForExitAsync(timeoutCts.Token);
+            try
+            {
+                process.Start();
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 3600)));
+                await process.WaitForExitAsync(timeoutCts.Token);
 
-            outcome = new ScriptExecutionOutcome(
-                process.ExitCode == 0,
-                process.ExitCode == 0
-                    ? $"Event script completed for {eventName}."
-                    : $"Event script exited with code {process.ExitCode} for {eventName}.",
-                execution.Detail,
-                null,
-                execution.Detail,
-                process.ExitCode == 0 ? ScriptFailureKind.None : ScriptFailureKind.ExitCode);
-            outcomeLevel = process.ExitCode == 0 ? SystemLogLevel.Info : SystemLogLevel.Warning;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            TryKill(process);
-            TryDeleteFile(scriptLogPath);
-            throw;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            TryKill(process);
-            outcome = new ScriptExecutionOutcome(
-                false,
-                $"Event script timed out for {eventName}.",
-                execution.Detail,
-                null,
-                execution.Detail,
-                ScriptFailureKind.Timeout);
-            outcomeLevel = SystemLogLevel.Warning;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Event script failed for {EventName}", eventName);
-            outcome = new ScriptExecutionOutcome(
-                false,
-                $"Event script failed for {eventName}.",
-                ex.ToString(),
-                null,
-                execution.Detail,
-                ScriptFailureKind.Exception);
-            outcomeLevel = SystemLogLevel.Warning;
+                outcome = new ScriptExecutionOutcome(
+                    process.ExitCode == 0,
+                    process.ExitCode == 0
+                        ? $"Event script completed for {eventName}."
+                        : $"Event script exited with code {process.ExitCode} for {eventName}.",
+                    execution.Detail,
+                    null,
+                    execution.Detail,
+                    process.ExitCode == 0 ? ScriptFailureKind.None : ScriptFailureKind.ExitCode);
+                outcomeLevel = process.ExitCode == 0 ? SystemLogLevel.Info : SystemLogLevel.Warning;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                TryKill(process);
+                try { process.WaitForExit(2000); } catch { }
+                throw;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                TryKill(process);
+                try { process.WaitForExit(2000); } catch { }
+                outcome = new ScriptExecutionOutcome(
+                    false,
+                    $"Event script timed out for {eventName}.",
+                    execution.Detail,
+                    null,
+                    execution.Detail,
+                    ScriptFailureKind.Timeout);
+                outcomeLevel = SystemLogLevel.Warning;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Event script failed for {EventName}", eventName);
+                outcome = new ScriptExecutionOutcome(
+                    false,
+                    $"Event script failed for {eventName}.",
+                    ex.ToString(),
+                    null,
+                    execution.Detail,
+                    ScriptFailureKind.Exception);
+                outcomeLevel = SystemLogLevel.Warning;
+            }
+
+            customLogOutput = await TryWriteCustomLogOutputAsync(
+                eventName,
+                logCategory,
+                scriptLogPath,
+                liveRoomId,
+                recordSessionId,
+                recordTaskId);
         }
         finally
         {
-            // Any script-provided text is persisted and surfaced separately from the execution outcome.
+            TryDeleteFile(scriptLogPath);
         }
-
-        var customLogOutput = await TryWriteCustomLogOutputAsync(
-            eventName,
-            logCategory,
-            scriptLogPath,
-            liveRoomId,
-            recordSessionId,
-            recordTaskId);
-        TryDeleteFile(scriptLogPath);
 
         outcome = outcome with { CustomLogOutput = customLogOutput };
         await WriteOutcomeLogAsync(

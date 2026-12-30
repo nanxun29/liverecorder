@@ -24,6 +24,7 @@ import apiClient, {
 import { getOperationJobTitle, isTerminalStatus, type OperationJob } from '@/api/operations'
 import { markBackendAvailable, markBackendUnavailable } from '@/lib/backend-status'
 import { formatDate, formatDurationSeconds as formatDuration, formatFileSize } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 import { useOperationsStore } from '@/stores/operations-store'
 import { useIsMobile } from '@/hooks/use-mobile'
 import type {
@@ -96,8 +97,6 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table'
-
-const CLEANUP_STORAGE_KEY = 'live-recorder-record-tasks-cleanup-operation-id'
 
 type DeleteMode =
   | 'tasks'
@@ -208,7 +207,6 @@ export function RecordTasksPage() {
 
   const activeRequestRef = useRef<AbortController | null>(null)
   const requestSerialRef = useRef(0)
-  const cleanupTimerRef = useRef<number | null>(null)
   const searchTimerRef = useRef<number | null>(null)
   const eventSourceRef = useRef<EventSource | null>(null)
   const stateRef = useRef({ sessionSearch, sessionState, currentPage, pageSize })
@@ -378,7 +376,10 @@ export function RecordTasksPage() {
       return
     }
     if (document.visibilityState !== 'visible') return
-    const token = localStorage.getItem('live-recorder-token')
+    const token =
+      useAuthStore.getState().token ||
+      localStorage.getItem('live-recorder-token') ||
+      sessionStorage.getItem('live-recorder-token')
     if (!token) {
       setRealtimeError('未检测到登录凭证，实时更新未启用。')
       return
@@ -408,57 +409,28 @@ export function RecordTasksPage() {
     }
   }, [closeRealtimeUpdates, loadSessions])
 
-  // cleanup operation tracking
-  const stopCleanupPolling = useCallback(() => {
-    if (cleanupTimerRef.current !== null) window.clearTimeout(cleanupTimerRef.current)
-    cleanupTimerRef.current = null
-  }, [])
-
-  const refreshCleanupOperation = useCallback(
-    async (operationId: string, options?: { silent?: boolean }) => {
-      try {
-        const { data } = await apiClient.get<CleanupOperation>(`/cleanup-operations/${operationId}`)
-        if (!mountedRef.current) return
-        setCleanupOperation(data)
-        sessionStorage.setItem(CLEANUP_STORAGE_KEY, data.id)
-        if (data.status === 'queued' || data.status === 'running') {
-          stopCleanupPolling()
-          cleanupTimerRef.current = window.setTimeout(() => {
-            void refreshCleanupOperation(operationId, { silent: true })
-          }, 2000)
-          return
-        }
-        stopCleanupPolling()
-        await loadSessions({ resetPanels: false, resetSelection: false })
-      } catch (error) {
-        stopCleanupPolling()
-        if (!options?.silent) {
-          toast.error(getApiErrorMessage(error, '清理任务状态加载失败，请稍后重试'))
-        }
-      }
-    },
-    [loadSessions, stopCleanupPolling]
-  )
-
   const startCleanupTracking = useCallback(
     (operation: CleanupOperation) => {
-      setCleanupOperation(operation)
-      sessionStorage.setItem(CLEANUP_STORAGE_KEY, operation.id)
-      stopCleanupPolling()
-      if (operation.status === 'queued' || operation.status === 'running') {
-        cleanupTimerRef.current = window.setTimeout(() => {
-          void refreshCleanupOperation(operation.id, { silent: true })
-        }, 2000)
+      useOperationsStore.getState().trackCleanup(operation, (settled) => {
+        if (mountedRef.current) {
+          setCleanupOperation(settled)
+        }
+        void loadSessions({ background: true, resetPanels: false, resetSelection: false })
+      })
+      if (
+        operation.status === 'completed' ||
+        operation.status === 'failed' ||
+        operation.status === 'cancelled'
+      ) {
+        setCleanupOperation(operation)
+      } else {
+        setCleanupOperation(null)
       }
     },
-    [refreshCleanupOperation, stopCleanupPolling]
+    [loadSessions]
   )
 
   useEffect(() => {
-    const storedId = sessionStorage.getItem(CLEANUP_STORAGE_KEY)
-    if (storedId) {
-      void refreshCleanupOperation(storedId, { silent: true })
-    }
     void useOperationsStore.getState().resumeTracked()
     connectRealtimeUpdates()
 
@@ -478,7 +450,6 @@ export function RecordTasksPage() {
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility)
       closeRealtimeUpdates()
-      stopCleanupPolling()
       activeRequestRef.current?.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -524,15 +495,26 @@ export function RecordTasksPage() {
   }
 
   const stopSession = async (session: RecordSession) => {
+    const previousStatus = session.status
     setStoppingSessionId(session.id)
+    setSessions((prev) =>
+      prev.map((item) => (item.id === session.id ? { ...item, status: 3 } : item))
+    )
+    setSheetSession((prev) => (prev && prev.id === session.id ? { ...prev, status: 3 } : prev))
     try {
       await apiClient.post(`/record-sessions/${session.id}/stop`)
       toast.success('已发送停止会话请求')
-      await loadSessions({ resetPanels: false, resetSelection: false })
+      void loadSessions({ background: true, resetPanels: false, resetSelection: false })
     } catch (error) {
+      setSessions((prev) =>
+        prev.map((item) => (item.id === session.id ? { ...item, status: previousStatus } : item))
+      )
+      setSheetSession((prev) =>
+        prev && prev.id === session.id ? { ...prev, status: previousStatus } : prev
+      )
       toast.error(getApiErrorMessage(error, '停止会话失败，请稍后重试'))
     } finally {
-      setStoppingSessionId(null)
+      setStoppingSessionId((prev) => (prev === session.id ? null : prev))
     }
   }
 
@@ -582,19 +564,14 @@ export function RecordTasksPage() {
   }
 
   const cancelCleanupOperation = async (id: string) => {
-    try {
-      const { data } = await apiClient.post<CleanupOperation>(`/cleanup-operations/${id}/cancel`)
-      setCleanupOperation(data)
-      toast.info('已发送取消请求，清理任务会在当前批次结束时停止')
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '取消失败，请稍后重试'))
-    }
+    await useOperationsStore.getState().cancelCleanup(id)
   }
 
   const clearTrackedCleanupOperation = () => {
+    if (cleanupOperation) {
+      useOperationsStore.getState().dismissCleanup(cleanupOperation.id)
+    }
     setCleanupOperation(null)
-    sessionStorage.removeItem(CLEANUP_STORAGE_KEY)
-    stopCleanupPolling()
   }
 
   // selection
@@ -793,7 +770,7 @@ export function RecordTasksPage() {
         await loadSessions({ resetPanels: false, resetSelection: false })
         return
       }
-      toast.success('后台清理任务已创建，页面会自动轮询进度')
+      toast.success('后台清理任务已提交，可在顶部进度栏查看或取消')
     } catch (error) {
       toast.error(getApiErrorMessage(error, '删除操作提交失败，请稍后重试'))
     } finally {
@@ -1743,7 +1720,7 @@ export function RecordTasksPage() {
       <ConfirmDialog
         open={Boolean(stopConfirmSession)}
         onOpenChange={(open) => {
-          if (!open && !stoppingSessionId) setStopConfirmSession(null)
+          if (!open) setStopConfirmSession(null)
         }}
         title='停止录制会话'
         desc={
@@ -1754,11 +1731,11 @@ export function RecordTasksPage() {
         confirmText='确认停止'
         cancelBtnText='取消'
         destructive
-        isLoading={Boolean(stopConfirmSession && stoppingSessionId === stopConfirmSession.id)}
-        handleConfirm={async () => {
+        handleConfirm={() => {
           if (!stopConfirmSession) return
-          await stopSession(stopConfirmSession)
+          const target = stopConfirmSession
           setStopConfirmSession(null)
+          void stopSession(target)
         }}
         className='sm:max-w-md'
       />

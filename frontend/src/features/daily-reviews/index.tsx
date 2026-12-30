@@ -161,10 +161,13 @@ export function DailyReviewsPage() {
         utcOffsetMinutes: getLocalUtcOffsetMinutes(),
         channels
       }
-      await submitJob('/reports/daily/push', payload, {
+      const job = await submitJob('/reports/daily/push', payload, {
         successMessage: '日报推送已提交，可在顶部进度栏查看或取消',
-        onSettled: (job) => {
-          const result = job.result as
+        onSettled: (settledJob) => {
+          if (settledJob.status !== 'succeeded') {
+            return
+          }
+          const result = settledJob.result as
             | { results?: Array<{ channel: string; success: boolean; message: string }> }
             | undefined
           const results = result?.results ?? []
@@ -172,19 +175,21 @@ export function DailyReviewsPage() {
             return
           }
 
-          const summary = results.map((item) => `${item.channel}: ${item.message}`).join(' | ')
           const successCount = results.filter((item) => item.success).length
-          if (successCount === results.length) {
-            toast.success(summary)
-          } else if (successCount > 0) {
-            toast.warning(summary)
-          } else {
-            toast.error(summary)
+          if (successCount < results.length) {
+            const summary = results.map((item) => `${item.channel}: ${item.message}`).join(' | ')
+            if (successCount > 0) {
+              toast.warning(summary)
+            } else {
+              toast.error(summary)
+            }
           }
         }
       })
 
-      setPushDialogVisible(false)
+      if (job) {
+        setPushDialogVisible(false)
+      }
     } finally {
       setPushing(false)
     }

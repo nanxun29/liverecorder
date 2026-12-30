@@ -79,8 +79,6 @@ public sealed class RecordService
 
     public async Task<IReadOnlyList<RecordTaskDto>> ListAsync(Guid? liveRoomId = null, CancellationToken cancellationToken = default)
     {
-        await ReconcileActiveSessionsAsync(liveRoomId, cancellationToken);
-
         var tasks = await _recordTaskRepository.ListAsync(liveRoomId, cancellationToken);
         var runtimeStates = _ffmpegService.GetTaskRuntimeStates(tasks.Select(static item => item.Id).ToArray());
         return tasks
@@ -97,16 +95,6 @@ public sealed class RecordService
         if (recordTask is null)
         {
             return null;
-        }
-
-        if (recordTask.RecordSessionId != Guid.Empty)
-        {
-            await _ffmpegService.TryReconcileInactiveSessionAsync(recordTask.RecordSessionId, cancellationToken);
-            recordTask = await _recordTaskRepository.GetByIdAsync(id, cancellationToken);
-            if (recordTask is null)
-            {
-                return null;
-            }
         }
 
         var recordResult = await _recordResultRepository.GetByTaskIdAsync(id, cancellationToken);
@@ -474,7 +462,7 @@ public sealed class RecordService
                 continue;
             }
 
-            if (IsUploadProtected(recordTask.UploadJob?.Status ?? recordTask.Result?.UploadStatus))
+            if (IsUploadProtected(recordTask))
             {
                 warnings.Add($"Task {recordTask.Id} is waiting for OpenList upload or cleanup and cannot be deleted.");
                 processedCount++;
@@ -1238,6 +1226,10 @@ public sealed class RecordService
         return sanitized.Length <= 96 ? sanitized : sanitized[..96].Trim();
     }
 
+    internal static bool IsUploadProtected(RecordTask recordTask) =>
+        IsUploadProtected(recordTask.UploadJob?.Status ?? recordTask.Result?.UploadStatus) ||
+        recordTask.UploadJob?.HasPendingRemoteCleanup == true;
+
     internal static void TryDeleteRecordOutput(
         RecordTask recordTask,
         List<string> warnings,
@@ -1246,19 +1238,61 @@ public sealed class RecordService
         string? allowedOutputRoot = null,
         CancellationToken cancellationToken = default)
     {
-        var outputPath = recordTask.Result?.FilePath ?? recordTask.OutputFilePath;
-        if (!string.IsNullOrWhiteSpace(outputPath))
+        var videoPaths = new List<string>();
+        if (!string.IsNullOrWhiteSpace(recordTask.Result?.FilePath))
         {
-            TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}", allowedOutputRoot, cancellationToken);
-            TryDeleteIntermediateRecordingArtifacts(outputPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id, allowedOutputRoot, cancellationToken);
+            videoPaths.Add(recordTask.Result.FilePath);
         }
 
-        var danmakuPath = recordTask.Result?.DanmakuFilePath;
-        if (!string.IsNullOrWhiteSpace(danmakuPath))
+        if (!string.IsNullOrWhiteSpace(recordTask.OutputFilePath) &&
+            !videoPaths.Contains(recordTask.OutputFilePath, StringComparer.OrdinalIgnoreCase))
+        {
+            videoPaths.Add(recordTask.OutputFilePath);
+        }
+
+        foreach (var videoPath in videoPaths)
+        {
+            TryDeletePath(videoPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}", allowedOutputRoot, cancellationToken);
+            TryDeleteIntermediateRecordingArtifacts(videoPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id, allowedOutputRoot, cancellationToken);
+            TryDeleteThumbnailQuietly(videoPath, allowedOutputRoot);
+        }
+
+        var danmakuCandidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(recordTask.Result?.DanmakuFilePath))
+        {
+            danmakuCandidates.Add(recordTask.Result.DanmakuFilePath);
+        }
+
+        foreach (var videoPath in videoPaths)
+        {
+            var guessedXml = Path.ChangeExtension(videoPath, ".xml");
+            if (!string.IsNullOrWhiteSpace(guessedXml) &&
+                !danmakuCandidates.Contains(guessedXml, StringComparer.OrdinalIgnoreCase) &&
+                File.Exists(NormalizeAbsoluteOrBasePath(guessedXml)))
+            {
+                danmakuCandidates.Add(guessedXml);
+            }
+        }
+
+        foreach (var danmakuPath in danmakuCandidates)
         {
             TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}", allowedOutputRoot, cancellationToken);
         }
+
+        if (!string.IsNullOrWhiteSpace(allowedOutputRoot))
+        {
+            foreach (var deletedPath in videoPaths.Concat(danmakuCandidates))
+            {
+                var abs = NormalizeAbsoluteOrBasePath(deletedPath);
+                TryPruneEmptyDirectories(Path.GetDirectoryName(abs), allowedOutputRoot);
+            }
+        }
     }
+
+    private static string NormalizeAbsoluteOrBasePath(string path) =>
+        Path.IsPathRooted(path)
+            ? Path.GetFullPath(path)
+            : Path.GetFullPath(path, AppContext.BaseDirectory);
 
     private static void TryDeleteIntermediateRecordingArtifacts(
         string finalOutputPath,
@@ -1269,22 +1303,46 @@ public sealed class RecordService
         string? allowedOutputRoot = null,
         CancellationToken cancellationToken = default)
     {
-        if (outputFormat != RecordOutputFormat.Mp4)
+        var absoluteFinalPath = NormalizeAbsoluteOrBasePath(finalOutputPath);
+        var dir = Path.GetDirectoryName(absoluteFinalPath) ?? string.Empty;
+        var stem = Path.GetFileNameWithoutExtension(absoluteFinalPath);
+        var fileName = Path.GetFileName(absoluteFinalPath);
+        var manifestPath = $"{absoluteFinalPath}.segments.json";
+
+        var intermediateCandidates = new List<string>
         {
-            return;
+            Path.Combine(dir, $"{stem}.remux.mp4"),
+            Path.Combine(dir, $".{fileName}.{recordTaskId:N}.ffconcat"),
+            $"{absoluteFinalPath}.repairing"
+        };
+
+        if (outputFormat == RecordOutputFormat.Mp4)
+        {
+            intermediateCandidates.Add(Path.ChangeExtension(absoluteFinalPath, ".ts"));
+            intermediateCandidates.Add(Path.Combine(dir, $"{stem}.recording.ts"));
         }
 
-        var absoluteFinalPath = Path.IsPathRooted(finalOutputPath)
-            ? Path.GetFullPath(finalOutputPath)
-            : Path.GetFullPath(finalOutputPath, AppContext.BaseDirectory);
-
-        var intermediateCandidates = new[]
+        if (File.Exists(manifestPath))
         {
-            Path.ChangeExtension(absoluteFinalPath, ".ts"),
-            Path.Combine(
-                Path.GetDirectoryName(absoluteFinalPath) ?? string.Empty,
-                $"{Path.GetFileNameWithoutExtension(absoluteFinalPath)}.recording.ts")
-        };
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifestPath));
+                if (doc.RootElement.TryGetProperty("SegmentPaths", out var segs) && segs.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var el in segs.EnumerateArray())
+                    {
+                        var segPath = el.GetString();
+                        if (!string.IsNullOrWhiteSpace(segPath))
+                        {
+                            intermediateCandidates.Add(segPath);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            intermediateCandidates.Add(manifestPath);
+        }
 
         foreach (var candidate in intermediateCandidates
                      .Where(static path => !string.IsNullOrWhiteSpace(path))
@@ -1296,6 +1354,115 @@ public sealed class RecordService
             }
 
             TryDeletePath(candidate, warnings, deletedFilePaths, $"intermediate output for task {recordTaskId}", allowedOutputRoot, cancellationToken);
+        }
+    }
+
+    private static void TryDeleteThumbnailQuietly(string videoPath, string? allowedOutputRoot)
+    {
+        if (string.IsNullOrWhiteSpace(allowedOutputRoot)) return;
+        try
+        {
+            var root = NormalizeAbsoluteOrBasePath(allowedOutputRoot);
+            var absVideo = NormalizeAbsoluteOrBasePath(videoPath);
+            var rel = Path.GetRelativePath(root, absVideo);
+            if (rel.StartsWith("..", StringComparison.Ordinal)) return;
+            var safe = rel.Replace('\\', '/').TrimStart('/').Replace('/', '_');
+            var thumb = Path.Combine(root, ".thumbnails", $"{safe}.jpg");
+            if (File.Exists(thumb))
+            {
+                File.Delete(thumb);
+            }
+        }
+        catch { }
+    }
+
+    internal static void TryPruneEmptyDirectories(string? directoryPath, string allowedOutputRoot)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath) || string.IsNullOrWhiteSpace(allowedOutputRoot)) return;
+        try
+        {
+            var root = NormalizeAbsoluteOrBasePath(allowedOutputRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var current = Path.GetFullPath(directoryPath);
+            while (!string.IsNullOrWhiteSpace(current))
+            {
+                var trimmed = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase) ||
+                    !trimmed.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                if (!Directory.Exists(trimmed) || Directory.EnumerateFileSystemEntries(trimmed).Any())
+                {
+                    break;
+                }
+
+                Directory.Delete(trimmed, recursive: false);
+                current = Path.GetDirectoryName(trimmed);
+            }
+        }
+        catch { }
+    }
+
+    internal static void TryDeleteSessionRecoveryDirectories(
+        Guid sessionId,
+        IEnumerable<string?> hintFilePaths,
+        string? allowedOutputRoot = null)
+    {
+        var sessionKey = sessionId.ToString("N");
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in hintFilePaths)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            string? dir;
+            try
+            {
+                dir = Path.GetDirectoryName(NormalizeAbsoluteOrBasePath(path));
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(dir) || !seenDirs.Add(dir))
+            {
+                continue;
+            }
+
+            try
+            {
+                var recoveryParent = Path.Combine(dir, ".liverecorder-recovery");
+                var sessionRecoveryDir = Path.Combine(recoveryParent, sessionKey);
+                if (!Directory.Exists(sessionRecoveryDir) || IsUnsafeDeletionTarget(sessionRecoveryDir, allowedOutputRoot))
+                {
+                    continue;
+                }
+
+                var dirInfo = new DirectoryInfo(sessionRecoveryDir);
+                if (dirInfo.LinkTarget is not null)
+                {
+                    continue;
+                }
+
+                Directory.Delete(sessionRecoveryDir, recursive: true);
+                if (!string.IsNullOrWhiteSpace(allowedOutputRoot))
+                {
+                    TryPruneEmptyDirectories(recoveryParent, allowedOutputRoot);
+                }
+                else if (Directory.Exists(recoveryParent) && !Directory.EnumerateFileSystemEntries(recoveryParent).Any())
+                {
+                    Directory.Delete(recoveryParent, recursive: false);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of merge backup directory.
+            }
         }
     }
 

@@ -107,7 +107,8 @@ public sealed class RecordUploadJob
         string? targetDanmakuPath,
         long? danmakuSizeBytes,
         bool deleteLocalFilesAfterUpload,
-        DateTimeOffset requestedAt)
+        DateTimeOffset requestedAt,
+        bool preserveCompletedVideo = false)
     {
         ProviderEndpoint = NormalizeRequired(providerEndpoint);
         SourceVideoPath = NormalizeRequired(sourceVideoPath);
@@ -118,9 +119,13 @@ public sealed class RecordUploadJob
         DanmakuSizeBytes = danmakuSizeBytes.HasValue ? Math.Max(0, danmakuSizeBytes.Value) : null;
         DeleteLocalFilesAfterUpload = deleteLocalFilesAfterUpload;
         Status = RecordArtifactUploadStatus.Queued;
-        CurrentArtifact = RecordUploadArtifactStage.Video;
+        CurrentArtifact = preserveCompletedVideo && SourceDanmakuPath is not null
+            ? RecordUploadArtifactStage.Danmaku
+            : RecordUploadArtifactStage.Video;
         AttemptCount = 0;
-        ProgressPercent = 0;
+        ProgressPercent = preserveCompletedVideo && SourceDanmakuPath is not null
+            ? CalculateCompletedVideoProgress()
+            : 0;
         ExternalTaskId = null;
         ExternalTaskType = null;
         ExternalTaskStartedAt = null;
@@ -133,6 +138,17 @@ public sealed class RecordUploadJob
         StartedAt = null;
         CompletedAt = null;
         UpdatedAt = requestedAt;
+    }
+
+    public void SyncDeleteLocalFilesAfterUpload(bool deleteLocalFilesAfterUpload, DateTimeOffset updatedAt)
+    {
+        if (DeleteLocalFilesAfterUpload == deleteLocalFilesAfterUpload)
+        {
+            return;
+        }
+
+        DeleteLocalFilesAfterUpload = deleteLocalFilesAfterUpload;
+        UpdatedAt = updatedAt;
     }
 
     public bool HasArtifactDrift(

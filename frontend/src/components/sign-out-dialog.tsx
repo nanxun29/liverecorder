@@ -1,4 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
+import apiClient from '@/api/client'
 import { useAuthStore } from '@/stores/auth-store'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 
@@ -10,9 +11,19 @@ interface SignOutDialogProps {
 export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
   const navigate = useNavigate()
 
-  const handleSignOut = async () => {
-    await useAuthStore.getState().logout()
-    navigate({ to: '/login', replace: true })
+  const handleSignOut = () => {
+    const token = useAuthStore.getState().token
+    onOpenChange(false)
+    if (token) {
+      void apiClient
+        .post('/auth/logout', undefined, {
+          timeout: 3000,
+          headers: { Authorization: `Bearer ${token}` }
+        })
+        .catch(() => {})
+    }
+    useAuthStore.getState().clearSession()
+    void navigate({ to: '/login', replace: true })
   }
 
   return (

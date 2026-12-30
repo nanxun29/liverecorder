@@ -225,13 +225,15 @@ public sealed class RecordUploadService
             var remoteVideoPath = recordResult.RemoteVideoPath;
             var remoteDanmakuPath = recordResult.RemoteDanmakuPath;
 
-            if (hasVideoArtifact)
+            if (hasVideoArtifact && string.IsNullOrWhiteSpace(remoteVideoPath))
             {
                 var relativeVideoPath = BuildRelativeRemotePath(settings.OutputRoot, absoluteVideoPath!);
                 remoteVideoPath = await uploader.UploadFileAsync(absoluteVideoPath!, relativeVideoPath, cancellationToken);
+                recordResult.MarkRemoteVideoUploaded(remoteVideoPath, DateTimeOffset.UtcNow);
+                await _dbContext.SaveChangesAsync(CancellationToken.None);
             }
 
-            if (hasDanmakuArtifact)
+            if (hasDanmakuArtifact && string.IsNullOrWhiteSpace(remoteDanmakuPath))
             {
                 var relativeDanmakuPath = BuildRelativeRemotePath(settings.OutputRoot, absoluteDanmakuPath!);
                 remoteDanmakuPath = await uploader.UploadFileAsync(absoluteDanmakuPath!, relativeDanmakuPath, cancellationToken);
@@ -243,7 +245,13 @@ public sealed class RecordUploadService
             {
                 try
                 {
-                    deletedLocalFiles = TryDeleteUploadedArtifacts(absoluteVideoPath, hasVideoArtifact, absoluteDanmakuPath, hasDanmakuArtifact, cancellationToken);
+                    deletedLocalFiles = TryDeleteUploadedArtifacts(
+                        settings.OutputRoot,
+                        absoluteVideoPath,
+                        hasVideoArtifact,
+                        absoluteDanmakuPath,
+                        hasDanmakuArtifact,
+                        cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -340,6 +348,7 @@ public sealed class RecordUploadService
     }
 
     private static bool TryDeleteUploadedArtifacts(
+        string outputRoot,
         string? absoluteVideoPath,
         bool hasVideoArtifact,
         string? absoluteDanmakuPath,
@@ -347,12 +356,15 @@ public sealed class RecordUploadService
         CancellationToken cancellationToken = default)
     {
         var deletedAny = false;
+        var absoluteOutputRoot = Path.GetFullPath(outputRoot, AppContext.BaseDirectory);
 
         if (hasVideoArtifact && !string.IsNullOrWhiteSpace(absoluteVideoPath) && File.Exists(absoluteVideoPath))
         {
             cancellationToken.ThrowIfCancellationRequested();
             File.Delete(absoluteVideoPath);
             deletedAny = true;
+            TryDeleteThumbnailForVideo(absoluteOutputRoot, absoluteVideoPath);
+            TryPruneEmptyParentDirectories(Path.GetDirectoryName(absoluteVideoPath), absoluteOutputRoot);
         }
 
         if (hasDanmakuArtifact && !string.IsNullOrWhiteSpace(absoluteDanmakuPath) && File.Exists(absoluteDanmakuPath))
@@ -360,9 +372,58 @@ public sealed class RecordUploadService
             cancellationToken.ThrowIfCancellationRequested();
             File.Delete(absoluteDanmakuPath);
             deletedAny = true;
+            TryPruneEmptyParentDirectories(Path.GetDirectoryName(absoluteDanmakuPath), absoluteOutputRoot);
         }
 
         return deletedAny;
+    }
+
+    internal static void TryDeleteThumbnailForVideo(string absoluteOutputRoot, string absoluteVideoPath)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(absoluteOutputRoot, absoluteVideoPath);
+            if (relative.StartsWith("..", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var safe = relative.Replace('\\', '/').TrimStart('/').Replace('/', '_');
+            var thumbPath = Path.Combine(absoluteOutputRoot, ".thumbnails", $"{safe}.jpg");
+            if (File.Exists(thumbPath))
+            {
+                File.Delete(thumbPath);
+            }
+        }
+        catch { }
+    }
+
+    internal static void TryPruneEmptyParentDirectories(string? directoryPath, string absoluteOutputRoot)
+    {
+        try
+        {
+            var normalizedRoot = Path.GetFullPath(absoluteOutputRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var current = string.IsNullOrWhiteSpace(directoryPath) ? null : Path.GetFullPath(directoryPath);
+            while (!string.IsNullOrWhiteSpace(current))
+            {
+                var trimmed = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(trimmed, normalizedRoot, StringComparison.OrdinalIgnoreCase) ||
+                    !trimmed.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                if (!Directory.Exists(trimmed) || Directory.EnumerateFileSystemEntries(trimmed).Any())
+                {
+                    break;
+                }
+
+                Directory.Delete(trimmed, recursive: false);
+                current = Path.GetDirectoryName(trimmed);
+            }
+        }
+        catch { }
     }
 
     private static string BuildRelativeRemotePath(string outputRoot, string absolutePath)
@@ -465,22 +526,49 @@ internal sealed class WebDavRecordArtifactUploader : IRecordArtifactUploader
         var authHeader = BuildBasicAuthorization(_settings.Username, _settings.Password);
         await EnsureCollectionsAsync(client, endpointUri, remotePath, authHeader, token);
 
-        using var request = new HttpRequestMessage(HttpMethod.Put, fileUri);
-        if (!string.IsNullOrWhiteSpace(authHeader))
+        try
         {
-            request.Headers.TryAddWithoutValidation("Authorization", authHeader);
-        }
+            using var request = new HttpRequestMessage(HttpMethod.Put, fileUri);
+            if (!string.IsNullOrWhiteSpace(authHeader))
+            {
+                request.Headers.TryAddWithoutValidation("Authorization", authHeader);
+            }
 
-        await using var fileStream = File.OpenRead(localPath);
-        request.Content = new StreamContent(fileStream);
-        using var response = await client.SendAsync(request, token);
-        if (response.StatusCode is not HttpStatusCode.Created and not HttpStatusCode.NoContent and not HttpStatusCode.OK)
+            await using var fileStream = File.OpenRead(localPath);
+            request.Content = new StreamContent(fileStream);
+            using var response = await client.SendAsync(request, token);
+            if (response.StatusCode is not HttpStatusCode.Created and not HttpStatusCode.NoContent and not HttpStatusCode.OK)
+            {
+                var errorBody = await response.Content.ReadAsStringAsync(token);
+                throw new InvalidOperationException($"WebDAV upload failed with status {(int)response.StatusCode}: {errorBody}");
+            }
+
+            return fileUri.ToString();
+        }
+        catch
         {
-            var errorBody = await response.Content.ReadAsStringAsync(token);
-            throw new InvalidOperationException($"WebDAV upload failed with status {(int)response.StatusCode}: {errorBody}");
+            await TryDeletePartialRemoteFileAsync(client, fileUri, authHeader);
+            throw;
         }
+    }
 
-        return fileUri.ToString();
+    private static async Task TryDeletePartialRemoteFileAsync(HttpClient client, Uri fileUri, string? authHeader)
+    {
+        try
+        {
+            using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var deleteRequest = new HttpRequestMessage(HttpMethod.Delete, fileUri);
+            if (!string.IsNullOrWhiteSpace(authHeader))
+            {
+                deleteRequest.Headers.TryAddWithoutValidation("Authorization", authHeader);
+            }
+
+            using var _ = await client.SendAsync(deleteRequest, cleanupCts.Token);
+        }
+        catch
+        {
+            // Best-effort cleanup of partially uploaded WebDAV file.
+        }
     }
 
     private static async Task EnsureCollectionsAsync(

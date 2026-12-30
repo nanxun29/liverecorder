@@ -1,10 +1,13 @@
 using LiveRecorder.Application.Abstractions.Settings;
 using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Common;
+using LiveRecorder.Application.Models.Auth;
 using LiveRecorder.Application.Models.Cleanup;
+using LiveRecorder.Application.Models.Operations;
 using LiveRecorder.Application.Abstractions.Scripting;
 using LiveRecorder.Application.Models.Settings;
 using LiveRecorder.Infrastructure.Services;
+using LiveRecorder.Infrastructure.Services.Operations;
 using Microsoft.AspNetCore.Mvc;
 using System.Text;
 using System.Text.Json;
@@ -22,6 +25,7 @@ public sealed class SettingsController : ControllerBase
     private readonly IWebhookNotificationService _webhookNotificationService;
     private readonly RetentionCleanupService _retentionCleanupService;
     private readonly IOpenListClient _openListClient;
+    private readonly OperationJobCoordinator _operationJobCoordinator;
 
     public SettingsController(
         ISystemSettingsService systemSettingsService,
@@ -29,7 +33,8 @@ public sealed class SettingsController : ControllerBase
         IEventScriptService eventScriptService,
         IWebhookNotificationService webhookNotificationService,
         RetentionCleanupService retentionCleanupService,
-        IOpenListClient openListClient)
+        IOpenListClient openListClient,
+        OperationJobCoordinator operationJobCoordinator)
     {
         _systemSettingsService = systemSettingsService;
         _emailNotificationService = emailNotificationService;
@@ -37,6 +42,7 @@ public sealed class SettingsController : ControllerBase
         _webhookNotificationService = webhookNotificationService;
         _retentionCleanupService = retentionCleanupService;
         _openListClient = openListClient;
+        _operationJobCoordinator = operationJobCoordinator;
     }
 
     [HttpGet]
@@ -86,10 +92,15 @@ public sealed class SettingsController : ControllerBase
     }
 
     [HttpPost("test-event-script")]
-    public async Task<ActionResult<EventScriptTestResultDto>> TestEventScript(
+    public async Task<ActionResult<OperationJobDto>> TestEventScript(
         [FromBody] TestEventScriptRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _eventScriptService.TestAsync(request, cancellationToken));
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.SettingsTestEventScript,
+            request,
+            concurrencyKey: OperationJobKinds.SettingsTestEventScript,
+            requestedByUserId: HttpContext.Items["CurrentUser"] is AuthenticatedUser user ? user.UserId : null,
+            cancellationToken));
 
     [HttpPost("test-webhook")]
     public async Task<ActionResult<WebhookTestResultDto>> TestWebhook(

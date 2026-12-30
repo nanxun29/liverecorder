@@ -21,6 +21,7 @@ services:
       context: .
       dockerfile: src/LiveRecorder.WebApi/Dockerfile
     restart: unless-stopped
+    stop_grace_period: 50s
     depends_on:
       postgres:
         condition: service_healthy

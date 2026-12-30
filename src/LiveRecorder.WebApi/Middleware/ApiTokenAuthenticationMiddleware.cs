@@ -139,6 +139,12 @@ public sealed class ApiTokenAuthenticationMiddleware
             }
         }
 
+        // GET /api/media/stream/{ticket} (ticket itself is a short-lived cryptographic bearer)
+        if (path.StartsWithSegments("/api/media/stream", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         return false;
     }
 

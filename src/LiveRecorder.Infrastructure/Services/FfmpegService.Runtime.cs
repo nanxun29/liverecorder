@@ -1690,13 +1690,22 @@ public sealed partial class FfmpegService
 
         var fileSize = CalculateFileSize(effectiveOutputPath);
         var hasUsableOutput = HasUsableOutput(effectiveOutputPath, fileSize);
-        var mediaValidation = await ValidateMediaArtifactAsync(
-            effectiveOutputPath,
-            session.OutputFormat,
-            CancellationToken.None);
+        var mediaValidation = runtime.ShutdownRequested
+            ? new MediaArtifactValidation(
+                hasUsableOutput,
+                durationSeconds,
+                IsStandaloneMediaDuration(durationSeconds),
+                hasUsableOutput ? null : "Recording interrupted by application shutdown.")
+            : await ValidateMediaArtifactAsync(
+                effectiveOutputPath,
+                session.OutputFormat,
+                CancellationToken.None);
         durationSeconds = mediaValidation.DurationSeconds ?? durationSeconds;
         var toleratedNonZeroExit = false;
-        var danmakuPath = activeDanmakuSummary?.FilePath ?? currentTask.Result?.DanmakuFilePath ?? GuessDanmakuPath(effectiveOutputPath);
+        var danmakuPath = activeDanmakuSummary?.FilePath
+            ?? currentTask.Result?.DanmakuFilePath
+            ?? GuessDanmakuPath(currentTask.OutputFilePath)
+            ?? GuessDanmakuPath(effectiveOutputPath);
         var danmakuMessageCount = activeDanmakuSummary?.MessageCount ?? CountDanmakuMessages(danmakuPath);
 
         var disposition = ClassifyExitedRecording(

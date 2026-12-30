@@ -71,6 +71,8 @@ public sealed class BatchSetLiveRoomsEnabledRequest
 public sealed class BatchDeleteLiveRoomsRequest
 {
     public IReadOnlyList<Guid> LiveRoomIds { get; set; } = [];
+
+    public bool DeleteFiles { get; set; }
 }
 
 public sealed class BatchLiveRoomsResultDto

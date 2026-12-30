@@ -8,6 +8,13 @@ public interface IVideoMetadataService
     Task<VideoMetadata?> ExtractMetadataAsync(string filePath, CancellationToken cancellationToken = default);
 
     Task<string?> GenerateThumbnailAsync(string filePath, string outputDir, CancellationToken cancellationToken = default);
+
+    Task<string?> GenerateThumbnailAsync(
+        string filePath,
+        string outputDir,
+        double? knownDurationSeconds,
+        CancellationToken cancellationToken = default) =>
+        GenerateThumbnailAsync(filePath, outputDir, cancellationToken);
 }
 
 public sealed record VideoMetadata(

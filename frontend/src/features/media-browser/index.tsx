@@ -14,7 +14,7 @@ import {
   Video,
   X
 } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Main } from '@/components/layout/main'
@@ -53,7 +53,7 @@ import {
   TableRow
 } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { MediaBrowserItem, MediaBrowserResponse } from '@/types'
+import type { MediaBrowserItem, MediaBrowserResponse, MediaTicket } from '@/types'
 import { formatDate, formatFileSize } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -91,16 +91,17 @@ export function MediaBrowserPage() {
   const isMobile = useIsMobile()
   const directoryRequest = useRef<AbortController | null>(null)
   const previewRequest = useRef<AbortController | null>(null)
-  const previewObjectUrlRef = useRef<string | null>(null)
 
   const [loading, setLoading] = useState(false)
   const [transcodePath, setTranscodePath] = useState<string | null>(null)
-  const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
+  const [downloadingPaths, setDownloadingPaths] = useState<Set<string>>(() => new Set())
   const [loadError, setLoadError] = useState('')
   const [browser, setBrowser] = useState<MediaBrowserResponse | null>(null)
   const [previewVisible, setPreviewVisible] = useState(false)
   const [previewTitle, setPreviewTitle] = useState('')
+  const [previewKind, setPreviewKind] = useState<'video' | 'text' | null>(null)
   const [previewUrl, setPreviewUrl] = useState('')
+  const [previewText, setPreviewText] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState('')
   const [mediaSearch, setMediaSearch] = useState('')
@@ -127,14 +128,12 @@ export function MediaBrowserPage() {
     })
   }, [browser, mediaSearch, mediaType])
 
-  const revokePreviewUrl = useCallback(() => {
+  const resetPreview = useCallback(() => {
     previewRequest.current?.abort()
     previewRequest.current = null
-    if (previewObjectUrlRef.current) {
-      URL.revokeObjectURL(previewObjectUrlRef.current)
-      previewObjectUrlRef.current = null
-    }
+    setPreviewKind(null)
     setPreviewUrl('')
+    setPreviewText('')
     setPreviewLoading(false)
     setPreviewError('')
   }, [])
@@ -173,9 +172,9 @@ export function MediaBrowserPage() {
     void loadDirectory()
     return () => {
       directoryRequest.current?.abort()
-      revokePreviewUrl()
+      resetPreview()
     }
-  }, [loadDirectory, revokePreviewUrl])
+  }, [loadDirectory, resetPreview])
 
   function clearFilters() {
     setMediaSearch('')
@@ -211,8 +210,9 @@ export function MediaBrowserPage() {
   }
 
   async function previewVideo(item: MediaBrowserItem) {
-    revokePreviewUrl()
+    resetPreview()
     setPreviewTitle(item.name)
+    setPreviewKind('video')
     setPreviewVisible(true)
     setPreviewLoading(true)
     setPreviewError('')
@@ -221,17 +221,15 @@ export function MediaBrowserPage() {
     previewRequest.current = controller
 
     try {
-      const { data } = await apiClient.get<Blob>('/media/file', {
-        params: { path: item.relativePath },
-        responseType: 'blob',
-        signal: controller.signal
-      })
+      const { data } = await apiClient.post<MediaTicket>(
+        '/media/ticket',
+        { relativePath: item.relativePath, download: false },
+        { signal: controller.signal }
+      )
       if (controller.signal.aborted) return
-      const url = URL.createObjectURL(data)
-      previewObjectUrlRef.current = url
-      setPreviewUrl(url)
+      setPreviewUrl(data.url)
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || isRequestCancelled(error)) return
       setPreviewError(getApiErrorMessage(error, '视频预览加载失败，请稍后重试或改为下载查看。'))
     } finally {
       if (previewRequest.current === controller) {
@@ -241,33 +239,62 @@ export function MediaBrowserPage() {
     }
   }
 
-  async function fetchAuthenticatedFile(item: MediaBrowserItem, download: boolean) {
-    setDownloadingPath(item.relativePath)
+  async function previewTextFile(item: MediaBrowserItem) {
+    resetPreview()
+    setPreviewTitle(item.name)
+    setPreviewKind('text')
+    setPreviewVisible(true)
+    setPreviewLoading(true)
+    setPreviewError('')
+
+    const controller = new AbortController()
+    previewRequest.current = controller
+
     try {
-      const { data } = await apiClient.get<Blob>('/media/file', {
-        params: {
-          path: item.relativePath,
-          download: download ? 'true' : undefined
-        },
-        responseType: 'blob'
+      const { data } = await apiClient.get<string>('/media/file', {
+        params: { path: item.relativePath },
+        responseType: 'text',
+        signal: controller.signal
       })
-      const objectUrl = URL.createObjectURL(data)
-      if (download) {
-        const link = document.createElement('a')
-        link.href = objectUrl
-        link.download = item.name
-        document.body.appendChild(link)
-        link.click()
-        link.remove()
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000)
-      } else {
-        window.open(objectUrl, '_blank', 'noopener,noreferrer')
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
-      }
+      if (controller.signal.aborted) return
+      setPreviewText(typeof data === 'string' ? data : String(data ?? ''))
     } catch (error) {
-      toast.error(getApiErrorMessage(error, download ? '文件下载失败，请稍后重试' : '文件打开失败，请稍后重试'))
+      if (controller.signal.aborted || isRequestCancelled(error)) return
+      setPreviewError(getApiErrorMessage(error, '文件预览加载失败，请稍后重试或改为下载查看。'))
     } finally {
-      setDownloadingPath(null)
+      if (previewRequest.current === controller) {
+        previewRequest.current = null
+        setPreviewLoading(false)
+      }
+    }
+  }
+
+  async function downloadFile(item: MediaBrowserItem) {
+    if (downloadingPaths.has(item.relativePath)) return
+    setDownloadingPaths((prev) => {
+      const next = new Set(prev)
+      next.add(item.relativePath)
+      return next
+    })
+    try {
+      const { data } = await apiClient.post<MediaTicket>('/media/ticket', {
+        relativePath: item.relativePath,
+        download: true
+      })
+      const link = document.createElement('a')
+      link.href = data.url
+      link.download = item.name
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '文件下载失败，请稍后重试'))
+    } finally {
+      setDownloadingPaths((prev) => {
+        const next = new Set(prev)
+        next.delete(item.relativePath)
+        return next
+      })
     }
   }
 
@@ -294,10 +321,8 @@ export function MediaBrowserPage() {
         <Button
           size='sm'
           className={className}
-          disabled={isBusy}
-          onClick={() => void fetchAuthenticatedFile(row, false)}
+          onClick={() => void previewTextFile(row)}
         >
-          {isBusy && <Loader2 className='size-3.5 animate-spin' />}
           查看
         </Button>
       )
@@ -307,7 +332,7 @@ export function MediaBrowserPage() {
         size='sm'
         className={className}
         disabled={isBusy}
-        onClick={() => void fetchAuthenticatedFile(row, true)}
+        onClick={() => void downloadFile(row)}
       >
         {isBusy && <Loader2 className='size-3.5 animate-spin' />}
         下载
@@ -331,7 +356,7 @@ export function MediaBrowserPage() {
         </Tooltip>
         <DropdownMenuContent align='end'>
           {hasSecondaryDownload && (
-            <DropdownMenuItem disabled={isBusy} onClick={() => void fetchAuthenticatedFile(row, true)}>
+            <DropdownMenuItem disabled={isBusy} onClick={() => void downloadFile(row)}>
               {isBusy ? <Loader2 className='size-4 animate-spin' /> : <Download className='size-4' />}
               下载文件
             </DropdownMenuItem>
@@ -503,7 +528,7 @@ export function MediaBrowserPage() {
             {filteredItems.map((row) => {
               const Icon = iconForItem(row)
               const canPreview = row.canPreview ?? row.type === 'mp4'
-              const isBusy = downloadingPath === row.relativePath
+              const isBusy = downloadingPaths.has(row.relativePath)
               const hasSecondaryDownload = row.type === 'mp4' || row.type === 'xml'
               const hasMenuActions = row.type !== 'directory' && (hasSecondaryDownload || row.canTranscode)
 
@@ -561,7 +586,7 @@ export function MediaBrowserPage() {
                 {filteredItems.map((row) => {
                   const Icon = iconForItem(row)
                   const canPreview = row.canPreview ?? row.type === 'mp4'
-                  const isBusy = downloadingPath === row.relativePath
+                  const isBusy = downloadingPaths.has(row.relativePath)
                   const hasSecondaryDownload = row.type === 'mp4' || row.type === 'xml'
                   const hasMenuActions = row.type !== 'directory' && (hasSecondaryDownload || row.canTranscode)
 
@@ -615,7 +640,7 @@ export function MediaBrowserPage() {
         onOpenChange={(open) => {
           setPreviewVisible(open)
           if (!open) {
-            revokePreviewUrl()
+            resetPreview()
           }
         }}
       >
@@ -627,20 +652,24 @@ export function MediaBrowserPage() {
             <div className='grid aspect-video min-h-[240px] place-items-center rounded-lg border border-dashed bg-muted/30 text-sm text-muted-foreground'>
               <span className='inline-flex items-center gap-2'>
                 <Loader2 className='size-4 animate-spin' />
-                正在加载视频…
+                {previewKind === 'video' ? '正在加载视频…' : '正在加载文件…'}
               </span>
             </div>
           ) : previewError ? (
             <div className='grid aspect-video min-h-[240px] place-items-center rounded-lg border border-dashed bg-muted/30 px-6 text-center text-sm text-destructive'>
               {previewError}
             </div>
-          ) : previewUrl ? (
+          ) : previewKind === 'video' && previewUrl ? (
             <video
               className='max-h-[72vh] w-full rounded-lg bg-black'
               src={previewUrl}
               controls
               preload='metadata'
             />
+          ) : previewKind === 'text' ? (
+            <pre className='max-h-[72vh] w-full overflow-auto rounded-lg border bg-muted/30 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all'>
+              {previewText || '文件内容为空'}
+            </pre>
           ) : null}
         </DialogContent>
       </Dialog>

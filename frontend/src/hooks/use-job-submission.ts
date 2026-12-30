@@ -6,6 +6,8 @@ import { useOperationsStore } from "@/stores/operations-store";
 export interface JobSubmissionOptions {
   successMessage?: string;
   onSettled?: (job: OperationJob) => void;
+  method?: "post" | "delete";
+  params?: Record<string, unknown>;
 }
 
 /**
@@ -19,7 +21,12 @@ export function useJobSubmission() {
     options?: JobSubmissionOptions
   ): Promise<OperationJob | null> {
     try {
-      const { data } = await apiClient.post<OperationJob>(path, body);
+      const method = options?.method ?? "post";
+      const response =
+        method === "delete"
+          ? await apiClient.delete<OperationJob>(path, { params: options?.params })
+          : await apiClient.post<OperationJob>(path, body, { params: options?.params });
+      const data = response.data;
       useOperationsStore.getState().track(data, options?.onSettled);
       toast.success(options?.successMessage ?? "已提交后台任务，可在顶部进度栏查看或取消");
       return data;

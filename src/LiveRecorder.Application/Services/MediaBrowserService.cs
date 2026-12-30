@@ -37,20 +37,18 @@ public sealed class MediaBrowserService
 
         var directories = Directory
             .EnumerateDirectories(targetPath)
-            .Select(directoryPath =>
+            .Select(static directoryPath => new DirectoryInfo(directoryPath))
+            .Where(static info => !IsHiddenInternalDirectory(info.Name))
+            .Select(info => new MediaBrowserItemDto
             {
-                var info = new DirectoryInfo(directoryPath);
-                return new MediaBrowserItemDto
-                {
-                    Name = info.Name,
-                    RelativePath = Path.GetRelativePath(rootPath, info.FullName).Replace('\\', '/'),
-                    Type = "directory",
-                    ModifiedAt = info.LastWriteTimeUtc == DateTime.MinValue
-                        ? null
-                        : new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
-                    CanPreview = false,
-                    CanTranscode = false
-                };
+                Name = info.Name,
+                RelativePath = Path.GetRelativePath(rootPath, info.FullName).Replace('\\', '/'),
+                Type = "directory",
+                ModifiedAt = info.LastWriteTimeUtc == DateTime.MinValue
+                    ? null
+                    : new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
+                CanPreview = false,
+                CanTranscode = false
             });
 
         var items = new List<MediaBrowserItemDto>();
@@ -61,6 +59,11 @@ public sealed class MediaBrowserService
             cancellationToken.ThrowIfCancellationRequested();
 
             var info = new FileInfo(filePath);
+            if (IsHiddenInternalFile(info.Name))
+            {
+                continue;
+            }
+
             var extension = info.Extension.ToLowerInvariant();
             var absolutePath = info.FullName;
             VideoMetadataDto? metadata = null;
@@ -81,7 +84,11 @@ public sealed class MediaBrowserService
                         extracted.BitRate);
                 }
 
-                var thumb = await _videoMetadataService.GenerateThumbnailAsync(absolutePath, rootPath, cancellationToken);
+                var thumb = await _videoMetadataService.GenerateThumbnailAsync(
+                    absolutePath,
+                    rootPath,
+                    extracted?.DurationSeconds,
+                    cancellationToken);
                 if (thumb is not null)
                 {
                     thumbnailUrl = Path.GetRelativePath(rootPath, thumb).Replace('\\', '/');
@@ -145,7 +152,11 @@ public sealed class MediaBrowserService
         }
 
         var extracted = await _videoMetadataService.ExtractMetadataAsync(filePath, cancellationToken);
-        var thumbnail = await _videoMetadataService.GenerateThumbnailAsync(filePath, rootPath, cancellationToken);
+        var thumbnail = await _videoMetadataService.GenerateThumbnailAsync(
+            filePath,
+            rootPath,
+            extracted?.DurationSeconds,
+            cancellationToken);
 
         return new MediaFileMetadataDto
         {
@@ -165,6 +176,22 @@ public sealed class MediaBrowserService
                 : Path.GetRelativePath(rootPath, thumbnail).Replace('\\', '/')
         };
     }
+
+    internal static bool IsHiddenInternalDirectory(string name) =>
+        string.IsNullOrWhiteSpace(name) ||
+        name.StartsWith(".", StringComparison.Ordinal);
+
+    internal static bool IsHiddenInternalFile(string name) =>
+        string.IsNullOrWhiteSpace(name) ||
+        name.StartsWith(".", StringComparison.Ordinal) ||
+        name.EndsWith(".remux.mp4", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".repairing", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".repairing.mp4", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".ffconcat", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".segments.json", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains(".segments.json.", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains(".partial.", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".tmp.jpg", StringComparison.OrdinalIgnoreCase);
 
     public async Task<TranscodeMediaFileResultDto> TranscodeFileAsync(
         TranscodeMediaFileRequest request,

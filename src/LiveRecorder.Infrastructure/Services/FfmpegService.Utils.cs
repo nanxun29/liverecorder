@@ -296,67 +296,22 @@ public sealed partial class FfmpegService
             }
             catch (TimeoutException ex)
             {
-                try
-                {
-                    if (!finalizeProcess.HasExited)
-                    {
-                        finalizeProcess.Kill(true);
-                    }
-                }
-                catch (Exception killEx)
-                {
-                    _logger.LogWarning(killEx, "Timed-out MP4 finalization process could not be killed for task {RecordTaskId}", recordTaskId);
-                }
-
+                TryKillAndWaitProcess(finalizeProcess, recordTaskId, "Timed-out MP4 finalization");
                 return ex.Message;
             }
             catch (OperationCanceledException) when (_shutdownCts.IsCancellationRequested)
             {
-                try
-                {
-                    if (!finalizeProcess.HasExited)
-                    {
-                        finalizeProcess.Kill(true);
-                    }
-                }
-                catch (Exception killEx)
-                {
-                    _logger.LogWarning(killEx, "Shutdown-interrupted MP4 finalization process could not be killed for task {RecordTaskId}", recordTaskId);
-                }
-
+                TryKillAndWaitProcess(finalizeProcess, recordTaskId, "Shutdown-interrupted MP4 finalization");
                 return ShutdownFinalizationPauseErrorPrefix;
             }
             catch (OperationCanceledException)
             {
-                // Explicit cancel (client requested): kill the encoder and clean up the partial output.
-                try
-                {
-                    if (!finalizeProcess.HasExited)
-                    {
-                        finalizeProcess.Kill(true);
-                    }
-                }
-                catch (Exception killEx)
-                {
-                    _logger.LogWarning(killEx, "Cancelled MP4 finalization process could not be killed for task {RecordTaskId}", recordTaskId);
-                }
-
+                TryKillAndWaitProcess(finalizeProcess, recordTaskId, "Cancelled MP4 finalization");
                 return CancelledFinalizeError;
             }
             catch (Exception ex)
             {
-                try
-                {
-                    if (!finalizeProcess.HasExited)
-                    {
-                        finalizeProcess.Kill(true);
-                    }
-                }
-                catch (Exception killEx)
-                {
-                    _logger.LogWarning(killEx, "Failed MP4 finalization process could not be killed for task {RecordTaskId}", recordTaskId);
-                }
-
+                TryKillAndWaitProcess(finalizeProcess, recordTaskId, "Failed MP4 finalization");
                 return ex.Message;
             }
             finally
@@ -364,7 +319,7 @@ public sealed partial class FfmpegService
                 _postProcessProcesses.TryRemove(recordTaskId, out _);
                 if (!string.IsNullOrWhiteSpace(concatInputPath) && File.Exists(concatInputPath))
                 {
-                    File.Delete(concatInputPath);
+                    try { File.Delete(concatInputPath); } catch { }
                 }
             }
 
@@ -375,97 +330,135 @@ public sealed partial class FfmpegService
 
             if (File.Exists(tempPath))
             {
-                File.Delete(tempPath);
+                try { File.Delete(tempPath); } catch { }
             }
 
             return GetErrorDetail() ?? $"ffmpeg exited with code {finalizeProcess.ExitCode}.";
         }
 
-        var finalizationError = await RunFinalizeAttemptAsync(
-            Mp4FinalizeStrategy.StreamCopy,
-            "Finalizing MP4",
-            $"Optimizing MP4 index for {Path.GetFileName(targetPath)}");
-
-        if (IsNoSpaceLeftError(finalizationError))
+        var movedOutput = false;
+        try
         {
-            finalizationError = $"{LowStoragePauseErrorPrefix} {finalizationError}";
-        }
+            var finalizationError = await RunFinalizeAttemptAsync(
+                Mp4FinalizeStrategy.StreamCopy,
+                "Finalizing MP4",
+                $"Optimizing MP4 index for {Path.GetFileName(targetPath)}");
 
-        if (!string.IsNullOrWhiteSpace(finalizationError) && IsRepairableMp4FinalizeError(finalizationError))
-        {
-            var videoEncoder = await ResolveVideoEncoderAsync(ffmpegPath, forceSoftware: false, cancellationToken);
-            var repairError = await RunFinalizeAttemptAsync(
-                Mp4FinalizeStrategy.RepairTranscode,
-                "Repairing MP4",
-                $"Repairing stream metadata for {Path.GetFileName(targetPath)} with {videoEncoder.Kind}",
-                videoEncoder);
-
-            if (!string.IsNullOrWhiteSpace(repairError) &&
-                videoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
-                IsHardwareEncoderFailureLine(repairError))
+            if (IsNoSpaceLeftError(finalizationError))
             {
-                DisableVideoEncoder(videoEncoder);
-                await WriteHardwareFallbackLogAsync(recordTaskId, videoEncoder, repairError, cancellationToken);
-                repairError = await RunFinalizeAttemptAsync(
+                finalizationError = $"{LowStoragePauseErrorPrefix} {finalizationError}";
+            }
+
+            if (!string.IsNullOrWhiteSpace(finalizationError) && IsRepairableMp4FinalizeError(finalizationError))
+            {
+                var videoEncoder = await ResolveVideoEncoderAsync(ffmpegPath, forceSoftware: false, cancellationToken);
+                var repairError = await RunFinalizeAttemptAsync(
                     Mp4FinalizeStrategy.RepairTranscode,
                     "Repairing MP4",
-                    $"Hardware encoding failed; retrying {Path.GetFileName(targetPath)} with libx264",
-                    RecoveryVideoEncoderSelection.Software);
-            }
+                    $"Repairing stream metadata for {Path.GetFileName(targetPath)} with {videoEncoder.Kind}",
+                    videoEncoder);
 
-            finalizationError = string.IsNullOrWhiteSpace(repairError)
-                ? null
-                : IsNoSpaceLeftError(repairError)
-                    ? $"{LowStoragePauseErrorPrefix} {repairError}"
-                    : $"{finalizationError} | fallback repair failed: {repairError}";
-        }
-
-        if (string.IsNullOrWhiteSpace(finalizationError) && File.Exists(tempPath))
-        {
-            ReportProgress(expectedDurationSeconds, "Writing MP4 index");
-            if (File.Exists(targetPath))
-            {
-                File.Replace(tempPath, targetPath, null, ignoreMetadataErrors: true);
-            }
-            else
-            {
-                File.Move(tempPath, targetPath);
-            }
-
-            foreach (var sourcePath in normalizedSourcePaths)
-            {
-                if (!string.Equals(sourcePath, targetPath, StringComparison.OrdinalIgnoreCase) && File.Exists(sourcePath))
+                if (!string.IsNullOrWhiteSpace(repairError) &&
+                    videoEncoder.Kind != RecoveryVideoEncoderKind.Software &&
+                    IsHardwareEncoderFailureLine(repairError))
                 {
-                    File.Delete(sourcePath);
+                    DisableVideoEncoder(videoEncoder);
+                    await WriteHardwareFallbackLogAsync(recordTaskId, videoEncoder, repairError, cancellationToken);
+                    repairError = await RunFinalizeAttemptAsync(
+                        Mp4FinalizeStrategy.RepairTranscode,
+                        "Repairing MP4",
+                        $"Hardware encoding failed; retrying {Path.GetFileName(targetPath)} with libx264",
+                        RecoveryVideoEncoderSelection.Software);
                 }
+
+                finalizationError = string.IsNullOrWhiteSpace(repairError)
+                    ? null
+                    : IsNoSpaceLeftError(repairError)
+                        ? $"{LowStoragePauseErrorPrefix} {repairError}"
+                        : $"{finalizationError} | fallback repair failed: {repairError}";
             }
 
-            if (!string.IsNullOrWhiteSpace(segmentsManifestPath) && File.Exists(segmentsManifestPath))
+            if (string.IsNullOrWhiteSpace(finalizationError) && File.Exists(tempPath))
             {
-                File.Delete(segmentsManifestPath);
+                ReportProgress(expectedDurationSeconds, "Writing MP4 index");
+                if (File.Exists(targetPath))
+                {
+                    File.Replace(tempPath, targetPath, null, ignoreMetadataErrors: true);
+                }
+                else
+                {
+                    File.Move(tempPath, targetPath);
+                }
+
+                movedOutput = true;
+
+                foreach (var sourcePath in normalizedSourcePaths)
+                {
+                    if (!string.Equals(sourcePath, targetPath, StringComparison.OrdinalIgnoreCase) && File.Exists(sourcePath))
+                    {
+                        try
+                        {
+                            File.Delete(sourcePath);
+                        }
+                        catch (Exception deleteEx)
+                        {
+                            _logger.LogWarning(deleteEx, "Failed to delete source segment {SourcePath} after MP4 finalization for task {RecordTaskId}", sourcePath, recordTaskId);
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(segmentsManifestPath) && File.Exists(segmentsManifestPath))
+                {
+                    try
+                    {
+                        File.Delete(segmentsManifestPath);
+                    }
+                    catch (Exception deleteEx)
+                    {
+                        _logger.LogWarning(deleteEx, "Failed to delete segments manifest {ManifestPath} after MP4 finalization for task {RecordTaskId}", segmentsManifestPath, recordTaskId);
+                    }
+                }
+
+                SetPostProcessState(recordSessionId, recordTaskId, "Completed", 100, "MP4 seek index is ready");
+                return (targetPath, null);
             }
 
-            SetPostProcessState(recordSessionId, recordTaskId, "Completed", 100, "MP4 seek index is ready");
-            return (targetPath, null);
-        }
+            var fallbackPath = File.Exists(targetPath) ? targetPath : normalizedSourcePaths[0];
+            string? errorDetail;
+            lock (stderrLines)
+            {
+                errorDetail = stderrLines.Count == 0 ? null : string.Join(" | ", stderrLines);
+            }
 
-        if (File.Exists(tempPath))
+            return (
+                fallbackPath,
+                string.IsNullOrWhiteSpace(finalizationError ?? errorDetail)
+                    ? "The MP4 file could not be finalized into a seekable output."
+                    : $"The MP4 file could not be finalized into a seekable output. {finalizationError ?? errorDetail}");
+        }
+        finally
         {
-            File.Delete(tempPath);
+            if (!movedOutput && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
         }
+    }
 
-        var fallbackPath = File.Exists(targetPath) ? targetPath : normalizedSourcePaths[0];
-        string? errorDetail;
-        lock (stderrLines)
+    private void TryKillAndWaitProcess(Process process, Guid recordTaskId, string context)
+    {
+        try
         {
-            errorDetail = stderrLines.Count == 0 ? null : string.Join(" | ", stderrLines);
+            if (!process.HasExited)
+            {
+                process.Kill(true);
+                process.WaitForExit(3000);
+            }
         }
-
-        return (
-            fallbackPath,
-            string.IsNullOrWhiteSpace(finalizationError ?? errorDetail)
-                ? "The MP4 file could not be finalized into a seekable output."
-                : $"The MP4 file could not be finalized into a seekable output. {finalizationError ?? errorDetail}");
+        catch (Exception killEx)
+        {
+            _logger.LogWarning(killEx, "{Context} process could not be killed for task {RecordTaskId}", context, recordTaskId);
+        }
     }
 
     private async Task<(string OutputPath, string? ErrorMessage)> TryFinalizeTaskOutputAsync(
@@ -544,11 +537,16 @@ public sealed partial class FfmpegService
 
         if (normalizedRecorderSegmentPaths is null || normalizedRecorderSegmentPaths.Length == 0)
         {
-            normalizedRecorderSegmentPaths =
-            [
-                NormalizeAbsolutePath(
-                    GetRecorderOutputPath(finalSegmentOutputPath, recordSession.OutputFormat, recordSession.SaveMode))
-            ];
+            var manifestSegments = ReadRecorderSegmentsManifest(finalSegmentOutputPath)
+                .Where(File.Exists)
+                .ToArray();
+            normalizedRecorderSegmentPaths = manifestSegments.Length > 0
+                ? manifestSegments
+                :
+                [
+                    NormalizeAbsolutePath(
+                        GetRecorderOutputPath(finalSegmentOutputPath, recordSession.OutputFormat, recordSession.SaveMode))
+                ];
         }
 
         normalizedRecorderSegmentPaths = normalizedRecorderSegmentPaths
@@ -559,10 +557,11 @@ public sealed partial class FfmpegService
             return (File.Exists(finalSegmentOutputPath) ? finalSegmentOutputPath : recordTask.OutputFilePath, null);
         }
 
-        string? segmentsManifestPath = null;
+        var candidateManifestPath = GetRecorderSegmentsManifestPath(finalSegmentOutputPath);
+        string? segmentsManifestPath = File.Exists(candidateManifestPath) ? candidateManifestPath : null;
         if (normalizedRecorderSegmentPaths.Length > 1)
         {
-            segmentsManifestPath = GetRecorderSegmentsManifestPath(finalSegmentOutputPath);
+            segmentsManifestPath = candidateManifestPath;
             await WriteRecorderSegmentsManifestAsync(
                 segmentsManifestPath,
                 finalSegmentOutputPath,
@@ -716,6 +715,8 @@ public sealed partial class FfmpegService
             "+faststart",
             "-avoid_negative_ts",
             "make_zero",
+            "-f",
+            "mp4",
             targetPath
         ]);
 
@@ -767,7 +768,7 @@ public sealed partial class FfmpegService
 
             if (File.Exists(temporaryPath))
             {
-                File.Delete(temporaryPath);
+                try { File.Delete(temporaryPath); } catch { }
             }
 
             using var transcodeSlot = await AcquireTranscodeSlotAsync(maxConcurrentTranscodeTasks, cancellationToken);
@@ -843,19 +844,12 @@ public sealed partial class FfmpegService
                 _postProcessProcesses.TryRemove(recordTaskId, out _);
                 if (processStarted && !process.HasExited)
                 {
-                    try
-                    {
-                        process.Kill(true);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to stop artifact repair process for task {RecordTaskId}", recordTaskId);
-                    }
+                    TryKillAndWaitProcess(process, recordTaskId, "Artifact repair");
                 }
 
                 if (File.Exists(temporaryPath))
                 {
-                    File.Delete(temporaryPath);
+                    try { File.Delete(temporaryPath); } catch { }
                 }
             }
         }
@@ -1673,10 +1667,20 @@ public sealed partial class FfmpegService
     }
 
     private static bool IsActiveTaskStatus(RecordTaskStatus status) =>
-        status is RecordTaskStatus.Starting or RecordTaskStatus.Running or RecordTaskStatus.Stopping;
+        status is RecordTaskStatus.Pending or RecordTaskStatus.Starting or RecordTaskStatus.Running or RecordTaskStatus.Stopping;
 
     private static bool IsActiveSessionStatus(RecordSessionStatus status) =>
-        status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+        status is RecordSessionStatus.Pending or RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
+
+    internal static string ResolveTranscodeTargetPath(string absoluteSourcePath)
+    {
+        if (absoluteSourcePath.EndsWith(".recording.ts", StringComparison.OrdinalIgnoreCase))
+        {
+            return absoluteSourcePath[..^".recording.ts".Length] + ".mp4";
+        }
+
+        return Path.ChangeExtension(absoluteSourcePath, ".mp4");
+    }
 
     private static bool IsTerminalSessionStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Completed or RecordSessionStatus.Failed or RecordSessionStatus.Stopped;

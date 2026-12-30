@@ -157,7 +157,7 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             WebhookUrl = request.WebhookUrl.Trim(),
             WebhookHeaders = request.WebhookHeaders,
             WebhookBodyTemplate = request.WebhookBodyTemplate,
-            WebhookTimeoutSeconds = request.WebhookTimeoutSeconds
+            WebhookTimeoutSeconds = Math.Clamp(request.WebhookTimeoutSeconds > 0 ? request.WebhookTimeoutSeconds : 15, 1, 20)
         };
 
         var sampleLiveRoom = new LiveRoom(

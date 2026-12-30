@@ -32,8 +32,10 @@ import {
   Webhook,
   X
 } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
+import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useAuthStore } from '@/stores/auth-store'
+import { useOperationsStore } from '@/stores/operations-store'
 import { Main } from '@/components/layout/main'
 import { PageHeader } from '@/components/page-header'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -108,8 +110,6 @@ import {
 } from './defaults'
 import { Field, SwitchField, TestResultBox, TokenChipGroups, TokenChips } from './fields'
 import { ApiKeysSection } from './api-keys-section'
-
-const RETENTION_CLEANUP_STORAGE_KEY = 'live-recorder-settings-retention-cleanup-operation-id'
 
 const RETENTION_CLEANUP_STATUS_LABELS: Record<CleanupOperation['status'], string> = {
   queued: '等待执行',
@@ -253,6 +253,7 @@ function NumberInput({
 
 export function SettingsPage({ section }: { section?: string }) {
   const navigate = useNavigate()
+  const { submitJob } = useJobSubmission()
   const activeSection = normalizeSettingSection(section)
 
   const [loading, setLoading] = useState(false)
@@ -325,7 +326,12 @@ export function SettingsPage({ section }: { section?: string }) {
   const [changingPassword, setChangingPassword] = useState(false)
 
   const settingsImportInput = useRef<HTMLInputElement | null>(null)
-  const retentionCleanupPollTimer = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+  const emailTestAbortRef = useRef<AbortController | null>(null)
+  const webhookTestAbortRef = useRef<AbortController | null>(null)
+  const ssoTestAbortRef = useRef<AbortController | null>(null)
+  const openListTestAbortRef = useRef<AbortController | null>(null)
+  const openListDirAbortRef = useRef<AbortController | null>(null)
 
   const savedFormObj = useMemo<SettingsFormModel | null>(() => {
     if (!savedSnapshot) return null
@@ -570,83 +576,39 @@ export function SettingsPage({ section }: { section?: string }) {
     }
   }, [])
 
-  // Retention cleanup polling helpers -------------------------------------------------
-  const persistRetentionCleanupOperationId = useCallback((id: string | null) => {
-    if (id) {
-      window.sessionStorage.setItem(RETENTION_CLEANUP_STORAGE_KEY, id)
-      return
-    }
-    window.sessionStorage.removeItem(RETENTION_CLEANUP_STORAGE_KEY)
-  }, [])
-
-  const stopRetentionCleanupPolling = useCallback(() => {
-    if (retentionCleanupPollTimer.current !== null) {
-      window.clearTimeout(retentionCleanupPollTimer.current)
-    }
-    retentionCleanupPollTimer.current = null
-  }, [])
-
-  const refreshRetentionCleanupOperation = useCallback(
-    async (operationId: string, options?: { silent?: boolean }) => {
-      const schedule = (id: string) => {
-        stopRetentionCleanupPolling()
-        retentionCleanupPollTimer.current = window.setTimeout(() => {
-          void refreshRetentionCleanupOperation(id, { silent: true })
-        }, 2000)
-      }
-
-      try {
-        const { data } = await apiClient.get<CleanupOperation>(
-          `/cleanup-operations/${operationId}`
-        )
-        setRetentionCleanupOperation(data)
-        persistRetentionCleanupOperationId(data.id)
-
-        if (data.status === 'queued' || data.status === 'running') {
-          schedule(data.id)
-          return
-        }
-
-        stopRetentionCleanupPolling()
-      } catch (error) {
-        stopRetentionCleanupPolling()
-
-        if (!options?.silent) {
-          toast.error(getApiErrorMessage(error, '保留清理任务状态加载失败'))
-        }
-      }
-    },
-    [persistRetentionCleanupOperationId, stopRetentionCleanupPolling]
-  )
-
   const startRetentionCleanupTracking = useCallback(
     (operation: CleanupOperation) => {
-      setRetentionCleanupOperation(operation)
-      persistRetentionCleanupOperationId(operation.id)
-
-      if (operation.status === 'queued' || operation.status === 'running') {
-        stopRetentionCleanupPolling()
-        retentionCleanupPollTimer.current = window.setTimeout(() => {
-          void refreshRetentionCleanupOperation(operation.id, { silent: true })
-        }, 2000)
-        return
+      useOperationsStore.getState().trackCleanup(operation, (settled) => {
+        if (mountedRef.current) {
+          setRetentionCleanupOperation(settled)
+        }
+        void loadSettings()
+      })
+      if (
+        operation.status === 'completed' ||
+        operation.status === 'failed' ||
+        operation.status === 'cancelled'
+      ) {
+        setRetentionCleanupOperation(operation)
+      } else {
+        setRetentionCleanupOperation(null)
       }
-
-      stopRetentionCleanupPolling()
     },
-    [persistRetentionCleanupOperationId, refreshRetentionCleanupOperation, stopRetentionCleanupPolling]
+    [loadSettings]
   )
 
   useEffect(() => {
+    mountedRef.current = true
     void loadSettings()
     void loadSsoSettings()
-    const trackedId = window.sessionStorage.getItem(RETENTION_CLEANUP_STORAGE_KEY)
-    if (trackedId) {
-      void refreshRetentionCleanupOperation(trackedId, { silent: true })
-    }
 
     return () => {
-      stopRetentionCleanupPolling()
+      mountedRef.current = false
+      emailTestAbortRef.current?.abort()
+      webhookTestAbortRef.current?.abort()
+      ssoTestAbortRef.current?.abort()
+      openListTestAbortRef.current?.abort()
+      openListDirAbortRef.current?.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -696,53 +658,82 @@ export function SettingsPage({ section }: { section?: string }) {
       return
     }
 
-    let systemOk = true
-    let ssoOk = true
+    const saveSystem = systemDirty
+    const saveSso = ssoDirty
+    if (!saveSystem && !saveSso) {
+      return
+    }
 
-    if (systemDirty) {
+    const tasks: Array<{ kind: 'system' | 'sso'; promise: Promise<void> }> = []
+
+    if (saveSystem) {
       setSaving(true)
-      try {
-        const payload: SystemSettings = {
-          ...form,
-          platformRequestSettings: normalizePlatformRequestSettings(form.platformRequestSettings)
-        }
-        const { data } = await apiClient.put<SystemSettings>('/settings', payload)
-        applyLoadedSettings(data)
-      } catch (error) {
-        systemOk = false
-        toast.error(getApiErrorMessage(error, '系统设置保存失败，请稍后重试'))
-      } finally {
-        setSaving(false)
+      const payload: SystemSettings = {
+        ...form,
+        platformRequestSettings: normalizePlatformRequestSettings(form.platformRequestSettings)
       }
+      tasks.push({
+        kind: 'system',
+        promise: apiClient
+          .put<SystemSettings>('/settings', payload)
+          .then(({ data }) => {
+            applyLoadedSettings(data)
+          })
+          .finally(() => {
+            setSaving(false)
+          })
+      })
     }
 
-    if (ssoDirty) {
+    if (saveSso) {
       setSsoSaving(true)
-      try {
-        const { data } = await apiClient.put<OAuthSettings>('/auth/oauth/settings', ssoSettings)
-        const normalized: OAuthSettings = {
-          ...createDefaultSsoSettings(),
-          ...data,
-          allowedGroups: [...(data.allowedGroups ?? [])]
-        }
-        setSsoSettings(normalized)
-        setSavedSsoSnapshot(JSON.stringify(normalized))
-      } catch (error) {
-        ssoOk = false
-        toast.error(getApiErrorMessage(error, '单点登录设置保存失败，请稍后重试'))
-      } finally {
-        setSsoSaving(false)
-      }
+      tasks.push({
+        kind: 'sso',
+        promise: apiClient
+          .put<OAuthSettings>('/auth/oauth/settings', ssoSettings)
+          .then(({ data }) => {
+            const normalized: OAuthSettings = {
+              ...createDefaultSsoSettings(),
+              ...data,
+              allowedGroups: [...(data.allowedGroups ?? [])]
+            }
+            setSsoSettings(normalized)
+            setSavedSsoSnapshot(JSON.stringify(normalized))
+          })
+          .finally(() => {
+            setSsoSaving(false)
+          })
+      })
     }
 
-    if (systemOk && ssoOk) {
+    const results = await Promise.allSettled(tasks.map((task) => task.promise))
+    const failedMessages: string[] = []
+    const succeededKinds: Array<'system' | 'sso'> = []
+
+    results.forEach((result, index) => {
+      const kind = tasks[index].kind
+      if (result.status === 'fulfilled') {
+        succeededKinds.push(kind)
+      } else {
+        const fallback =
+          kind === 'system' ? '系统设置保存失败，请稍后重试' : '单点登录设置保存失败，请稍后重试'
+        failedMessages.push(getApiErrorMessage(result.reason, fallback))
+      }
+    })
+
+    if (failedMessages.length === 0) {
       toast.success(
-        systemDirty && ssoDirty
+        saveSystem && saveSso
           ? '系统与单点登录设置已保存'
-          : ssoDirty
+          : saveSso
             ? '单点登录设置已保存'
             : '设置已保存'
       )
+    } else if (succeededKinds.length > 0) {
+      const savedLabel = succeededKinds.includes('system') ? '系统设置' : '单点登录设置'
+      toast.warning(`${savedLabel}已保存，但另一项失败：${failedMessages.join('；')}`)
+    } else {
+      failedMessages.forEach((message) => toast.error(message))
     }
   }
 
@@ -824,7 +815,7 @@ export function SettingsPage({ section }: { section?: string }) {
     try {
       const { data } = await apiClient.post<CleanupOperation>('/settings/retention/run-now')
       startRetentionCleanupTracking(data)
-      toast.success('保留清理任务已创建')
+      toast.success('保留清理任务已提交，可在顶部进度栏查看或取消')
     } catch (error) {
       toast.error(getApiErrorMessage(error, '保留清理执行失败'))
     } finally {
@@ -833,45 +824,63 @@ export function SettingsPage({ section }: { section?: string }) {
   }
 
   async function cancelRetentionCleanup(id: string) {
-    try {
-      const { data } = await apiClient.post<CleanupOperation>(`/cleanup-operations/${id}/cancel`)
-      setRetentionCleanupOperation(data)
-      toast.info('已发送取消请求，清理任务会在当前批次结束时停止')
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '取消失败，请稍后重试'))
-    }
+    await useOperationsStore.getState().cancelCleanup(id)
   }
 
   function clearTrackedRetentionCleanup() {
+    if (retentionCleanupOperation) {
+      useOperationsStore.getState().dismissCleanup(retentionCleanupOperation.id)
+    }
     setRetentionCleanupOperation(null)
-    persistRetentionCleanupOperationId(null)
-    stopRetentionCleanupPolling()
+  }
+
+  function cancelTestEmail() {
+    emailTestAbortRef.current?.abort()
   }
 
   async function sendTestEmail() {
+    emailTestAbortRef.current?.abort()
+    const controller = new AbortController()
+    emailTestAbortRef.current = controller
     setTestingEmail(true)
 
     try {
-      await apiClient.post('/settings/test-email', {
-        emailSmtpHost: form.emailSmtpHost,
-        emailSmtpPort: form.emailSmtpPort,
-        emailUseSsl: form.emailUseSsl,
-        emailUsername: form.emailUsername,
-        emailPassword: form.emailPassword,
-        emailFromAddress: form.emailFromAddress,
-        emailFromDisplayName: form.emailFromDisplayName,
-        emailToAddresses: form.emailToAddresses,
-        emailLiveStartedSubjectTemplate: form.emailLiveStartedSubjectTemplate,
-        emailLiveStartedBodyTemplateHtml: form.emailLiveStartedBodyTemplateHtml,
-        emailExceptionSubjectTemplate: form.emailExceptionSubjectTemplate,
-        emailExceptionBodyTemplateHtml: form.emailExceptionBodyTemplateHtml
-      })
+      await apiClient.post(
+        '/settings/test-email',
+        {
+          emailSmtpHost: form.emailSmtpHost,
+          emailSmtpPort: form.emailSmtpPort,
+          emailUseSsl: form.emailUseSsl,
+          emailUsername: form.emailUsername,
+          emailPassword: form.emailPassword,
+          emailFromAddress: form.emailFromAddress,
+          emailFromDisplayName: form.emailFromDisplayName,
+          emailToAddresses: form.emailToAddresses,
+          emailLiveStartedSubjectTemplate: form.emailLiveStartedSubjectTemplate,
+          emailLiveStartedBodyTemplateHtml: form.emailLiveStartedBodyTemplateHtml,
+          emailExceptionSubjectTemplate: form.emailExceptionSubjectTemplate,
+          emailExceptionBodyTemplateHtml: form.emailExceptionBodyTemplateHtml
+        },
+        { signal: controller.signal }
+      )
 
+      if (controller.signal.aborted) return
       toast.success('测试邮件已发送，请检查收件箱')
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        if (mountedRef.current) {
+          toast.info('已取消测试邮件')
+        }
+        return
+      }
       toast.error(getApiErrorMessage(error, '测试邮件发送失败'))
     } finally {
-      setTestingEmail(false)
+      if (emailTestAbortRef.current === controller) {
+        emailTestAbortRef.current = null
+        if (mountedRef.current) {
+          setTestingEmail(false)
+        }
+      }
     }
   }
 
@@ -926,39 +935,55 @@ export function SettingsPage({ section }: { section?: string }) {
   async function testEventScript(eventType: ScriptEventType) {
     setScriptTesting((prev) => ({ ...prev, [eventType]: true }))
 
-    try {
-      const { data } = await apiClient.post<EventScriptTestResult>(
-        '/settings/test-event-script',
-        buildScriptTestRequest(eventType)
-      )
-      setScriptTestResults((prev) => ({ ...prev, [eventType]: data }))
-      if (data.success) {
-        toast.success(data.message)
-      } else {
-        toast.warning(data.message)
+    const job = await submitJob('/settings/test-event-script', buildScriptTestRequest(eventType), {
+      successMessage: '已提交脚本测试任务，可在顶部进度栏取消',
+      onSettled: (settledJob) => {
+        if (!mountedRef.current) return
+        if (settledJob.result) {
+          setScriptTestResults((prev) => ({
+            ...prev,
+            [eventType]: settledJob.result as EventScriptTestResult
+          }))
+        } else if (settledJob.status === 'failed') {
+          setScriptTestResults((prev) => ({
+            ...prev,
+            [eventType]: {
+              success: false,
+              message: settledJob.errorMessage ?? settledJob.message ?? '事件脚本测试失败'
+            }
+          }))
+        }
+        setScriptTesting((prev) => ({ ...prev, [eventType]: false }))
       }
-    } catch (error) {
-      const result: EventScriptTestResult = {
-        success: false,
-        message: getApiErrorMessage(error, '事件脚本测试失败')
-      }
-      setScriptTestResults((prev) => ({ ...prev, [eventType]: result }))
-      toast.error(result.message)
-    } finally {
+    })
+
+    if (!job) {
       setScriptTesting((prev) => ({ ...prev, [eventType]: false }))
     }
   }
 
+  function cancelTestWebhook() {
+    webhookTestAbortRef.current?.abort()
+  }
+
   async function testWebhook() {
+    webhookTestAbortRef.current?.abort()
+    const controller = new AbortController()
+    webhookTestAbortRef.current = controller
     setTestingWebhook(true)
 
     try {
-      const { data } = await apiClient.post<WebhookTestResult>('/settings/test-webhook', {
-        webhookUrl: form.webhookUrl,
-        webhookHeaders: form.webhookHeaders,
-        webhookTimeoutSeconds: form.webhookTimeoutSeconds,
-        webhookBodyTemplate: form.webhookBodyTemplate
-      })
+      const { data } = await apiClient.post<WebhookTestResult>(
+        '/settings/test-webhook',
+        {
+          webhookUrl: form.webhookUrl,
+          webhookHeaders: form.webhookHeaders,
+          webhookTimeoutSeconds: form.webhookTimeoutSeconds,
+          webhookBodyTemplate: form.webhookBodyTemplate
+        },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
       setWebhookTestResult(data)
       if (data.success) {
         toast.success(data.message)
@@ -966,6 +991,12 @@ export function SettingsPage({ section }: { section?: string }) {
         toast.warning(data.message)
       }
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        if (mountedRef.current) {
+          toast.info('已取消 Webhook 测试')
+        }
+        return
+      }
       const result: WebhookTestResult = {
         success: false,
         message: getApiErrorMessage(error, 'Webhook 测试失败')
@@ -973,7 +1004,12 @@ export function SettingsPage({ section }: { section?: string }) {
       setWebhookTestResult(result)
       toast.error(result.message)
     } finally {
-      setTestingWebhook(false)
+      if (webhookTestAbortRef.current === controller) {
+        webhookTestAbortRef.current = null
+        if (mountedRef.current) {
+          setTestingWebhook(false)
+        }
+      }
     }
   }
 
@@ -998,13 +1034,23 @@ export function SettingsPage({ section }: { section?: string }) {
     }))
   }
 
+  function cancelTestSso() {
+    ssoTestAbortRef.current?.abort()
+  }
+
   async function testSsoSettings() {
+    ssoTestAbortRef.current?.abort()
+    const controller = new AbortController()
+    ssoTestAbortRef.current = controller
     setSsoTesting(true)
     setSsoTestResult(null)
     try {
-      const { data } = await apiClient.post<OAuthTestResult>('/auth/oauth/test', {
-        settings: ssoSettings
-      })
+      const { data } = await apiClient.post<OAuthTestResult>(
+        '/auth/oauth/test',
+        { settings: ssoSettings },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
       setSsoTestResult(data)
       if (data.success) {
         toast.success(data.message)
@@ -1012,9 +1058,20 @@ export function SettingsPage({ section }: { section?: string }) {
         toast.warning(data.message)
       }
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        if (mountedRef.current) {
+          toast.info('已取消连接测试')
+        }
+        return
+      }
       toast.error(getApiErrorMessage(error, '连接测试失败'))
     } finally {
-      setSsoTesting(false)
+      if (ssoTestAbortRef.current === controller) {
+        ssoTestAbortRef.current = null
+        if (mountedRef.current) {
+          setSsoTesting(false)
+        }
+      }
     }
   }
 
@@ -1062,14 +1119,23 @@ export function SettingsPage({ section }: { section?: string }) {
     }
   }
 
+  function cancelTestOpenList() {
+    openListTestAbortRef.current?.abort()
+  }
+
   async function testOpenListConnection() {
+    openListTestAbortRef.current?.abort()
+    const controller = new AbortController()
+    openListTestAbortRef.current = controller
     setTestingOpenList(true)
 
     try {
       const { data } = await apiClient.post<OpenListConnectionTestResult>(
         '/settings/openlist/test',
-        buildOpenListConnectionPayload()
+        buildOpenListConnectionPayload(),
+        { signal: controller.signal }
       )
+      if (controller.signal.aborted) return
       setOpenListTestResult(data)
       if (data.success) {
         toast.success(data.message)
@@ -1077,14 +1143,37 @@ export function SettingsPage({ section }: { section?: string }) {
         toast.warning(data.message)
       }
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        if (mountedRef.current) {
+          toast.info('已取消连接测试')
+        }
+        return
+      }
       setOpenListTestResult(null)
       toast.error(getApiErrorMessage(error, 'OpenList 连接测试失败'))
     } finally {
-      setTestingOpenList(false)
+      if (openListTestAbortRef.current === controller) {
+        openListTestAbortRef.current = null
+        if (mountedRef.current) {
+          setTestingOpenList(false)
+        }
+      }
     }
   }
 
+  function cancelOpenListDirectories() {
+    openListDirAbortRef.current?.abort()
+  }
+
+  function closeOpenListDirectoryDialog() {
+    openListDirAbortRef.current?.abort()
+    setOpenListDirectoryDialogVisible(false)
+  }
+
   async function loadOpenListDirectories(path: string) {
+    openListDirAbortRef.current?.abort()
+    const controller = new AbortController()
+    openListDirAbortRef.current = controller
     setOpenListDirectoryLoading(true)
 
     try {
@@ -1093,15 +1182,23 @@ export function SettingsPage({ section }: { section?: string }) {
         {
           ...buildOpenListConnectionPayload(),
           path: normalizeOpenListPath(path)
-        }
+        },
+        { signal: controller.signal }
       )
+      if (controller.signal.aborted) return
       setOpenListCurrentDirectory(data.path)
       setOpenListCurrentDirectoryCanWrite(data.canWrite)
       setOpenListDirectories(data.directories)
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) return
       toast.error(getApiErrorMessage(error, 'OpenList 目录加载失败'))
     } finally {
-      setOpenListDirectoryLoading(false)
+      if (openListDirAbortRef.current === controller) {
+        openListDirAbortRef.current = null
+        if (mountedRef.current) {
+          setOpenListDirectoryLoading(false)
+        }
+      }
     }
   }
 
@@ -1116,6 +1213,9 @@ export function SettingsPage({ section }: { section?: string }) {
   }
 
   function selectOpenListCurrentDirectory() {
+    if (openListDirectoryLoading) {
+      return
+    }
     if (openListDirectoryPickerTarget === 'destination' && !openListCurrentDirectoryCanWrite) {
       toast.warning('该目录未声明写入权限，请选择可写的归档目录')
       return
@@ -1134,7 +1234,7 @@ export function SettingsPage({ section }: { section?: string }) {
       }
     }))
 
-    setOpenListDirectoryDialogVisible(false)
+    closeOpenListDirectoryDialog()
   }
 
   function updatePlatform(
@@ -2269,20 +2369,30 @@ export function SettingsPage({ section }: { section?: string }) {
                               OpenList 在服务端复制，避免大文件经 Live Recorder 中转。
                             </p>
                           </div>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            className='shrink-0'
-                            disabled={testingOpenList}
-                            onClick={() => void testOpenListConnection()}
-                          >
-                            {testingOpenList ? (
-                              <Loader2 className='size-3.5 animate-spin' />
-                            ) : (
-                              <Plug className='size-3.5' />
+                          <div className='flex shrink-0 items-center gap-2'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={testingOpenList}
+                              onClick={() => void testOpenListConnection()}
+                            >
+                              {testingOpenList ? (
+                                <Loader2 className='size-3.5 animate-spin' />
+                              ) : (
+                                <Plug className='size-3.5' />
+                              )}
+                              测试连接
+                            </Button>
+                            {testingOpenList && (
+                              <Button
+                                size='sm'
+                                variant='ghost'
+                                onClick={cancelTestOpenList}
+                              >
+                                取消
+                              </Button>
                             )}
-                            测试连接
-                          </Button>
+                          </div>
                         </div>
 
                         {openListTestResult && (
@@ -2688,7 +2798,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       </p>
                     </div>
 
-                    <div className='flex justify-end'>
+                    <div className='flex flex-wrap items-center justify-end gap-2'>
                       <HintTooltip
                         content={
                           !canSendTestWebhook ? '请先填写 Webhook URL 后再测试' : undefined
@@ -2708,6 +2818,11 @@ export function SettingsPage({ section }: { section?: string }) {
                           测试 Webhook
                         </Button>
                       </HintTooltip>
+                      {testingWebhook && (
+                        <Button size='sm' variant='ghost' onClick={cancelTestWebhook}>
+                          取消
+                        </Button>
+                      )}
                     </div>
 
                     {webhookTestResult && (
@@ -2953,7 +3068,7 @@ export function SettingsPage({ section }: { section?: string }) {
                       </CollapsibleContent>
                     </Collapsible>
 
-                    <div className='flex justify-end'>
+                    <div className='flex flex-wrap items-center justify-end gap-2'>
                       <HintTooltip
                         content={
                           !canSendTestEmail
@@ -2975,6 +3090,11 @@ export function SettingsPage({ section }: { section?: string }) {
                           测试邮件
                         </Button>
                       </HintTooltip>
+                      {testingEmail && (
+                        <Button size='sm' variant='ghost' onClick={cancelTestEmail}>
+                          取消
+                        </Button>
+                      )}
                     </div>
                   </CardContent>
                 </Card>
@@ -3466,6 +3586,11 @@ export function SettingsPage({ section }: { section?: string }) {
                           测试连接
                         </Button>
                       </HintTooltip>
+                      {ssoTesting && (
+                        <Button size='sm' variant='ghost' onClick={cancelTestSso}>
+                          取消
+                        </Button>
+                      )}
                     </div>
 
                     {ssoTestResult && (
@@ -3729,7 +3854,13 @@ export function SettingsPage({ section }: { section?: string }) {
 
       <Dialog
         open={openListDirectoryDialogVisible}
-        onOpenChange={setOpenListDirectoryDialogVisible}
+        onOpenChange={(open) => {
+          if (!open) {
+            closeOpenListDirectoryDialog()
+          } else {
+            setOpenListDirectoryDialogVisible(true)
+          }
+        }}
       >
         <DialogContent className='w-[min(680px,92vw)] sm:max-w-[680px]'>
           <DialogHeader>
@@ -3746,6 +3877,11 @@ export function SettingsPage({ section }: { section?: string }) {
             >
               返回上级
             </Button>
+            {openListDirectoryLoading && (
+              <Button size='sm' variant='ghost' onClick={cancelOpenListDirectories}>
+                取消
+              </Button>
+            )}
             <code className='min-w-0 flex-1 truncate rounded bg-muted px-2 py-1 text-xs'>
               {openListCurrentDirectory}
             </code>
@@ -3790,10 +3926,12 @@ export function SettingsPage({ section }: { section?: string }) {
           </div>
 
           <DialogFooter>
-            <Button variant='outline' onClick={() => setOpenListDirectoryDialogVisible(false)}>
+            <Button variant='outline' onClick={closeOpenListDirectoryDialog}>
               取消
             </Button>
-            <Button onClick={selectOpenListCurrentDirectory}>选择当前目录</Button>
+            <Button disabled={openListDirectoryLoading} onClick={selectOpenListCurrentDirectory}>
+              选择当前目录
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -284,6 +284,8 @@ public sealed class RecordSessionRepository : IRecordSessionRepository
             .Include(item => item.LiveRoom)
             .Include(item => item.RecordTasks.OrderBy(task => task.SegmentIndex))
             .ThenInclude(item => item.Result)
+            .Include(item => item.RecordTasks)
+            .ThenInclude(item => item.UploadJob)
             .AsSplitQuery()
             .AsNoTracking();
 

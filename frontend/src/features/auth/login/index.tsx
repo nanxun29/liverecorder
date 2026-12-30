@@ -55,11 +55,14 @@ export function LoginPage({
   }
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     apiClient
-      .get<OAuthProviderInfo>('/auth/oauth/provider')
+      .get<OAuthProviderInfo>('/auth/oauth/provider', {
+        timeout: 5000,
+        signal: controller.signal
+      })
       .then(({ data }) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setProvider(data)
         setProviderLoaded(true)
         if (data.enabled && data.autoRedirect && !skipAutoRedirect) {
@@ -71,13 +74,13 @@ export function LoginPage({
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setProvider(null)
           setProviderLoaded(true)
         }
       })
     return () => {
-      cancelled = true
+      controller.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

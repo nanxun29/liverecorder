@@ -182,6 +182,11 @@ public sealed class RetryRecordArtifactUploadsRequest
     public string? Query { get; set; }
 }
 
+public sealed class BatchUploadRecordTasksRequest
+{
+    public IReadOnlyList<Guid> TaskIds { get; set; } = [];
+}
+
 public sealed class ManualSegmentCompletedTriggerResultDto
 {
     public Guid RecordTaskId { get; init; }

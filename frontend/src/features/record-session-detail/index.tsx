@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { ArrowLeft, Loader2, RefreshCw, StopCircle, Upload } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useDanmakuPlayer } from '@/hooks/use-danmaku-player'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -107,6 +107,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
   // Danmaku replay dialog
   const {
     danmakuEvents: replayDanmakuEvents,
+    loading: replayDanmakuLoading,
     loadTaskDanmaku,
     clear: clearDanmaku
   } = useDanmakuPlayer()
@@ -115,23 +116,40 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
   const [danmakuPreviewUrl, setDanmakuPreviewUrl] = useState('')
   const [danmakuPreviewLoading, setDanmakuPreviewLoading] = useState(false)
   const [danmakuPreviewMessage, setDanmakuPreviewMessage] = useState('')
+  const detailAbortRef = useRef<AbortController | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
 
   const loadDetail = useCallback(async () => {
+    detailAbortRef.current?.abort()
+    const controller = new AbortController()
+    detailAbortRef.current = controller
+
     setLoading(true)
     setLoadError('')
 
     try {
-      const { data } = await apiClient.get<RecordSessionDetail>(`/record-sessions/${id}`)
+      const { data } = await apiClient.get<RecordSessionDetail>(`/record-sessions/${id}`, {
+        signal: controller.signal
+      })
+      if (controller.signal.aborted) return
       setDetail(data)
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) return
       setLoadError(getApiErrorMessage(error, '会话详情加载失败，请稍后重试。'))
     } finally {
-      setLoading(false)
+      if (detailAbortRef.current === controller) {
+        detailAbortRef.current = null
+        setLoading(false)
+      }
     }
   }, [id])
 
   useEffect(() => {
     void loadDetail()
+    return () => {
+      detailAbortRef.current?.abort()
+      previewAbortRef.current?.abort()
+    }
   }, [loadDetail])
 
   async function uploadSessionArtifacts() {
@@ -150,13 +168,19 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
   }
 
   async function stopCurrentSession() {
+    const previousStatus = detail?.session.status
     setStopping(true)
+    setDetail((prev) => (prev ? { ...prev, session: { ...prev.session, status: 3 } } : prev))
     try {
       await apiClient.post(`/record-sessions/${id}/stop`)
       toast.success('已发送停止会话请求')
-      setStopConfirmOpen(false)
-      await loadDetail()
+      void loadDetail()
     } catch (error) {
+      if (previousStatus !== undefined) {
+        setDetail((prev) =>
+          prev ? { ...prev, session: { ...prev.session, status: previousStatus } } : prev
+        )
+      }
       toast.error(getApiErrorMessage(error, '停止会话失败，请稍后重试'))
     } finally {
       setStopping(false)
@@ -164,35 +188,46 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
   }
 
   async function openDanmakuReplay(recordTaskId: string, segmentIndex: number) {
+    previewAbortRef.current?.abort()
+    const controller = new AbortController()
+    previewAbortRef.current = controller
+
     setDanmakuDialogVisible(true)
     setDanmakuDialogTitle(`弹幕回放 — 分片 #${segmentIndex}`)
     setDanmakuPreviewUrl('')
     setDanmakuPreviewMessage('')
     clearDanmaku()
 
-    // Load preview ticket and danmaku in parallel
+    // Fetch danmaku independently so the video player opens as soon as preview-ticket resolves
+    void loadTaskDanmaku(recordTaskId)
+
     setDanmakuPreviewLoading(true)
     try {
-      const [ticketResult] = await Promise.allSettled([
-        apiClient.post<RecordPreviewTicket>(`/record-tasks/${recordTaskId}/preview-ticket`),
-        loadTaskDanmaku(recordTaskId)
-      ])
-
-      if (ticketResult.status === 'fulfilled') {
-        setDanmakuPreviewUrl(ticketResult.value.data.url)
-      } else {
-        setDanmakuPreviewMessage('无法加载视频预览，请稍后重试。')
-      }
-    } catch {
-      setDanmakuPreviewMessage('加载预览资源失败。')
+      const { data } = await apiClient.post<RecordPreviewTicket>(
+        `/record-tasks/${recordTaskId}/preview-ticket`,
+        undefined,
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
+      setDanmakuPreviewUrl(data.url)
+    } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) return
+      setDanmakuPreviewMessage('无法加载视频预览，请稍后重试。')
     } finally {
-      setDanmakuPreviewLoading(false)
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null
+        setDanmakuPreviewLoading(false)
+      }
     }
   }
 
   function closeDanmakuDialog() {
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
     setDanmakuDialogVisible(false)
     setDanmakuPreviewUrl('')
+    setDanmakuPreviewLoading(false)
+    setDanmakuPreviewMessage('')
     clearDanmaku()
   }
 
@@ -786,8 +821,16 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
       >
         <DialogContent className='w-[92vw] sm:max-w-5xl'>
           <DialogHeader>
-            <DialogTitle>{danmakuDialogTitle}</DialogTitle>
-            <DialogDescription>回放录制视频与弹幕叠层。</DialogDescription>
+            <DialogTitle className='flex flex-wrap items-center gap-2'>
+              <span>{danmakuDialogTitle}</span>
+              {replayDanmakuLoading && (
+                <span className='inline-flex items-center gap-1 text-xs font-normal text-muted-foreground'>
+                  <Loader2 className='size-3 animate-spin' />
+                  弹幕加载中…
+                </span>
+              )}
+            </DialogTitle>
+            <DialogDescription className='sr-only'>视频与弹幕回放</DialogDescription>
           </DialogHeader>
           {danmakuPreviewLoading ? (
             <div className='grid min-h-[240px] place-items-center rounded-xl border border-dashed bg-muted/40 p-6 text-sm text-muted-foreground'>
@@ -810,7 +853,7 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
       <ConfirmDialog
         open={stopConfirmOpen}
         onOpenChange={(open) => {
-          if (!open && !stopping) setStopConfirmOpen(false)
+          if (!open) setStopConfirmOpen(false)
         }}
         title='停止录制会话'
         desc={
@@ -821,8 +864,10 @@ export function RecordSessionDetailPage({ id }: { id: string }) {
         confirmText='确认停止'
         cancelBtnText='取消'
         destructive
-        isLoading={stopping}
-        handleConfirm={() => void stopCurrentSession()}
+        handleConfirm={() => {
+          setStopConfirmOpen(false)
+          void stopCurrentSession()
+        }}
         className='sm:max-w-md'
       />
     </Main>

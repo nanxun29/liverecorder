@@ -366,19 +366,26 @@ builder.Services.AddScoped<OperationJobCoordinator>();
 builder.Services.AddScoped<DailyReviewPushService>();
 builder.Services.AddScoped<IOperationJobHandler, LiveRoomCreateOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, LiveRoomImportOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, LiveRoomRefreshOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, LiveRoomDeleteOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecordTaskStartOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecordTaskDeleteOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecordTaskDeleteMissingFilesOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecordTaskTranscodeOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecordTaskEventScriptOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecoveryRetryLiveRoomOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecoveryRetryLiveRoomsOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecoveryResumeFinalizationsOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecoveryResumeFinalizationOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, RecoveryRepairArtifactOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, RecoveryAcceptArtifactOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, MediaTranscodeOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, UploadSessionOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, UploadTaskOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, UploadBatchTasksOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, UploadRetryMatchingOperationHandler>();
 builder.Services.AddScoped<IOperationJobHandler, DailyReportPushOperationHandler>();
+builder.Services.AddScoped<IOperationJobHandler, SettingsTestEventScriptOperationHandler>();
 
 builder.Services.AddSingleton<BilibiliWbiSigner>();
 builder.Services.AddScoped<BilibiliHttpClient>();
@@ -407,15 +414,20 @@ builder.Services.AddSingleton<IStorageGuardService, StorageGuardService>();
 builder.Services.AddScoped<IRecordMediaService, RecordMediaService>();
 builder.Services.AddSingleton<LiveRoomPollingBackgroundService>();
 builder.Services.AddSingleton<ILiveRoomPollingSignal>(provider => provider.GetRequiredService<LiveRoomPollingBackgroundService>());
-builder.Services.AddHostedService<FfmpegShutdownHostedService>();
+builder.Services.AddScoped<ArtifactGarbageCollectorService>();
+builder.Services.AddHostedService<StartupArtifactRecoveryHostedService>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<LiveRoomPollingBackgroundService>());
 builder.Services.AddHostedService<CleanupOperationBackgroundService>();
 builder.Services.AddHostedService<OperationJobBackgroundService>();
 builder.Services.AddHostedService<RetentionCleanupBackgroundService>();
+builder.Services.AddHostedService<ArtifactGarbageCollectorBackgroundService>();
 builder.Services.AddHostedService<OpenListUploadBackgroundService>();
 builder.Services.AddHostedService<OpenListAutomaticRecoveryBackgroundService>();
 builder.Services.AddHostedService<CompletionDispatchBackgroundService>();
 builder.Services.AddHostedService<SystemLogRetentionBackgroundService>();
+// Registered LAST so Generic Host stops it FIRST (reverse order) on SIGTERM,
+// ensuring active FFmpeg recorders finish cleanly before background workers abort.
+builder.Services.AddHostedService<FfmpegShutdownHostedService>();
 
 var app = builder.Build();
 var webRootPath = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");

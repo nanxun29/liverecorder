@@ -162,86 +162,130 @@ public sealed class ShortFragmentConsolidationService
                          session.OutputFormat == RecordOutputFormat.Ts;
         var mergedPath = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(target.Result.FilePath)}-merged-{mergeId[..14]}{extension}");
         var stagingPath = mergedPath + ".partial" + extension;
+        var mergedDanmakuPathTarget = Path.ChangeExtension(mergedPath, ".xml");
+        var stagingDanmakuPath = mergedDanmakuPathTarget + ".partial.xml";
         var recoveryDirectory = Path.Combine(directory, ".liverecorder-recovery", session.Id.ToString("N"), mergeId);
-        Directory.CreateDirectory(recoveryDirectory);
+        var movedMergedVideo = false;
+        var movedMergedDanmaku = false;
+        var dbCommitted = false;
 
-        var manifest = new MergeRecoveryManifest(
-            mergeId,
-            session.Id,
-            target.Id,
-            "staging",
-            mergedPath,
-            recoveryDirectory,
-            group.Select(item => new MergeRecoverySource(item.Id, item.Result!.FilePath, item.Result.DanmakuFilePath, item.Result.DurationSeconds ?? 0)).ToArray(),
-            DateTimeOffset.UtcNow);
-        await WriteManifestAsync(recoveryDirectory, manifest, cancellationToken);
-
-        var settings = await _settingsService.GetAsync(cancellationToken);
-        var concatFile = Path.Combine(recoveryDirectory, "concat.txt");
-        await File.WriteAllLinesAsync(concatFile, sources.Select(path => $"file '{EscapeConcatPath(Path.GetFullPath(path))}'"), cancellationToken);
-
-        string[] copyArgs = isTsOutput
-            ? ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-f", "mpegts", "-y", stagingPath]
-            : ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-y", stagingPath];
-        var copied = await RunFfmpegAsync(settings.FfmpegPath, copyArgs, cancellationToken);
-        if (!copied)
+        try
         {
-            string[] transcodeArgs = isTsOutput
-                ? ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-f", "mpegts", "-y", stagingPath]
-                : ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-y", stagingPath];
-            copied = await RunFfmpegAsync(settings.FfmpegPath, transcodeArgs, cancellationToken);
-        }
+            Directory.CreateDirectory(recoveryDirectory);
 
-        var metadata = copied ? await _metadataService.ExtractMetadataAsync(stagingPath, cancellationToken) : null;
-        if (metadata?.DurationSeconds is null or <= 0 || string.IsNullOrWhiteSpace(metadata.VideoCodec))
+            var manifest = new MergeRecoveryManifest(
+                mergeId,
+                session.Id,
+                target.Id,
+                "staging",
+                mergedPath,
+                recoveryDirectory,
+                group.Select(item => new MergeRecoverySource(item.Id, item.Result!.FilePath, item.Result.DanmakuFilePath, item.Result.DurationSeconds ?? 0)).ToArray(),
+                DateTimeOffset.UtcNow);
+            await WriteManifestAsync(recoveryDirectory, manifest, cancellationToken);
+
+            var settings = await _settingsService.GetAsync(cancellationToken);
+            var concatFile = Path.Combine(recoveryDirectory, "concat.txt");
+            await File.WriteAllLinesAsync(concatFile, sources.Select(path => $"file '{EscapeConcatPath(Path.GetFullPath(path))}'"), cancellationToken);
+
+            string[] copyArgs = isTsOutput
+                ? ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-f", "mpegts", "-y", stagingPath]
+                : ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", "-y", stagingPath];
+            var copied = await RunFfmpegAsync(settings.FfmpegPath, copyArgs, cancellationToken);
+            if (!copied)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string[] transcodeArgs = isTsOutput
+                    ? ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-f", "mpegts", "-y", stagingPath]
+                    : ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", "-y", stagingPath];
+                copied = await RunFfmpegAsync(settings.FfmpegPath, transcodeArgs, cancellationToken);
+            }
+
+            var metadata = copied ? await _metadataService.ExtractMetadataAsync(stagingPath, cancellationToken) : null;
+            if (metadata?.DurationSeconds is null or <= 0 || string.IsNullOrWhiteSpace(metadata.VideoCodec))
+            {
+                TryDeleteFileQuietly(stagingPath);
+                TryDeleteDirectoryQuietly(recoveryDirectory);
+                TryPruneEmptyParentDirectory(Path.GetDirectoryName(recoveryDirectory));
+                return false;
+            }
+
+            var hasMergedDanmaku = await MergeDanmakuToStagingAsync(group, target, stagingDanmakuPath, cancellationToken);
+
+            foreach (var source in group)
+            {
+                CopyToRecovery(source.Result!.FilePath, recoveryDirectory);
+                CopyToRecovery(source.Result.DanmakuFilePath, recoveryDirectory);
+            }
+
+            File.Move(stagingPath, mergedPath, overwrite: false);
+            movedMergedVideo = true;
+
+            string? mergedDanmakuPath = null;
+            if (hasMergedDanmaku && File.Exists(stagingDanmakuPath))
+            {
+                File.Move(stagingDanmakuPath, mergedDanmakuPathTarget, overwrite: true);
+                movedMergedDanmaku = true;
+                mergedDanmakuPath = mergedDanmakuPathTarget;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            target.Result.Update(
+                mergedPath,
+                new FileInfo(mergedPath).Length,
+                metadata.DurationSeconds,
+                mergedDanmakuPath,
+                group.Sum(item => item.Result!.DanmakuMessageCount),
+                RecordTaskStatus.Completed,
+                null);
+            target.MarkCompleted(now, metadata.DurationSeconds);
+
+            foreach (var source in group.Where(item => item.Id != target.Id))
+            {
+                source.MarkMergedSource(target.Id, now);
+                var dispatch = await _dbContext.RecordCompletionDispatches.FirstOrDefaultAsync(item => item.RecordTaskId == source.Id, cancellationToken);
+                dispatch?.MarkSkipped($"Merged into {target.Id}", now);
+            }
+
+            if (!await _dbContext.RecordCompletionDispatches.AnyAsync(item => item.RecordTaskId == target.Id, cancellationToken))
+            {
+                await _dbContext.RecordCompletionDispatches.AddAsync(new RecordCompletionDispatch(target.Id, now), cancellationToken);
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            dbCommitted = true;
+
+            foreach (var source in manifest.Sources)
+            {
+                try { DeleteOriginal(source.VideoPath, mergedPath); } catch (Exception ex) { _logger.LogWarning(ex, "Failed to delete merged original video {Path}", source.VideoPath); }
+                try { DeleteOriginal(source.DanmakuPath, mergedDanmakuPath); } catch (Exception ex) { _logger.LogWarning(ex, "Failed to delete merged original danmaku {Path}", source.DanmakuPath); }
+            }
+
+            await WriteManifestAsync(recoveryDirectory, manifest with { Phase = "completed" }, cancellationToken);
+            return true;
+        }
+        catch
         {
-            TryDeleteFileQuietly(stagingPath);
-            TryDeleteDirectoryQuietly(recoveryDirectory);
-            return false;
+            if (!dbCommitted)
+            {
+                TryDeleteFileQuietly(stagingPath);
+                TryDeleteFileQuietly(stagingDanmakuPath);
+                if (movedMergedVideo)
+                {
+                    TryDeleteFileQuietly(mergedPath);
+                }
+
+                if (movedMergedDanmaku)
+                {
+                    TryDeleteFileQuietly(mergedDanmakuPathTarget);
+                }
+
+                TryDeleteDirectoryQuietly(recoveryDirectory);
+                TryPruneEmptyParentDirectory(Path.GetDirectoryName(recoveryDirectory));
+            }
+
+            throw;
         }
-
-        File.Move(stagingPath, mergedPath, overwrite: false);
-        var mergedDanmakuPath = await MergeDanmakuAsync(group, target, mergedPath, cancellationToken);
-
-        foreach (var source in group)
-        {
-            CopyToRecovery(source.Result!.FilePath, recoveryDirectory);
-            CopyToRecovery(source.Result.DanmakuFilePath, recoveryDirectory);
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        target.Result.Update(
-            mergedPath,
-            new FileInfo(mergedPath).Length,
-            metadata.DurationSeconds,
-            mergedDanmakuPath,
-            group.Sum(item => item.Result!.DanmakuMessageCount),
-            RecordTaskStatus.Completed,
-            null);
-        target.MarkCompleted(now, metadata.DurationSeconds);
-
-        foreach (var source in group.Where(item => item.Id != target.Id))
-        {
-            source.MarkMergedSource(target.Id, now);
-            var dispatch = await _dbContext.RecordCompletionDispatches.FirstOrDefaultAsync(item => item.RecordTaskId == source.Id, cancellationToken);
-            dispatch?.MarkSkipped($"Merged into {target.Id}", now);
-        }
-
-        if (!await _dbContext.RecordCompletionDispatches.AnyAsync(item => item.RecordTaskId == target.Id, cancellationToken))
-        {
-            await _dbContext.RecordCompletionDispatches.AddAsync(new RecordCompletionDispatch(target.Id, now), cancellationToken);
-        }
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        foreach (var source in manifest.Sources)
-        {
-            DeleteOriginal(source.VideoPath, mergedPath);
-            DeleteOriginal(source.DanmakuPath, mergedDanmakuPath);
-        }
-
-        await WriteManifestAsync(recoveryDirectory, manifest with { Phase = "completed" }, cancellationToken);
-        return true;
     }
 
     private static void TryDeleteFileQuietly(string? path)
@@ -254,6 +298,27 @@ public sealed class ShortFragmentConsolidationService
     {
         if (string.IsNullOrWhiteSpace(path)) return;
         try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
+    }
+
+    private static void TryPruneEmptyParentDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+            {
+                Directory.Delete(path, recursive: false);
+                var grandParent = Path.GetDirectoryName(path);
+                if (!string.IsNullOrWhiteSpace(grandParent) &&
+                    string.Equals(Path.GetFileName(grandParent), ".liverecorder-recovery", StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(grandParent) &&
+                    !Directory.EnumerateFileSystemEntries(grandParent).Any())
+                {
+                    Directory.Delete(grandParent, recursive: false);
+                }
+            }
+        }
+        catch { }
     }
 
     private async Task MoveRecoveryOnlyAsync(IReadOnlyList<RecordTask> group, CancellationToken cancellationToken)
@@ -291,38 +356,114 @@ public sealed class ShortFragmentConsolidationService
         await WriteManifestAsync(recoveryDirectory, manifest with { Phase = "completed" }, cancellationToken);
     }
 
-    private static async Task<string?> MergeDanmakuAsync(
+    private async Task<bool> MergeDanmakuToStagingAsync(
         IReadOnlyList<RecordTask> group,
         RecordTask target,
-        string mergedVideoPath,
+        string stagingDanmakuPath,
         CancellationToken cancellationToken)
     {
         var available = group.Where(item => !string.IsNullOrWhiteSpace(item.Result?.DanmakuFilePath) && File.Exists(item.Result.DanmakuFilePath)).ToList();
-        if (available.Count == 0) return null;
+        if (available.Count == 0) return false;
 
         var root = new XElement("i",
             new XAttribute("recordSessionId", target.RecordSessionId),
             new XAttribute("recordTaskId", target.Id),
             new XAttribute("merged", true));
         var cumulative = 0d;
+        var mergedAny = false;
         foreach (var item in group)
         {
             if (!string.IsNullOrWhiteSpace(item.Result?.DanmakuFilePath) && File.Exists(item.Result.DanmakuFilePath))
             {
-                await using var sourceStream = File.OpenRead(item.Result.DanmakuFilePath);
-                var source = await XDocument.LoadAsync(sourceStream, LoadOptions.None, cancellationToken);
-                foreach (var element in source.Root?.Elements() ?? [])
+                var source = await TryLoadDanmakuDocumentResilientAsync(item.Result.DanmakuFilePath, cancellationToken);
+                if (source?.Root is not null)
                 {
-                    root.Add(AdjustDanmakuElementOffsets(element, cumulative));
+                    mergedAny = true;
+                    foreach (var element in source.Root.Elements())
+                    {
+                        root.Add(AdjustDanmakuElementOffsets(element, cumulative));
+                    }
                 }
             }
             cumulative += item.Result?.DurationSeconds ?? 0;
         }
 
-        var output = Path.ChangeExtension(mergedVideoPath, ".xml");
-        await using var stream = File.Create(output);
+        if (!mergedAny) return false;
+
+        await using var stream = File.Create(stagingDanmakuPath);
         await new XDocument(new XDeclaration("1.0", "UTF-8", null), root).SaveAsync(stream, SaveOptions.None, cancellationToken);
-        return output;
+        return true;
+    }
+
+    internal async Task<XDocument?> TryLoadDanmakuDocumentResilientAsync(string xmlPath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var sourceStream = File.OpenRead(xmlPath);
+            return await XDocument.LoadAsync(sourceStream, LoadOptions.None, cancellationToken);
+        }
+        catch (System.Xml.XmlException ex)
+        {
+            _logger.LogWarning(ex, "Attempting resilient recovery of malformed danmaku XML {Path}", xmlPath);
+            try
+            {
+                var raw = await File.ReadAllTextAsync(xmlPath, System.Text.Encoding.UTF8, cancellationToken);
+                var repaired = RepairTruncatedDanmakuXmlText(raw);
+                if (repaired is null)
+                {
+                    return null;
+                }
+
+                return XDocument.Parse(repaired, LoadOptions.None);
+            }
+            catch (Exception repairEx)
+            {
+                _logger.LogWarning(repairEx, "Skipping unrecoverable danmaku XML {Path} during merge", xmlPath);
+                return null;
+            }
+        }
+    }
+
+    internal static string? RepairTruncatedDanmakuXmlText(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var cleaned = new System.Text.StringBuilder(raw.Length + 16);
+        foreach (var ch in raw)
+        {
+            if (System.Xml.XmlConvert.IsXmlChar(ch))
+            {
+                cleaned.Append(ch);
+            }
+        }
+
+        var text = cleaned.ToString().TrimEnd();
+        if (!text.Contains("<i", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (text.EndsWith("</i>", StringComparison.OrdinalIgnoreCase))
+        {
+            return text;
+        }
+
+        var lastClose = text.LastIndexOf('>');
+        if (lastClose < 0)
+        {
+            return null;
+        }
+
+        text = text[..(lastClose + 1)];
+        if (!text.EndsWith("</i>", StringComparison.OrdinalIgnoreCase))
+        {
+            text += "\n</i>";
+        }
+
+        return text;
     }
 
     internal static XElement AdjustDanmakuElementOffsets(XElement element, double cumulativeSeconds)
@@ -361,10 +502,31 @@ public sealed class ShortFragmentConsolidationService
             if (process.ExitCode == 0) return true;
             _logger.LogWarning("Short fragment merge ffmpeg failed: {Error}", await stderr);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    process.WaitForExit(3000);
+                }
+            }
+            catch { }
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Short fragment merge process failed");
-            try { if (!process.HasExited) process.Kill(true); } catch { }
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    process.WaitForExit(3000);
+                }
+            }
+            catch { }
         }
         return false;
     }

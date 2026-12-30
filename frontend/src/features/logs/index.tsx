@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ChevronDown, RefreshCw, X } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
 import { Main } from '@/components/layout/main'
 import { MetricChips, PageHeader } from '@/components/page-header'
 import { LoadErrorAlert } from '@/components/page-error-alert'
@@ -97,7 +97,7 @@ export function LogsPage() {
   const [expandedLogIds, setExpandedLogIds] = useState<Set<string>>(new Set())
 
   const appliedRef = useRef<LogFilters>(DEFAULT_FILTERS)
-  const requestInFlight = useRef(false)
+  const requestAbortRef = useRef<AbortController | null>(null)
   const logsLengthRef = useRef(0)
   logsLengthRef.current = logs.length
 
@@ -142,11 +142,14 @@ export function LogsPage() {
   }, [])
 
   const loadLogs = useCallback(async (background = false, overrideFilters?: LogFilters) => {
-    if (requestInFlight.current) {
+    if (background && requestAbortRef.current) {
       return
     }
 
-    requestInFlight.current = true
+    requestAbortRef.current?.abort()
+    const controller = new AbortController()
+    requestAbortRef.current = controller
+
     const current = overrideFilters ?? appliedRef.current
     const isInitial = !background && logsLengthRef.current === 0
     setInitialLoading(isInitial)
@@ -164,16 +167,25 @@ export function LogsPage() {
           recordTaskId: current.recordTaskId.trim() || undefined,
           content: current.content.trim() || undefined,
           take: Number.isFinite(numericTake) && numericTake > 0 ? Math.min(500, numericTake) : 20
-        }
+        },
+        signal: controller.signal
       })
 
+      if (controller.signal.aborted) {
+        return
+      }
       setLogs((prev) => mergeLogs(prev, data))
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        return
+      }
       setLoadError(getApiErrorMessage(error, '系统日志加载失败，请稍后重试。'))
     } finally {
-      requestInFlight.current = false
-      setInitialLoading(false)
-      setRefreshing(false)
+      if (requestAbortRef.current === controller) {
+        requestAbortRef.current = null
+        setInitialLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [])
 
@@ -196,6 +208,7 @@ export function LogsPage() {
     return () => {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
+      requestAbortRef.current?.abort()
     }
   }, [loadLogs])
 

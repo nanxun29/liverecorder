@@ -65,6 +65,12 @@ public interface IOpenListClient
         OpenListConnectionRequest connection,
         string path,
         CancellationToken cancellationToken = default);
+
+    Task TryDeleteEmptyStagingDirectoryAsync(
+        OpenListConnectionRequest connection,
+        string stagingDirectoryPath,
+        CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }
 
 public sealed record OpenListObjectInfo(
@@ -155,12 +161,16 @@ public sealed class OpenListClient : IOpenListClient
         OpenListConnectionRequest connection,
         CancellationToken cancellationToken = default)
     {
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(TimeSpan.FromSeconds(15));
+        var token = probeCts.Token;
+
         var baseUrl = NormalizeBaseUrl(connection.BaseUrl);
-        await GetTokenAsync(connection, forceRefresh: true, recordHealth: false, cancellationToken);
+        await GetTokenAsync(connection, forceRefresh: true, recordHealth: false, token);
 
         using var client = _httpClientFactory.CreateClient("openlist");
-        using var response = await client.GetAsync($"{baseUrl}/api/public/settings", cancellationToken);
-        var envelope = await ReadEnvelopeAsync(response, cancellationToken);
+        using var response = await client.GetAsync($"{baseUrl}/api/public/settings", token);
+        var envelope = await ReadEnvelopeAsync(response, token);
         EnsureSuccess(envelope, "OpenList connection test", recordHealth: false);
 
         string? version = null;
@@ -170,8 +180,11 @@ public sealed class OpenListClient : IOpenListClient
             version = versionElement.GetString();
         }
 
-        var sourcePath = await TestDirectoryAsync(connection, connection.SourcePath, requireWrite: false, cancellationToken);
-        var destinationPath = await TestDirectoryAsync(connection, connection.DestinationPath, requireWrite: true, cancellationToken);
+        var sourceTask = TestDirectoryAsync(connection, connection.SourcePath, requireWrite: false, token);
+        var destinationTask = TestDirectoryAsync(connection, connection.DestinationPath, requireWrite: true, token);
+        await Task.WhenAll(sourceTask, destinationTask);
+        var sourcePath = await sourceTask;
+        var destinationPath = await destinationTask;
         var success = (sourcePath?.Success ?? true) && (destinationPath?.Success ?? true);
 
         return new OpenListConnectionTestDto
@@ -238,6 +251,10 @@ public sealed class OpenListClient : IOpenListClient
         OpenListDirectoryRequest request,
         CancellationToken cancellationToken = default)
     {
+        using var listCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        listCts.CancelAfter(TimeSpan.FromSeconds(12));
+        var token = listCts.Token;
+
         var path = NormalizePath(request.Path);
         var envelope = await SendAuthorizedAsync(
             request,
@@ -245,7 +262,7 @@ public sealed class OpenListClient : IOpenListClient
                 HttpMethod.Post,
                 "/api/fs/list",
                 new { path, password = string.Empty, refresh = false, page = 1, per_page = 0 }),
-            cancellationToken,
+            token,
             recordHealth: false);
         EnsureSuccess(envelope, $"OpenList list '{path}'", recordHealth: false);
 
@@ -618,6 +635,63 @@ public sealed class OpenListClient : IOpenListClient
                 new { dir = GetDirectoryName(path), names = new[] { GetFileName(path) } }),
             cancellationToken);
         EnsureSuccess(envelope, $"OpenList remove '{path}'");
+    }
+
+    public async Task TryDeleteEmptyStagingDirectoryAsync(
+        OpenListConnectionRequest connection,
+        string stagingDirectoryPath,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(stagingDirectoryPath))
+        {
+            return;
+        }
+
+        var normalized = NormalizePath(stagingDirectoryPath);
+        var name = GetFileName(normalized);
+        if (!name.StartsWith(".liverecorder-staging-", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            var existing = await TryGetObjectAsync(connection, normalized, cancellationToken);
+            if (existing is null || !existing.IsDirectory)
+            {
+                return;
+            }
+
+            var listEnvelope = await SendAuthorizedAsync(
+                connection,
+                () => CreateJsonRequest(
+                    HttpMethod.Post,
+                    "/api/fs/list",
+                    new { path = normalized, password = string.Empty, refresh = true, page = 1, per_page = 5 }),
+                cancellationToken,
+                recordHealth: false);
+            if (listEnvelope.Code == 200 &&
+                listEnvelope.Data is { ValueKind: JsonValueKind.Object } data &&
+                data.TryGetProperty("content", out var content) &&
+                content.ValueKind == JsonValueKind.Array &&
+                content.GetArrayLength() > 0)
+            {
+                return;
+            }
+
+            _ = await SendAuthorizedAsync(
+                connection,
+                () => CreateJsonRequest(
+                    HttpMethod.Post,
+                    "/api/fs/remove",
+                    new { dir = GetDirectoryName(normalized), names = new[] { name } }),
+                cancellationToken,
+                recordHealth: false);
+        }
+        catch
+        {
+            // Staging directory removal is best-effort and must never fail a completed upload.
+        }
     }
 
     public static string NormalizeBaseUrl(string baseUrl)

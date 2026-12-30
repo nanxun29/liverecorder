@@ -1170,3 +1170,46 @@ export interface UpdateApiKeyRequest {
   scope?: ApiKeyScope;
   isEnabled?: boolean;
 }
+
+export interface MediaTicket {
+  ticket: string;
+  url: string;
+  expiresAt: string;
+}
+
+export interface OrphanArtifactItem {
+  relativePath: string;
+  category: string;
+  sizeBytes: number;
+  lastModifiedAt: string;
+}
+
+export interface OrphanArtifactCategorySummary {
+  category: string;
+  count: number;
+  totalBytes: number;
+}
+
+export interface OrphanArtifactScanResult {
+  outputRoot: string;
+  scannedAt: string;
+  totalFileCount: number;
+  totalBytes: number;
+  emptyDirectoryCount: number;
+  categories: OrphanArtifactCategorySummary[];
+  items: OrphanArtifactItem[];
+  truncated: boolean;
+}
+
+export interface OrphanArtifactCleanupRequest {
+  categories?: string[];
+  relativePaths?: string[];
+  pruneEmptyDirectories?: boolean;
+}
+
+export interface OrphanArtifactCleanupResult {
+  deletedFileCount: number;
+  freedBytes: number;
+  deletedDirectoryCount: number;
+  warnings: string[];
+}

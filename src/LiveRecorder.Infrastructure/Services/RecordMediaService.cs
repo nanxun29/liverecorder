@@ -28,7 +28,23 @@ public sealed class RecordMediaService : IRecordMediaService
     {
         var recordTask = await _recordTaskRepository.GetByIdAsync(recordTaskId, cancellationToken)
             ?? throw new KeyNotFoundException("Recording task was not found.");
+        var recordResult = recordTask.Result ?? await _recordResultRepository.GetByTaskIdAsync(recordTaskId, cancellationToken);
+        return IssuePreviewTicket(recordTask, recordResult);
+    }
 
+    public async Task<RecordPreviewTicketGrant> CreatePreviewTicketForTaskAsync(
+        LiveRecorder.Domain.Entities.RecordTask recordTask,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(recordTask);
+        var recordResult = recordTask.Result ?? await _recordResultRepository.GetByTaskIdAsync(recordTask.Id, cancellationToken);
+        return IssuePreviewTicket(recordTask, recordResult);
+    }
+
+    private RecordPreviewTicketGrant IssuePreviewTicket(
+        LiveRecorder.Domain.Entities.RecordTask recordTask,
+        LiveRecorder.Domain.Entities.RecordResult? recordResult)
+    {
         if (recordTask.Status is not (RecordTaskStatus.Completed or RecordTaskStatus.Stopped))
         {
             throw new InvalidOperationException("Preview is only available for finalized MP4 tasks.");
@@ -39,7 +55,6 @@ public sealed class RecordMediaService : IRecordMediaService
             throw new NotSupportedException("Only MP4 recordings are supported for preview.");
         }
 
-        var recordResult = await _recordResultRepository.GetByTaskIdAsync(recordTaskId, cancellationToken);
         var filePath = recordResult?.FilePath ?? recordTask.OutputFilePath;
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -70,7 +85,7 @@ public sealed class RecordMediaService : IRecordMediaService
 
         _memoryCache.Set(
             GetCacheKey(ticket),
-            new PreviewTicketPayload(recordTaskId, absoluteFilePath, "video/mp4"),
+            new PreviewTicketPayload(recordTask.Id, absoluteFilePath, "video/mp4"),
             expiresAt);
 
         return new RecordPreviewTicketGrant(ticket, expiresAt);

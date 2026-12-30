@@ -211,7 +211,16 @@ public sealed class EmailNotificationService : IEmailNotificationService
 </html>
 """;
 
-        await SendAsync(settings, "[LiveRecorder] SMTP template test", body, cancellationToken, swallowErrors: false);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            await SendAsync(settings, "[LiveRecorder] SMTP template test", body, timeoutCts.Token, swallowErrors: false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("SMTP 测试连接超时（15 秒），请检查服务器地址、端口与 TLS 配置。");
+        }
     }
 
     public async Task SendDailyReviewAsync(DailyReviewReportDto report, CancellationToken cancellationToken = default)

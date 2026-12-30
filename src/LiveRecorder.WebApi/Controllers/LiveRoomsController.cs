@@ -54,8 +54,8 @@ public sealed class LiveRoomsController : ControllerBase
     public async Task<IActionResult> Create([FromBody] CreateLiveRoomRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Url) ||
-            request.DetectImmediately ||
-            _liveRoomService.TryParseRoomLocally(request.Url, request.PlatformOverride, out _))
+            (!request.DetectImmediately &&
+             _liveRoomService.TryParseRoomLocally(request.Url, request.PlatformOverride, out _)))
         {
             return Ok(await _liveRoomService.CreateAsync(request, cancellationToken));
         }
@@ -84,10 +84,15 @@ public sealed class LiveRoomsController : ControllerBase
         return Accepted(job);
     }
 
-    /// <summary>立即联网检测并刷新指定直播间的开播状态与主播信息。</summary>
+    /// <summary>立即联网检测并刷新指定直播间的开播状态与主播信息（后台异步执行，返回 202 OperationJobDto）。</summary>
     [HttpPost("{id:guid}/refresh")]
-    public async Task<ActionResult<LiveRoomDto>> Refresh(Guid id, CancellationToken cancellationToken) =>
-        Ok(await _liveRoomService.RefreshStatusAsync(id, cancellationToken));
+    public async Task<ActionResult<OperationJobDto>> Refresh(Guid id, CancellationToken cancellationToken) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.LiveRoomRefresh,
+            new LiveRecorder.Infrastructure.Services.Operations.Handlers.LiveRoomIdOperationPayload { LiveRoomId = id },
+            concurrencyKey: $"{OperationJobKinds.LiveRoomRefresh}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     /// <summary>启用或停用指定直播间的监控与自动录制。</summary>
     [HttpPut("{id:guid}/enabled")]
@@ -104,12 +109,17 @@ public sealed class LiveRoomsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.SetEnabledBatchAsync(request, cancellationToken));
 
-    /// <summary>批量删除多个直播间（仅 Admin 权限密钥可调用）。</summary>
+    /// <summary>批量删除多个直播间（仅 Admin 权限密钥可调用，后台异步执行，返回 202 OperationJobDto）。</summary>
     [HttpPost("batch/delete")]
-    public async Task<ActionResult<BatchLiveRoomsResultDto>> DeleteBatch(
+    public async Task<ActionResult<OperationJobDto>> DeleteBatch(
         [FromBody] BatchDeleteLiveRoomsRequest request,
         CancellationToken cancellationToken) =>
-        Ok(await _liveRoomService.DeleteBatchAsync(request, cancellationToken));
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.LiveRoomDelete,
+            request,
+            concurrencyKey: OperationJobKinds.LiveRoomDelete,
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     /// <summary>更新指定直播间的独立录制参数覆盖项（画质、格式、分片时长、弹幕等）。</summary>
     [HttpPut("{id:guid}/settings")]
@@ -127,13 +137,22 @@ public sealed class LiveRoomsController : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await _liveRoomService.UpdateMetadataAsync(id, request, cancellationToken));
 
-    /// <summary>删除指定直播间。</summary>
+    /// <summary>删除指定直播间（后台异步执行，返回 202 OperationJobDto）。</summary>
     [HttpDelete("{id:guid}")]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
-    {
-        await _liveRoomService.DeleteAsync(id, cancellationToken);
-        return NoContent();
-    }
+    public async Task<ActionResult<OperationJobDto>> Delete(
+        Guid id,
+        [FromQuery] bool deleteFiles = false,
+        CancellationToken cancellationToken = default) =>
+        Accepted(await _operationJobCoordinator.EnqueueAsync(
+            OperationJobKinds.LiveRoomDelete,
+            new BatchDeleteLiveRoomsRequest
+            {
+                LiveRoomIds = [id],
+                DeleteFiles = deleteFiles
+            },
+            concurrencyKey: $"{OperationJobKinds.LiveRoomDelete}:{id}",
+            requestedByUserId: CurrentUserId(),
+            cancellationToken));
 
     private Guid? CurrentUserId() =>
         HttpContext.Items["CurrentUser"] is LiveRecorder.Application.Models.Auth.AuthenticatedUser user

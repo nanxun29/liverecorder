@@ -12,11 +12,9 @@ import {
   Upload,
   X
 } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
-import type { OperationJob } from '@/api/operations'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useIsDesktop } from '@/hooks/use-mobile'
-import { useOperationsStore } from '@/stores/operations-store'
 import { Main } from '@/components/layout/main'
 import { PageHeader, StatsStrip, StatsStripItem } from '@/components/page-header'
 import { EmptyState } from '@/components/empty-state'
@@ -115,7 +113,7 @@ export function UploadTasksPage() {
   const [uploadStatusFilter, setUploadStatusFilter] = useState<string>('all')
   const [taskSearch, setTaskSearch] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
-  const [uploadingTaskId, setUploadingTaskId] = useState<string | null>(null)
+  const [uploadingTaskIds, setUploadingTaskIds] = useState<Set<string>>(() => new Set())
   const [retryingFailed, setRetryingFailed] = useState(false)
   const [uploadingAllPending, setUploadingAllPending] = useState(false)
   const [resumingQueue, setResumingQueue] = useState(false)
@@ -141,6 +139,8 @@ export function UploadTasksPage() {
   }
 
   const activeRequest = useRef<AbortController | null>(null)
+  const resumeAbortRef = useRef<AbortController | null>(null)
+  const resumeCancelledByUserRef = useRef(false)
   const requestSerial = useRef(0)
   const refreshTimer = useRef<number | null>(null)
   const searchTimer = useRef<number | null>(null)
@@ -300,6 +300,8 @@ export function UploadTasksPage() {
       }
       activeRequest.current?.abort()
       activeRequest.current = null
+      resumeAbortRef.current?.abort()
+      resumeAbortRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -317,13 +319,19 @@ export function UploadTasksPage() {
   }, [pageSize])
 
   async function uploadTask(task: UploadTaskItem) {
-    setUploadingTaskId(task.recordTaskId)
+    const id = task.recordTaskId
+    setUploadingTaskIds((prev) => {
+      if (prev.has(id)) return prev
+      const next = new Set(prev)
+      next.add(id)
+      return next
+    })
 
     try {
       const retrying = [2, 5].includes(task.uploadStatus)
       const endpoint = retrying
-        ? `/record-tasks/${task.recordTaskId}/upload/retry`
-        : `/record-tasks/${task.recordTaskId}/upload`
+        ? `/record-tasks/${id}/upload/retry`
+        : `/record-tasks/${id}/upload`
       await submitJob(endpoint, undefined, {
         successMessage: '上传已提交到后台，可在顶部进度栏查看或取消',
         onSettled: () => {
@@ -331,7 +339,12 @@ export function UploadTasksPage() {
         }
       })
     } finally {
-      setUploadingTaskId(null)
+      setUploadingTaskIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
     }
   }
 
@@ -380,29 +393,18 @@ export function UploadTasksPage() {
     }
 
     setUploadingAllPending(true)
-    let submittedCount = 0
 
     try {
-      for (const item of pendingItems) {
-        try {
-          const { data } = await apiClient.post<OperationJob>(`/record-tasks/${item.recordTaskId}/upload`)
-          useOperationsStore.getState().track(data, () => {
+      await submitJob(
+        '/record-tasks/upload/batch',
+        { taskIds: pendingItems.map((item) => item.recordTaskId) },
+        {
+          successMessage: `已提交 ${pendingItems.length} 个待上传任务，可在顶部进度栏查看或取消`,
+          onSettled: () => {
             void loadRef.current({ cancelPrevious: true, preserveScroll: true })
-          })
-          submittedCount += 1
-        } catch {
-          // Continue submitting remaining pending items; summary toast reports final ratio.
+          }
         }
-      }
-
-      if (submittedCount === pendingItems.length) {
-        toast.success(`批量上传已提交 ${submittedCount} 个后台任务，可在顶部进度栏查看或取消`)
-      } else if (submittedCount > 0) {
-        toast.warning(`批量上传已提交 ${submittedCount}/${pendingItems.length} 个后台任务，部分任务提交失败`)
-      } else {
-        toast.error('未能提交任何待上传任务，请稍后重试')
-      }
-      await loadRef.current({ cancelPrevious: true, preserveScroll: true })
+      )
     } finally {
       setUploadingAllPending(false)
     }
@@ -410,17 +412,42 @@ export function UploadTasksPage() {
 
   async function resumeQueue() {
     if (resumingQueue) return
+    resumeAbortRef.current?.abort()
+    const controller = new AbortController()
+    resumeAbortRef.current = controller
+    resumeCancelledByUserRef.current = false
     setResumingQueue(true)
     try {
-      const { data } = await apiClient.post<UploadQueueHealth>('/upload-queue/openlist/resume')
+      const { data } = await apiClient.post<UploadQueueHealth>(
+        '/upload-queue/openlist/resume',
+        undefined,
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) {
+        return
+      }
       setQueueHealth(data)
       toast.success(`${providerName} 认证成功，上传队列已恢复`)
       await loadRef.current({ cancelPrevious: true, preserveScroll: true })
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) {
+        if (resumeCancelledByUserRef.current) {
+          toast.info('已取消验证')
+        }
+        return
+      }
       toast.error(getApiErrorMessage(error, `${providerName} 仍不可用，请检查账号、密码和限流状态`))
     } finally {
-      setResumingQueue(false)
+      if (resumeAbortRef.current === controller) {
+        resumeAbortRef.current = null
+        setResumingQueue(false)
+      }
     }
+  }
+
+  function cancelResumeQueue() {
+    resumeCancelledByUserRef.current = true
+    resumeAbortRef.current?.abort()
   }
 
   function handleFilterChange(value: string) {
@@ -565,26 +592,39 @@ export function UploadTasksPage() {
         actions={
           <>
             {queueHealth.isPaused && queueHealth.state !== 'Disabled' && (
-              <Button
-                variant='outline'
-                className='h-8 border-amber-500/40 px-2.5 text-amber-700 hover:bg-amber-500/10 hover:text-amber-700 sm:h-9 sm:px-3 dark:text-amber-300'
-                aria-label={resumingQueue ? '正在验证' : '验证并恢复队列'}
-                disabled={resumingQueue}
-                onClick={() => void resumeQueue()}
-              >
-                {resumingQueue ? (
-                  <Loader2 className='size-4 animate-spin' />
-                ) : (
-                  <RotateCcw className='size-4' />
+              <div className='inline-flex items-center gap-1.5'>
+                <Button
+                  variant='outline'
+                  className='h-8 border-amber-500/40 px-2.5 text-amber-700 hover:bg-amber-500/10 hover:text-amber-700 sm:h-9 sm:px-3 dark:text-amber-300'
+                  aria-label={resumingQueue ? '正在验证' : '验证并恢复队列'}
+                  disabled={resumingQueue}
+                  onClick={() => void resumeQueue()}
+                >
+                  {resumingQueue ? (
+                    <Loader2 className='size-4 animate-spin' />
+                  ) : (
+                    <RotateCcw className='size-4' />
+                  )}
+                  {resumingQueue ? (
+                    '正在验证…'
+                  ) : (
+                    <span>
+                      <span className='hidden sm:inline'>验证并</span>恢复队列
+                    </span>
+                  )}
+                </Button>
+                {resumingQueue && (
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    className='h-8 px-2 text-muted-foreground hover:text-foreground sm:h-9'
+                    onClick={cancelResumeQueue}
+                  >
+                    <X className='size-3.5' />
+                    取消
+                  </Button>
                 )}
-                {resumingQueue ? (
-                  '正在验证…'
-                ) : (
-                  <span>
-                    <span className='hidden sm:inline'>验证并</span>恢复队列
-                  </span>
-                )}
-              </Button>
+              </div>
             )}
             <Button
               variant='outline'
@@ -748,7 +788,7 @@ export function UploadTasksPage() {
             {!isWideDesktop ? (
               <div className='grid min-w-0 gap-3 p-3 sm:p-4'>
                 {filteredItems.map((row) => {
-                  const isRowUploading = uploadingTaskId === row.recordTaskId
+                  const isRowUploading = uploadingTaskIds.has(row.recordTaskId)
                   return (
                   <article
                     key={row.recordTaskId}
@@ -853,7 +893,7 @@ export function UploadTasksPage() {
                   </TableHeader>
                   <TableBody>
                     {filteredItems.map((row) => {
-                      const isRowUploading = uploadingTaskId === row.recordTaskId
+                      const isRowUploading = uploadingTaskIds.has(row.recordTaskId)
                       return (
                       <TableRow key={row.recordTaskId} className='align-top'>
                         <TableCell className='ps-4'>

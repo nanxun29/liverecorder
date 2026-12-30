@@ -76,3 +76,19 @@ public sealed class TranscodeMediaFileResultDto
     /// <summary>True when the transcode was stopped by a user issued cancel request.</summary>
     public bool Cancelled { get; init; }
 }
+
+public sealed class CreateMediaTicketRequest
+{
+    public string RelativePath { get; set; } = string.Empty;
+
+    public bool Download { get; set; }
+}
+
+public sealed class MediaTicketDto
+{
+    public required string Ticket { get; init; }
+
+    public required string Url { get; init; }
+
+    public DateTimeOffset ExpiresAt { get; init; }
+}

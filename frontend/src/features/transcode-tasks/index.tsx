@@ -74,7 +74,7 @@ export function TranscodeTasksPage() {
   const { submitJob } = useJobSubmission()
   const [initialLoading, setInitialLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [transcodeStartingTaskId, setTranscodeStartingTaskId] = useState<string | null>(null)
+  const [startingTaskIds, setStartingTaskIds] = useState<Set<string>>(() => new Set())
   const [resumingAll, setResumingAll] = useState(false)
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -149,18 +149,30 @@ export function TranscodeTasksPage() {
   }, [items, taskSearch, taskState])
 
   async function startManualTranscode(taskId: string) {
-    setTranscodeStartingTaskId(taskId)
+    setStartingTaskIds((prev) => {
+      if (prev.has(taskId)) return prev
+      const next = new Set(prev)
+      next.add(taskId)
+      return next
+    })
 
     try {
-      await submitJob(`/record-tasks/${taskId}/transcode`, undefined, {
+      const job = await submitJob(`/record-tasks/${taskId}/transcode`, undefined, {
         successMessage: '手动转码已提交到后台，可在顶部进度栏查看进度或取消',
         onSettled: () => {
           void loadItems(true)
         }
       })
-      await loadItems(true)
+      if (job !== null) {
+        void loadItems(true)
+      }
     } finally {
-      setTranscodeStartingTaskId(null)
+      setStartingTaskIds((prev) => {
+        if (!prev.has(taskId)) return prev
+        const next = new Set(prev)
+        next.delete(taskId)
+        return next
+      })
     }
   }
 
@@ -169,13 +181,15 @@ export function TranscodeTasksPage() {
     setResumingAll(true)
 
     try {
-      await submitJob('/recovery/finalizations/resume-all', undefined, {
+      const job = await submitJob('/recovery/finalizations/resume-all', undefined, {
         successMessage: '已提交批量恢复中断转码任务',
         onSettled: () => {
           void loadItems(true)
         }
       })
-      await loadItems(true)
+      if (job !== null) {
+        void loadItems(true)
+      }
     } finally {
       setResumingAll(false)
     }
@@ -297,7 +311,7 @@ export function TranscodeTasksPage() {
               const progress = row.task.postProcessProgressPercent
               const hasProgress = typeof progress === 'number' && Number.isFinite(progress)
               const errorText = row.task.errorMessage || row.result?.errorMessage
-              const starting = transcodeStartingTaskId === row.task.id
+              const starting = startingTaskIds.has(row.task.id)
               return (
                 <article
                   key={row.task.id}
@@ -432,7 +446,7 @@ export function TranscodeTasksPage() {
                   const progress = row.task.postProcessProgressPercent
                   const hasProgress = typeof progress === 'number' && Number.isFinite(progress)
                   const errorText = row.task.errorMessage || row.result?.errorMessage
-                  const starting = transcodeStartingTaskId === row.task.id
+                  const starting = startingTaskIds.has(row.task.id)
                   return (
                     <TableRow key={row.task.id} className='align-top'>
                       <TableCell className='ps-4'>

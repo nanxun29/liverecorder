@@ -6,8 +6,8 @@ namespace LiveRecorder.Infrastructure.Services;
 
 public sealed class FfmpegShutdownHostedService : IHostedService
 {
-    private static readonly TimeSpan GracefulTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan ForceKillTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan GracefulTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ForceKillTimeout = TimeSpan.FromSeconds(5);
     private readonly IFfmpegService _ffmpegService;
     private readonly ILogger<FfmpegShutdownHostedService> _logger;
 

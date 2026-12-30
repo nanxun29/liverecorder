@@ -144,6 +144,8 @@ public sealed partial class FfmpegService : IFfmpegService
                 if (string.IsNullOrWhiteSpace(session.OutputPathPattern))
                 {
                     _logger.LogWarning("Recovering session {RecordSessionId} has no output path pattern and cannot be resumed.", session.Id);
+                    session.MarkFailed("恢复会话缺少输出路径配置，已自动终止。", DateTimeOffset.UtcNow);
+                    await dbContext.SaveChangesAsync(cancellationToken);
                     continue;
                 }
 
@@ -152,6 +154,22 @@ public sealed partial class FfmpegService : IFfmpegService
                 var liveStatus = await adapter.GetLiveStatusAsync(session.LiveRoom.RoomId, cancellationToken);
                 if (!liveStatus.IsLive)
                 {
+                    var endedAt = DateTimeOffset.UtcNow;
+                    foreach (var activeTask in session.RecordTasks.Where(static t => IsActiveTaskStatus(t.Status)))
+                    {
+                        activeTask.MarkStopped(endedAt, activeTask.DurationSeconds, "直播已下播，自动结束恢复中的录制会话。");
+                    }
+
+                    if (session.RecordTasks.Any(static t => t.Status == RecordTaskStatus.Completed))
+                    {
+                        session.MarkCompleted(endedAt);
+                    }
+                    else
+                    {
+                        session.MarkStopped(endedAt, "直播已下播，自动结束恢复中的录制会话。");
+                    }
+
+                    await dbContext.SaveChangesAsync(cancellationToken);
                     continue;
                 }
 
@@ -425,6 +443,19 @@ public sealed partial class FfmpegService : IFfmpegService
             _processes.TryRemove(new KeyValuePair<Guid, SessionProcessRuntime>(recordSession.Id, runtime));
             try
             {
+                if (runtime.DanmakuRecorder is not null)
+                {
+                    var summary = await runtime.DanmakuRecorder.CompleteActiveSegmentAsync();
+                    await runtime.DanmakuRecorder.DisposeAsync();
+                    if (summary is { MessageCount: 0 } && File.Exists(summary.FilePath))
+                    {
+                        File.Delete(summary.FilePath);
+                    }
+                }
+            }
+            catch { }
+            try
+            {
                 if (curlProcess is not null && !curlProcess.HasExited)
                 {
                     curlProcess.Kill(true);
@@ -525,13 +556,14 @@ public sealed partial class FfmpegService : IFfmpegService
         TimeSpan forceKillTimeout,
         CancellationToken cancellationToken = default)
     {
+        // Signal shutdown immediately so any concurrent post-processing / operation handlers
+        // classify cancellation as host shutdown (resumable on restart) rather than user cancel.
+        try { _shutdownCts.Cancel(); } catch (ObjectDisposedException) { }
+
         var runtimes = _processes.Values.ToArray();
         var transitions = _sessionTransitions.Values.ToArray();
         foreach (var runtime in runtimes)
         {
-            // Mark the captured runtime before looking it up again. The process may exit
-            // between the snapshot and the stop signal, but its exit handler must still
-            // observe that this was an application shutdown rather than a stream failure.
             runtime.MarkShutdownRequested();
         }
 
@@ -547,8 +579,9 @@ public sealed partial class FfmpegService : IFfmpegService
             transition.RequestStop(markAsCompletedOnExit: true);
         }
 
-        await WaitForRuntimeCompletionsAsync(runtimes, gracefulTimeout, cancellationToken);
-        await WaitForTransitionCompletionsAsync(transitions, gracefulTimeout, cancellationToken);
+        await Task.WhenAll(
+            WaitForRuntimeCompletionsAsync(runtimes, gracefulTimeout, cancellationToken),
+            WaitForTransitionCompletionsAsync(transitions, gracefulTimeout, cancellationToken));
 
         foreach (var runtime in runtimes.Where(static runtime => !runtime.ExitCompletion.Task.IsCompleted))
         {
@@ -566,9 +599,6 @@ public sealed partial class FfmpegService : IFfmpegService
             }
         }
 
-        await WaitForRuntimeCompletionsAsync(runtimes, forceKillTimeout, CancellationToken.None);
-
-        _shutdownCts.Cancel();
         foreach (var process in _postProcessProcesses.Values.ToArray())
         {
             try
@@ -583,7 +613,9 @@ public sealed partial class FfmpegService : IFfmpegService
             }
         }
 
-        await WaitForAllProcessesAsync(forceKillTimeout, CancellationToken.None);
+        await Task.WhenAll(
+            WaitForRuntimeCompletionsAsync(runtimes, forceKillTimeout, CancellationToken.None),
+            WaitForAllProcessesAsync(forceKillTimeout, CancellationToken.None));
         return runtimes.Length + transitions.Length;
     }
 
@@ -1117,7 +1149,7 @@ public sealed partial class FfmpegService : IFfmpegService
         }
 
         var absoluteSourcePath = NormalizeAbsolutePath(sourceFilePath);
-        var absoluteTargetPath = Path.ChangeExtension(absoluteSourcePath, ".mp4");
+        var absoluteTargetPath = ResolveTranscodeTargetPath(absoluteSourcePath);
 
         using var settingsScope = _serviceScopeFactory.CreateScope();
         var settingsService = settingsScope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
@@ -1170,7 +1202,7 @@ public sealed partial class FfmpegService : IFfmpegService
         }
 
         var absoluteSourcePath = NormalizeAbsolutePath(sourceFilePath);
-        var absoluteTargetPath = Path.ChangeExtension(absoluteSourcePath, ".mp4");
+        var absoluteTargetPath = ResolveTranscodeTargetPath(absoluteSourcePath);
 
         using var settingsScope = _serviceScopeFactory.CreateScope();
         var settingsService = settingsScope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
@@ -1372,7 +1404,10 @@ public sealed partial class FfmpegService : IFfmpegService
             .ThenInclude(item => item!.RecordTasks)
             .Include(item => item.Result)
             .Where(item => item.OutputFormat == RecordOutputFormat.Mp4 &&
-                           (item.Status == RecordTaskStatus.Processing ||
+                           ((item.Status == RecordTaskStatus.Processing &&
+                             (item.ErrorMessage == null ||
+                              (!item.ErrorMessage.StartsWith(ArtifactRepairMarker) &&
+                               !item.ErrorMessage.StartsWith("[cancelled]")))) ||
                             item.Status == RecordTaskStatus.Completed ||
                             item.Status == RecordTaskStatus.Failed &&
                             item.ErrorMessage == FfprobeUnreadableArtifactError))
@@ -1391,11 +1426,54 @@ public sealed partial class FfmpegService : IFfmpegService
         var recoveredValidatedTaskIds = new List<Guid>();
         var repairedInterruptedTasks = 0;
         var repairedLegacyShutdownFailures = 0;
+        var resolvedMissingZombies = 0;
         var now = DateTimeOffset.UtcNow;
         foreach (var candidate in candidates)
         {
             if (candidate.Status == RecordTaskStatus.Processing)
             {
+                if (!IsTaskUnderPostProcessing(candidate.Id))
+                {
+                    var processingSources = candidate.RecordSession is null
+                        ? Array.Empty<string>()
+                        : ResolveManualFinalizeSourcePaths(candidate, candidate.RecordSession);
+                    if (processingSources.Count == 0)
+                    {
+                        var finalPath = candidate.Result?.FilePath ?? candidate.OutputFilePath;
+                        var validation = await ValidateMediaArtifactAsync(finalPath, candidate.OutputFormat, cancellationToken);
+                        if (validation.IsValid && !string.IsNullOrWhiteSpace(finalPath))
+                        {
+                            candidate.MarkCompleted(now, validation.DurationSeconds);
+                            if (candidate.RecordSession is not null &&
+                                candidate.RecordSession.RecordTasks.All(static task =>
+                                    task.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped))
+                            {
+                                candidate.RecordSession.MarkCompleted(now);
+                            }
+
+                            await UpsertRecordResultAsync(
+                                candidate,
+                                dbContext,
+                                finalPath,
+                                CalculateFileSize(finalPath),
+                                validation.DurationSeconds,
+                                candidate.Result?.DanmakuFilePath,
+                                candidate.Result?.DanmakuMessageCount ?? 0,
+                                now,
+                                mediaValidatedForDispatch: true,
+                                cancellationToken: cancellationToken);
+                            recoveredValidatedTaskIds.Add(candidate.Id);
+                        }
+                        else
+                        {
+                            candidate.MarkFailed("MP4 封装源文件已缺失，无法继续转码。", now, candidate.DurationSeconds);
+                        }
+
+                        resolvedMissingZombies++;
+                        continue;
+                    }
+                }
+
                 queuedTaskIds.Add(candidate.Id);
                 continue;
             }
@@ -1462,7 +1540,7 @@ public sealed partial class FfmpegService : IFfmpegService
             repairedInterruptedTasks++;
         }
 
-        if (repairedInterruptedTasks > 0 || repairedLegacyShutdownFailures > 0)
+        if (repairedInterruptedTasks > 0 || repairedLegacyShutdownFailures > 0 || resolvedMissingZombies > 0)
         {
             await dbContext.SaveChangesAsync(cancellationToken);
         }
@@ -1504,13 +1582,14 @@ public sealed partial class FfmpegService : IFfmpegService
         Guid recordTaskId,
         CancellationToken cancellationToken = default)
     {
-        if (!await TryPrepareArtifactRepairAsync(recordTaskId, cancellationToken))
+        var (prepared, originalError) = await TryPrepareArtifactRepairAsync(recordTaskId, cancellationToken);
+        if (!prepared)
         {
             return false;
         }
 
         _ = Task.Run(
-            async () => await RunArtifactRepairAsync(recordTaskId, _shutdownCts.Token),
+            async () => await RunArtifactRepairAsync(recordTaskId, originalError, _shutdownCts.Token),
             CancellationToken.None);
         return true;
     }
@@ -1521,22 +1600,23 @@ public sealed partial class FfmpegService : IFfmpegService
     /// </summary>
     public async Task<bool> ExecuteArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
     {
-        if (!await TryPrepareArtifactRepairAsync(recordTaskId, cancellationToken))
+        var (prepared, originalError) = await TryPrepareArtifactRepairAsync(recordTaskId, cancellationToken);
+        if (!prepared)
         {
             return false;
         }
 
         using var registration = RegisterPostProcessCancellation(recordTaskId, cancellationToken);
-        await RunArtifactRepairAsync(recordTaskId, registration.Token);
+        await RunArtifactRepairAsync(recordTaskId, originalError, registration.Token);
         return true;
     }
 
     /// <summary>Validates and claims an artifact repair, marking the task as Processing.</summary>
-    private async Task<bool> TryPrepareArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken)
+    private async Task<(bool Prepared, string? OriginalError)> TryPrepareArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken)
     {
         if (_postProcessStates.ContainsKey(recordTaskId))
         {
-            return false;
+            return (false, null);
         }
 
         using var scope = _serviceScopeFactory.CreateScope();
@@ -1551,20 +1631,30 @@ public sealed partial class FfmpegService : IFfmpegService
             recordTask.Status == RecordTaskStatus.Processing &&
             recordTask.ErrorMessage?.StartsWith(ArtifactRepairMarker, StringComparison.Ordinal) != true)
         {
-            return false;
+            return (false, null);
         }
+
+        var originalError = recordTask.ErrorMessage?.StartsWith(ArtifactRepairMarker, StringComparison.Ordinal) == true
+            ? recordTask.Result.ErrorMessage
+            : recordTask.ErrorMessage;
 
         var sourcePath = NormalizeAbsolutePath(recordTask.Result.FilePath);
         if (!File.Exists(sourcePath) || new FileInfo(sourcePath).Length <= 0)
         {
-            return false;
+            if (recordTask.Status == RecordTaskStatus.Processing)
+            {
+                recordTask.MarkFailed("录制产物修复失败：原媒体文件已缺失。", DateTimeOffset.UtcNow, recordTask.DurationSeconds);
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+
+            return (false, null);
         }
 
         var settings = await settingsService.GetAsync(cancellationToken);
         var storage = _storageGuardService.CheckCanStartOrResume(settings);
         if (!storage.IsAvailable || storage.AvailableBytes < Math.Max(storage.RequiredBytes, new FileInfo(sourcePath).Length))
         {
-            return false;
+            return (false, null);
         }
 
         var targetPath = BuildRecoveredArtifactPath(sourcePath, recordTaskId);
@@ -1579,7 +1669,7 @@ public sealed partial class FfmpegService : IFfmpegService
                         0,
                         $"Waiting to repair {Path.GetFileName(sourcePath)}"))))
         {
-            return false;
+            return (false, null);
         }
 
         try
@@ -1595,7 +1685,7 @@ public sealed partial class FfmpegService : IFfmpegService
             throw;
         }
 
-        return true;
+        return (true, originalError);
     }
 
     public async Task<int> ResumeArtifactRepairsAsync(CancellationToken cancellationToken = default)
@@ -1624,8 +1714,13 @@ public sealed partial class FfmpegService : IFfmpegService
         return started;
     }
 
-    private async Task RunArtifactRepairAsync(Guid recordTaskId, CancellationToken cancellationToken = default)
+    private async Task RunArtifactRepairAsync(
+        Guid recordTaskId,
+        string? preservedOriginalError,
+        CancellationToken cancellationToken = default)
     {
+        RecordTask? loadedTask = null;
+        string? resolvedTargetPath = null;
         try
         {
             using var scope = _serviceScopeFactory.CreateScope();
@@ -1642,9 +1737,11 @@ public sealed partial class FfmpegService : IFfmpegService
                 return;
             }
 
+            loadedTask = recordTask;
             var sourcePath = NormalizeAbsolutePath(recordTask.Result.FilePath);
             var targetPath = BuildRecoveredArtifactPath(sourcePath, recordTaskId);
-            var originalError = recordTask.ErrorMessage;
+            resolvedTargetPath = targetPath;
+            var originalError = preservedOriginalError ?? recordTask.Result.ErrorMessage;
             var settings = await settingsService.GetAsync(cancellationToken);
             SetPostProcessState(
                 recordTask.RecordSessionId,
@@ -1745,6 +1842,13 @@ public sealed partial class FfmpegService : IFfmpegService
         catch (OperationCanceledException) when (_shutdownCts.IsCancellationRequested)
         {
             // The persisted Processing marker is intentionally kept for restart recovery.
+        }
+        catch (OperationCanceledException)
+        {
+            if (loadedTask is not null && !string.IsNullOrWhiteSpace(resolvedTargetPath))
+            {
+                await RestoreCancelledArtifactRepairAsync(loadedTask, resolvedTargetPath, preservedOriginalError ?? loadedTask.Result?.ErrorMessage);
+            }
         }
         catch (Exception ex)
         {
@@ -1979,8 +2083,18 @@ public sealed partial class FfmpegService : IFfmpegService
                 return;
             }
 
-            await process.StandardInput.WriteLineAsync("q");
-            await process.StandardInput.FlushAsync();
+            using var stopPipeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            stopPipeCts.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                await process.StandardInput.WriteLineAsync("q".AsMemory(), stopPipeCts.Token);
+                await process.StandardInput.FlushAsync(stopPipeCts.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning("Graceful stop stdin pipe timed out for session {RecordSessionId}; force-killing ffmpeg.", recordSessionId);
+                try { if (!process.HasExited) process.Kill(true); } catch { }
+            }
         }
         catch (Exception ex)
         {

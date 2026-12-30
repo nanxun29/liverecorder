@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { ArrowLeft, Loader2, RefreshCw, Upload, Zap } from 'lucide-react'
-import apiClient, { getApiErrorMessage } from '@/api/client'
+import apiClient, { getApiErrorMessage, isRequestCancelled } from '@/api/client'
 import { useJobSubmission } from '@/hooks/use-job-submission'
 import { useDanmakuPlayer } from '@/hooks/use-danmaku-player'
 import { DanmakuPlayer } from '@/components/player/danmaku-player'
@@ -86,6 +86,8 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
   } = useDanmakuPlayer()
   const [showDanmaku, setShowDanmaku] = useState(false)
   const [danmakuLoaded, setDanmakuLoaded] = useState(false)
+  const detailAbortRef = useRef<AbortController | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
 
   const task = detail?.task
   const result = detail?.result
@@ -119,9 +121,12 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
   })()
 
   const loadPreview = useCallback(async (current: RecordTaskDetail | null) => {
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
     setPreviewUrl('')
     setPreviewExpiresAt('')
     setPreviewMessage('')
+    setPreviewLoading(false)
 
     if (!current) {
       return
@@ -173,32 +178,56 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
       return
     }
 
+    const controller = new AbortController()
+    previewAbortRef.current = controller
     setPreviewLoading(true)
 
     try {
-      const { data } = await apiClient.post<RecordPreviewTicket>(`/record-tasks/${id}/preview-ticket`)
+      const { data } = await apiClient.post<RecordPreviewTicket>(
+        `/record-tasks/${id}/preview-ticket`,
+        undefined,
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
       setPreviewUrl(data.url)
       setPreviewExpiresAt(data.expiresAt)
     } catch (error: unknown) {
+      if (controller.signal.aborted || isRequestCancelled(error)) return
       const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message
       setPreviewMessage(message ?? '暂时无法预览该录制文件。')
     } finally {
-      setPreviewLoading(false)
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null
+        setPreviewLoading(false)
+      }
     }
   }, [id])
 
   const loadDetailAndPreview = useCallback(async () => {
+    detailAbortRef.current?.abort()
+    previewAbortRef.current?.abort()
+    const controller = new AbortController()
+    detailAbortRef.current = controller
+
     setLoading(true)
     setLoadError('')
 
     try {
-      const { data } = await apiClient.get<RecordTaskDetail>(`/record-tasks/${id}`)
+      const { data } = await apiClient.get<RecordTaskDetail>(`/record-tasks/${id}`, {
+        signal: controller.signal
+      })
+      if (controller.signal.aborted) return
       setDetail(data)
-      await loadPreview(data)
+      // Fetch preview ticket independently so detail metadata renders immediately
+      void loadPreview(data)
     } catch (error) {
+      if (controller.signal.aborted || isRequestCancelled(error)) return
       setLoadError(getApiErrorMessage(error, '任务详情加载失败，请稍后重试。'))
     } finally {
-      setLoading(false)
+      if (detailAbortRef.current === controller) {
+        detailAbortRef.current = null
+        setLoading(false)
+      }
     }
   }, [id, loadPreview])
 
@@ -207,6 +236,10 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
     setDanmakuLoaded(false)
     clearDanmaku()
     void loadDetailAndPreview()
+    return () => {
+      detailAbortRef.current?.abort()
+      previewAbortRef.current?.abort()
+    }
   }, [id, loadDetailAndPreview, clearDanmaku])
 
   async function toggleDanmaku() {
@@ -237,7 +270,6 @@ export function RecordTaskDetailPage({ id }: { id: string }) {
           void loadDetailAndPreview()
         }
       })
-      await loadPreview(detail)
     } finally {
       setManualTranscodeLoading(false)
     }

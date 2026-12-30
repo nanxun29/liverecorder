@@ -98,7 +98,21 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
         return await ExtractMetadataWithFfmpegAsync(filePath, cancellationToken);
     }
 
-    public async Task<string?> GenerateThumbnailAsync(string filePath, string outputDir, CancellationToken cancellationToken = default)
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ThumbnailLocks =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly SemaphoreSlim ThumbnailConcurrencyGate = new(2, 2);
+
+    public Task<string?> GenerateThumbnailAsync(
+        string filePath,
+        string outputDir,
+        CancellationToken cancellationToken = default) =>
+        GenerateThumbnailAsync(filePath, outputDir, knownDurationSeconds: null, cancellationToken);
+
+    public async Task<string?> GenerateThumbnailAsync(
+        string filePath,
+        string outputDir,
+        double? knownDurationSeconds,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
@@ -120,64 +134,104 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
             return thumbPath;
         }
 
+        var pathLock = ThumbnailLocks.GetOrAdd(thumbPath, static _ => new SemaphoreSlim(1, 1));
+        await pathLock.WaitAsync(cancellationToken);
+        string? tempThumbPath = null;
         try
         {
-            // Calculate snapshot time: 10% of duration or 30 seconds default
-            var metadata = await ExtractMetadataAsync(filePath, cancellationToken);
-            var seekSeconds = metadata?.DurationSeconds.HasValue == true && metadata.DurationSeconds.Value > 60
-                ? (int)(metadata.DurationSeconds.Value * 0.1)
-                : 30;
-
-            Directory.CreateDirectory(thumbDir);
-
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = GetFfmpegPath(),
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                }
-            };
-
-            foreach (var argument in new[]
-            {
-                "-ss", seekSeconds.ToString(CultureInfo.InvariantCulture),
-                "-i", filePath,
-                "-vframes", "1",
-                "-q:v", "2",
-                "-y", thumbPath
-            })
-            {
-                process.StartInfo.ArgumentList.Add(argument);
-            }
-
-            process.Start();
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(ProbeTimeout);
-            try
-            {
-                var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-                var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
-                await process.WaitForExitAsync(timeoutCts.Token);
-                await Task.WhenAll(outputTask, errorTask);
-            }
-            catch
-            {
-                TryKillProcess(process);
-                throw;
-            }
-
-            if (process.ExitCode == 0 && File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0)
+            if (File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0)
             {
                 return thumbPath;
             }
+
+            await ThumbnailConcurrencyGate.WaitAsync(cancellationToken);
+            try
+            {
+                double? durationSeconds = knownDurationSeconds;
+                if (!durationSeconds.HasValue)
+                {
+                    var metadata = await ExtractMetadataAsync(filePath, cancellationToken);
+                    durationSeconds = metadata?.DurationSeconds;
+                }
+
+                var seekSeconds = durationSeconds.HasValue && durationSeconds.Value > 60
+                    ? (int)(durationSeconds.Value * 0.1)
+                    : durationSeconds.HasValue && durationSeconds.Value > 2
+                        ? Math.Max(1, (int)(durationSeconds.Value * 0.1))
+                        : 1;
+
+                Directory.CreateDirectory(thumbDir);
+                tempThumbPath = Path.Combine(thumbDir, $"{safeRelativePath}.{Guid.NewGuid():N}.tmp.jpg");
+
+                using var process = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = GetFfmpegPath(),
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    }
+                };
+
+                foreach (var argument in new[]
+                {
+                    "-ss", seekSeconds.ToString(CultureInfo.InvariantCulture),
+                    "-i", filePath,
+                    "-vframes", "1",
+                    "-q:v", "2",
+                    "-y", tempThumbPath
+                })
+                {
+                    process.StartInfo.ArgumentList.Add(argument);
+                }
+
+                process.Start();
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+                try
+                {
+                    var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                    var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+                    await process.WaitForExitAsync(timeoutCts.Token);
+                    await Task.WhenAll(outputTask, errorTask);
+                }
+                catch
+                {
+                    TryKillProcess(process);
+                    try { process.WaitForExit(2000); } catch { }
+                    throw;
+                }
+
+                if (process.ExitCode == 0 && File.Exists(tempThumbPath) && new FileInfo(tempThumbPath).Length > 0)
+                {
+                    File.Move(tempThumbPath, thumbPath, overwrite: true);
+                    tempThumbPath = null;
+                    return thumbPath;
+                }
+            }
+            finally
+            {
+                ThumbnailConcurrencyGate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
             // Thumbnail generation failed silently
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(tempThumbPath))
+            {
+                try { if (File.Exists(tempThumbPath)) File.Delete(tempThumbPath); } catch { }
+            }
+
+            pathLock.Release();
         }
 
         return null;
