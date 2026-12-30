@@ -52,54 +52,58 @@ public sealed class SqliteToPostgresMigrationService
 
         await EnsureTargetDatabaseIsEmptyAsync(cancellationToken);
 
-        await using var sqliteConnection = CreateReadOnlySqliteConnection(fullPath);
-        await sqliteConnection.OpenAsync(cancellationToken);
-
-        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
-        var postgresConnection = _dbContext.Database.GetDbConnection();
-        if (postgresConnection.State != ConnectionState.Open)
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
         {
-            await postgresConnection.OpenAsync(cancellationToken);
-        }
+            await using var sqliteConnection = CreateReadOnlySqliteConnection(fullPath);
+            await sqliteConnection.OpenAsync(cancellationToken);
 
-        var targetTransaction = transaction.GetDbTransaction();
-        var sourceCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var tableName in MigrationTableOrder)
-        {
-            sourceCounts[tableName] = tableName switch
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+            var postgresConnection = _dbContext.Database.GetDbConnection();
+            if (postgresConnection.State != ConnectionState.Open)
             {
-                "AppSettings" => await ImportAppSettingsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "UserAccounts" => await ImportUserAccountsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "UserSessions" => await ImportUserSessionsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "LiveRooms" => await ImportLiveRoomsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "RecordSessions" => await ImportRecordSessionsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "RecordTasks" => await ImportRecordTasksAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "RecordResults" => await ImportRecordResultsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                "SystemLogEntries" => await ImportSystemLogEntriesAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
-                _ => throw new InvalidOperationException($"Unsupported migration table: {tableName}")
-            };
-        }
-
-        var targetCounts = await ReadTargetCountsAsync(cancellationToken);
-        foreach (var tableName in MigrationTableOrder)
-        {
-            var sourceCount = sourceCounts[tableName];
-            var targetCount = (int)targetCounts[tableName];
-            if (sourceCount != targetCount)
-            {
-                throw new InvalidOperationException(
-                    $"Migration count mismatch for {tableName}. Source={sourceCount}; Target={targetCount}.");
+                await postgresConnection.OpenAsync(cancellationToken);
             }
-        }
 
-        await transaction.CommitAsync(cancellationToken);
-        _logger.LogInformation(
-            "SQLite to PostgreSQL migration completed successfully. Source={SourcePath}; Tables={TableCount}",
-            fullPath,
-            sourceCounts.Count);
+            var targetTransaction = transaction.GetDbTransaction();
+            var sourceCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-        return new SqliteMigrationReport(fullPath, sourceCounts, targetCounts);
+            foreach (var tableName in MigrationTableOrder)
+            {
+                sourceCounts[tableName] = tableName switch
+                {
+                    "AppSettings" => await ImportAppSettingsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "UserAccounts" => await ImportUserAccountsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "UserSessions" => await ImportUserSessionsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "LiveRooms" => await ImportLiveRoomsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "RecordSessions" => await ImportRecordSessionsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "RecordTasks" => await ImportRecordTasksAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "RecordResults" => await ImportRecordResultsAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    "SystemLogEntries" => await ImportSystemLogEntriesAsync(sqliteConnection, postgresConnection, targetTransaction, cancellationToken),
+                    _ => throw new InvalidOperationException($"Unsupported migration table: {tableName}")
+                };
+            }
+
+            var targetCounts = await ReadTargetCountsAsync(cancellationToken);
+            foreach (var tableName in MigrationTableOrder)
+            {
+                var sourceCount = sourceCounts[tableName];
+                var targetCount = (int)targetCounts[tableName];
+                if (sourceCount != targetCount)
+                {
+                    throw new InvalidOperationException(
+                        $"Migration count mismatch for {tableName}. Source={sourceCount}; Target={targetCount}.");
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            _logger.LogInformation(
+                "SQLite to PostgreSQL migration completed successfully. Source={SourcePath}; Tables={TableCount}",
+                fullPath,
+                sourceCounts.Count);
+
+            return new SqliteMigrationReport(fullPath, sourceCounts, targetCounts);
+        });
     }
 
     private async Task EnsureTargetDatabaseIsEmptyAsync(CancellationToken cancellationToken)

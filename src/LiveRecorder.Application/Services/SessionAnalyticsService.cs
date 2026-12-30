@@ -31,7 +31,10 @@ public sealed class SessionAnalyticsService
     {
         var normalizedOffsetMinutes = Math.Clamp(utcOffsetMinutes, -840, 840);
         var (windowStartUtc, windowEndUtc) = GetUtcWindow(localDate, normalizedOffsetMinutes);
-        var sessions = await _recordSessionRepository.ListAsync(cancellationToken: cancellationToken);
+        var sessions = await _recordSessionRepository.ListOverlappingWindowAsync(
+            windowStartUtc,
+            windowEndUtc,
+            cancellationToken);
         var allLogs = await _systemLogRepository.ListByWindowAsync(
             fromUtc: windowStartUtc,
             toUtcExclusive: windowEndUtc,
@@ -61,6 +64,7 @@ public sealed class SessionAnalyticsService
 
             overlappingSessionIds.Add(session.Id);
             var overlappingTasks = session.RecordTasks
+                .Where(static task => !task.IsHiddenArtifactSource)
                 .Where(task => OverlapsWindow(
                     GetTaskStart(task),
                     GetTaskEnd(task, sessionEnd),

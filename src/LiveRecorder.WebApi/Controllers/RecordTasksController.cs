@@ -88,11 +88,12 @@ public sealed class RecordTasksController : ControllerBase
         var pendingUploadMetrics = await _recordResultRepository.GetPendingUploadMetricsAsync(cancellationToken);
         var notUploadedCount = pendingUploadMetrics.Count;
         var failedArtifactCount = await _recordResultRepository.CountFailedArtifactAsync(cancellationToken);
-        var succeededCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Succeeded, null, cancellationToken);
-        var failedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Failed, null, cancellationToken);
-        var queuedCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Queued, null, cancellationToken);
-        var uploadingCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.Uploading, null, cancellationToken);
-        var waitingRetryCount = await _recordResultRepository.CountUploadStatusAsync(RecordArtifactUploadStatus.WaitingRetry, null, cancellationToken);
+        var statusCounts = await _recordResultRepository.CountByUploadStatusAsync(cancellationToken);
+        var succeededCount = statusCounts.GetValueOrDefault(RecordArtifactUploadStatus.Succeeded);
+        var failedCount = statusCounts.GetValueOrDefault(RecordArtifactUploadStatus.Failed);
+        var queuedCount = statusCounts.GetValueOrDefault(RecordArtifactUploadStatus.Queued);
+        var uploadingCount = statusCounts.GetValueOrDefault(RecordArtifactUploadStatus.Uploading);
+        var waitingRetryCount = statusCounts.GetValueOrDefault(RecordArtifactUploadStatus.WaitingRetry);
         var hasQuery = !string.IsNullOrWhiteSpace(query);
         var matchingFailedCount = filter is null or RecordArtifactUploadStatus.Failed
             ? hasQuery

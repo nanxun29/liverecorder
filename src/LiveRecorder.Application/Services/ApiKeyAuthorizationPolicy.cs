@@ -34,9 +34,12 @@ public static class ApiKeyAuthorizationPolicy
         PathString path,
         out string denyReason)
     {
+        var normalizedValue = (path.Value ?? string.Empty).TrimEnd('/');
+        var normalizedPath = new PathString(normalizedValue.Length == 0 ? "/" : normalizedValue);
+
         // Permanent guardrail: NO API key (even Admin) can manage passwords, logout, SSO, or API keys.
-        if (path.StartsWithSegments("/api/auth/api-keys", StringComparison.OrdinalIgnoreCase) ||
-            AlwaysBlockedExactPaths.Any(blocked => path.Equals(blocked, StringComparison.OrdinalIgnoreCase)))
+        if (normalizedPath.StartsWithSegments("/api/auth/api-keys", StringComparison.OrdinalIgnoreCase) ||
+            AlwaysBlockedExactPaths.Any(blocked => normalizedPath.Equals(blocked, StringComparison.OrdinalIgnoreCase)))
         {
             denyReason = "出于安全限制，API 密钥禁止访问密码、单点登录或密钥管理接口。";
             return false;
@@ -52,9 +55,9 @@ public static class ApiKeyAuthorizationPolicy
                 return false;
             }
 
-            if (path.Equals("/api/settings/export", StringComparison.OrdinalIgnoreCase))
+            if (normalizedPath.StartsWithSegments("/api/settings", StringComparison.OrdinalIgnoreCase))
             {
-                denyReason = "只读 API 密钥禁止导出含敏感凭据的系统设置。";
+                denyReason = "只读 API 密钥禁止读取含敏感凭据的系统设置，请使用管理员权限密钥。";
                 return false;
             }
 
@@ -64,22 +67,15 @@ public static class ApiKeyAuthorizationPolicy
 
         if (scope == ApiKeyScope.Operate)
         {
-            if (path.Equals("/api/settings/export", StringComparison.OrdinalIgnoreCase) ||
-                path.Equals("/api/settings/import", StringComparison.OrdinalIgnoreCase))
+            if (normalizedPath.StartsWithSegments("/api/settings", StringComparison.OrdinalIgnoreCase))
             {
-                denyReason = "操作权限（Operate）API 密钥禁止导出或导入系统设置。";
-                return false;
-            }
-
-            if (path.StartsWithSegments("/api/settings", StringComparison.OrdinalIgnoreCase) && !isReadMethod)
-            {
-                denyReason = "操作权限（Operate）API 密钥禁止修改系统设置，请使用管理员权限密钥。";
+                denyReason = "操作权限（Operate）API 密钥禁止访问或修改含敏感凭据的系统设置，请使用管理员权限密钥。";
                 return false;
             }
 
             if (!isReadMethod &&
-                (OperateBlockedDestructivePaths.Any(blocked => path.Equals(blocked, StringComparison.OrdinalIgnoreCase)) ||
-                 path.Equals("/api/cleanup-operations", StringComparison.OrdinalIgnoreCase)))
+                (OperateBlockedDestructivePaths.Any(blocked => normalizedPath.Equals(blocked, StringComparison.OrdinalIgnoreCase)) ||
+                 normalizedPath.Equals("/api/cleanup-operations", StringComparison.OrdinalIgnoreCase)))
             {
                 denyReason = "操作权限（Operate）API 密钥禁止执行高危批量删除或清理任务，请使用管理员权限密钥。";
                 return false;

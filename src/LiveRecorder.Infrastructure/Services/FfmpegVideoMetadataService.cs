@@ -49,27 +49,35 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
             process.Start();
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(ProbeTimeout);
-            var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await process.WaitForExitAsync(timeoutCts.Token);
-            var output = await outputTask;
-            var error = await errorTask;
-
-            if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
+            try
             {
-                var metadata = ParseFfprobeOutput(output);
-                if (metadata is not null)
+                var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+                await process.WaitForExitAsync(timeoutCts.Token);
+                var output = await outputTask;
+                var error = await errorTask;
+
+                if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
                 {
-                    return metadata;
+                    var metadata = ParseFfprobeOutput(output);
+                    if (metadata is not null)
+                    {
+                        return metadata;
+                    }
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "ffprobe failed for {FilePath}: exitCode={ExitCode}; stderr={Error}",
+                        filePath,
+                        process.ExitCode,
+                        string.IsNullOrWhiteSpace(error) ? "(empty)" : error.Trim());
                 }
             }
-            else
+            catch
             {
-                _logger.LogWarning(
-                    "ffprobe failed for {FilePath}: exitCode={ExitCode}; stderr={Error}",
-                    filePath,
-                    process.ExitCode,
-                    string.IsNullOrWhiteSpace(error) ? "(empty)" : error.Trim());
+                TryKillProcess(process);
+                throw;
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -122,12 +130,11 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
 
             Directory.CreateDirectory(thumbDir);
 
-            var process = new Process
+            using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = GetFfmpegPath(),
-                    Arguments = $"-ss {seekSeconds} -i \"{filePath}\" -vframes 1 -q:v 2 -y \"{thumbPath}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
@@ -135,11 +142,33 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
                 }
             };
 
+            foreach (var argument in new[]
+            {
+                "-ss", seekSeconds.ToString(CultureInfo.InvariantCulture),
+                "-i", filePath,
+                "-vframes", "1",
+                "-q:v", "2",
+                "-y", thumbPath
+            })
+            {
+                process.StartInfo.ArgumentList.Add(argument);
+            }
+
             process.Start();
-            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            await Task.WhenAll(outputTask, errorTask);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(ProbeTimeout);
+            try
+            {
+                var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+                await process.WaitForExitAsync(timeoutCts.Token);
+                await Task.WhenAll(outputTask, errorTask);
+            }
+            catch
+            {
+                TryKillProcess(process);
+                throw;
+            }
 
             if (process.ExitCode == 0 && File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0)
             {
@@ -154,7 +183,7 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
         return null;
     }
 
-    private static VideoMetadata? ParseFfprobeOutput(string json)
+    internal static VideoMetadata? ParseFfprobeOutput(string json)
     {
         try
         {
@@ -167,9 +196,9 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
             long? bitRate = null;
             if (format.HasValue)
             {
-                if (format.Value.TryGetProperty("duration", out var dur) && dur.TryGetDouble(out var d))
+                if (format.Value.TryGetProperty("duration", out var dur) && TryReadDouble(dur, out var d))
                     duration = d;
-                if (format.Value.TryGetProperty("bit_rate", out var br) && br.TryGetInt64(out var b))
+                if (format.Value.TryGetProperty("bit_rate", out var br) && TryReadInt64(br, out var b))
                     bitRate = b;
             }
 
@@ -188,9 +217,9 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
 
                     if (codecType == "video")
                     {
-                        if (stream.TryGetProperty("width", out var w) && w.TryGetInt32(out var wv))
+                        if (stream.TryGetProperty("width", out var w) && TryReadInt32(w, out var wv))
                             width = wv;
-                        if (stream.TryGetProperty("height", out var h) && h.TryGetInt32(out var hv))
+                        if (stream.TryGetProperty("height", out var h) && TryReadInt32(h, out var hv))
                             height = hv;
                         videoCodec = codecName;
                         if (stream.TryGetProperty("r_frame_rate", out var fr) && fr.GetString() is { } frStr)
@@ -208,6 +237,69 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
         catch
         {
             return null;
+        }
+    }
+
+    private static bool TryReadDouble(JsonElement element, out double value)
+    {
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            return element.TryGetDouble(out value);
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            return double.TryParse(element.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static bool TryReadInt64(JsonElement element, out long value)
+    {
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            return element.TryGetInt64(out value);
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            return long.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static bool TryReadInt32(JsonElement element, out int value)
+    {
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            return element.TryGetInt32(out value);
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            return int.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static void TryKillProcess(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Ignore best-effort cleanup errors.
         }
     }
 
@@ -240,11 +332,20 @@ public sealed class FfmpegVideoMetadataService : IVideoMetadataService
             process.Start();
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(ProbeTimeout);
-            var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await process.WaitForExitAsync(timeoutCts.Token);
-            await outputTask;
-            var error = await errorTask;
+            string error;
+            try
+            {
+                var outputTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var errorTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+                await process.WaitForExitAsync(timeoutCts.Token);
+                await outputTask;
+                error = await errorTask;
+            }
+            catch
+            {
+                TryKillProcess(process);
+                throw;
+            }
 
             var metadata = ParseFfmpegHeaderOutput(error);
             if (process.ExitCode == 0 && metadata is not null)

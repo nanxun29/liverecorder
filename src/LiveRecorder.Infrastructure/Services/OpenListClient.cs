@@ -156,12 +156,12 @@ public sealed class OpenListClient : IOpenListClient
         CancellationToken cancellationToken = default)
     {
         var baseUrl = NormalizeBaseUrl(connection.BaseUrl);
-        await GetTokenAsync(connection, forceRefresh: true, cancellationToken);
+        await GetTokenAsync(connection, forceRefresh: true, recordHealth: false, cancellationToken);
 
         using var client = _httpClientFactory.CreateClient("openlist");
         using var response = await client.GetAsync($"{baseUrl}/api/public/settings", cancellationToken);
         var envelope = await ReadEnvelopeAsync(response, cancellationToken);
-        EnsureSuccess(envelope, "OpenList connection test");
+        EnsureSuccess(envelope, "OpenList connection test", recordHealth: false);
 
         string? version = null;
         if (envelope.Data is { ValueKind: JsonValueKind.Object } data &&
@@ -245,8 +245,9 @@ public sealed class OpenListClient : IOpenListClient
                 HttpMethod.Post,
                 "/api/fs/list",
                 new { path, password = string.Empty, refresh = false, page = 1, per_page = 0 }),
-            cancellationToken);
-        EnsureSuccess(envelope, $"OpenList list '{path}'");
+            cancellationToken,
+            recordHealth: false);
+        EnsureSuccess(envelope, $"OpenList list '{path}'", recordHealth: false);
 
         if (envelope.Data is not { ValueKind: JsonValueKind.Object } data)
         {
@@ -672,13 +673,14 @@ public sealed class OpenListClient : IOpenListClient
     private async Task<ApiEnvelope> SendAuthorizedAsync(
         OpenListConnectionRequest connection,
         Func<HttpRequestMessage> requestFactory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool recordHealth = true)
     {
         ApiEnvelope? lastUnauthorized = null;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var forceRefresh = attempt > 0;
-            var token = await GetTokenAsync(connection, forceRefresh, cancellationToken);
+            var token = await GetTokenAsync(connection, forceRefresh, recordHealth, cancellationToken);
             var baseUrl = NormalizeBaseUrl(connection.BaseUrl);
             using var client = _httpClientFactory.CreateClient("openlist");
             using var request = requestFactory();
@@ -707,13 +709,24 @@ public sealed class OpenListClient : IOpenListClient
             failure.HttpStatusCode,
             failure.Message,
             failure.RetryAfter);
-        _healthState.MarkProviderFailure(exception, DateTimeOffset.UtcNow);
+        if (recordHealth)
+        {
+            _healthState.MarkProviderFailure(exception, DateTimeOffset.UtcNow);
+        }
+
         throw exception;
     }
+
+    private Task<string> GetTokenAsync(
+        OpenListConnectionRequest connection,
+        bool forceRefresh,
+        CancellationToken cancellationToken) =>
+        GetTokenAsync(connection, forceRefresh, recordHealth: true, cancellationToken);
 
     private async Task<string> GetTokenAsync(
         OpenListConnectionRequest connection,
         bool forceRefresh,
+        bool recordHealth,
         CancellationToken cancellationToken)
     {
         var cacheKey = BuildCacheKey(connection);
@@ -738,7 +751,7 @@ public sealed class OpenListClient : IOpenListClient
                 JsonOptions,
                 cancellationToken);
             var envelope = await ReadEnvelopeAsync(response, cancellationToken);
-            EnsureSuccess(envelope, "OpenList login");
+            EnsureSuccess(envelope, "OpenList login", recordHealth);
             if (envelope.Data is not { ValueKind: JsonValueKind.Object } data ||
                 !data.TryGetProperty("token", out var tokenElement) ||
                 string.IsNullOrWhiteSpace(tokenElement.GetString()))
@@ -748,7 +761,11 @@ public sealed class OpenListClient : IOpenListClient
 
             var token = tokenElement.GetString()!;
             _tokens[cacheKey] = new TokenCacheEntry(token, DateTimeOffset.UtcNow.AddMinutes(20));
-            _healthState.MarkHealthy();
+            if (recordHealth)
+            {
+                _healthState.MarkHealthy();
+            }
+
             return token;
         }
         finally
@@ -811,7 +828,7 @@ public sealed class OpenListClient : IOpenListClient
         }
     }
 
-    private void EnsureSuccess(ApiEnvelope envelope, string operation)
+    private void EnsureSuccess(ApiEnvelope envelope, string operation, bool recordHealth = true)
     {
         if (envelope.Code != 200 || (int)envelope.HttpStatusCode >= 400)
         {
@@ -821,7 +838,7 @@ public sealed class OpenListClient : IOpenListClient
                 envelope.HttpStatusCode,
                 envelope.Message,
                 envelope.RetryAfter);
-            if (exception.IsRateLimited || exception.IsAuthenticationFailure)
+            if (recordHealth && (exception.IsRateLimited || exception.IsAuthenticationFailure))
             {
                 _healthState.MarkProviderFailure(exception, DateTimeOffset.UtcNow);
             }
@@ -829,7 +846,10 @@ public sealed class OpenListClient : IOpenListClient
             throw exception;
         }
 
-        _healthState.MarkHealthy();
+        if (recordHealth)
+        {
+            _healthState.MarkHealthy();
+        }
     }
 
     private static bool ContainsAny(string? value, params string[] candidates) =>

@@ -413,6 +413,12 @@ public sealed class EventScriptService : IEventScriptService
                 process.ExitCode == 0 ? ScriptFailureKind.None : ScriptFailureKind.ExitCode);
             outcomeLevel = process.ExitCode == 0 ? SystemLogLevel.Info : SystemLogLevel.Warning;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            TryKill(process);
+            TryDeleteFile(scriptLogPath);
+            throw;
+        }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             TryKill(process);
@@ -680,7 +686,34 @@ public sealed class EventScriptService : IEventScriptService
 
         try
         {
-            var output = await File.ReadAllTextAsync(scriptLogPath, CancellationToken.None);
+            const int maxLogBytes = 32 * 1024;
+            string output;
+            await using (var stream = new FileStream(
+                scriptLogPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite))
+            {
+                var buffer = new byte[maxLogBytes];
+                var totalRead = 0;
+                while (totalRead < maxLogBytes)
+                {
+                    var read = await stream.ReadAsync(buffer.AsMemory(totalRead, maxLogBytes - totalRead), CancellationToken.None);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    totalRead += read;
+                }
+
+                output = Encoding.UTF8.GetString(buffer, 0, totalRead);
+                if (stream.Length > maxLogBytes)
+                {
+                    output += "\n... [script log truncated at 32KB]";
+                }
+            }
+
             var trimmedOutput = output.Trim();
             if (string.IsNullOrWhiteSpace(trimmedOutput))
             {

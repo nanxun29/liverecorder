@@ -246,6 +246,37 @@ builder.Services.AddHttpClient("oauth", client =>
     UseCookies = false
 });
 
+builder.Services.AddHttpClient("upload", client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+    client.DefaultRequestVersion = HttpVersion.Version11;
+    client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+})
+.ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+{
+    PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+    MaxConnectionsPerServer = 8,
+    ConnectTimeout = TimeSpan.FromSeconds(15),
+    UseCookies = false
+});
+
+builder.Services.AddHttpClient("webhook", client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+    client.DefaultRequestVersion = HttpVersion.Version11;
+    client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+})
+.ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+{
+    AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+    AllowAutoRedirect = false,
+    ConnectTimeout = TimeSpan.FromSeconds(10),
+    UseCookies = false
+});
+
 var defaultConnection = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is required.");
 
@@ -270,10 +301,6 @@ builder.Services.AddDbContext<LiveRecorderDbContext>(options =>
     {
         npgsql.MigrationsAssembly(typeof(LiveRecorderDbContext).Assembly.FullName);
         npgsql.CommandTimeout(connectionStringBuilder.CommandTimeout);
-        npgsql.EnableRetryOnFailure(
-            maxRetryCount: 3,
-            maxRetryDelay: TimeSpan.FromSeconds(15),
-            errorCodesToAdd: null);
         npgsql.ExecutionStrategy(dependencies =>
             new CircuitAwareExecutionStrategy(
                 dependencies,
@@ -318,7 +345,7 @@ builder.Services.AddScoped<RecordSessionCleanupResolver>();
 builder.Services.AddScoped<CleanupOperationCoordinator>();
 builder.Services.AddScoped<RetentionCleanupService>();
 builder.Services.AddScoped<StoppedOrphanRecordSessionCleanupService>();
-builder.Services.AddScoped<PlatformHttpClientFactory>();
+builder.Services.AddSingleton<PlatformHttpClientFactory>();
 builder.Services.AddScoped<PlatformHttpRequestService>();
 builder.Services.AddScoped<RecordUploadService>();
 builder.Services.AddScoped<CompletionDispatchService>();
@@ -395,12 +422,16 @@ var webRootPath = app.Environment.WebRootPath ?? Path.Combine(app.Environment.Co
 var hasBundledFrontend = File.Exists(Path.Combine(webRootPath, "index.html"));
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
-app.UseSwagger();
-app.UseSwaggerUI(options =>
+var swaggerEnabled = app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:Enabled");
+if (swaggerEnabled)
 {
-    options.SwaggerEndpoint("/swagger/v1/swagger.json", "Live Recorder API v1");
-    options.SwaggerEndpoint("/api/openapi/ai.json", "Live Recorder AI API (OpenAI / Dify / Coze)");
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", "Live Recorder API v1");
+        options.SwaggerEndpoint("/api/openapi/ai.json", "Live Recorder AI API (OpenAI / Dify / Coze)");
+    });
+}
 app.UseCors("frontend");
 if (hasBundledFrontend)
 {
@@ -410,7 +441,7 @@ if (hasBundledFrontend)
 
 app.UseMiddleware<ApiTokenAuthenticationMiddleware>();
 
-if (!hasBundledFrontend)
+if (!hasBundledFrontend && swaggerEnabled)
 {
     app.MapGet("/", () => Results.Redirect("/swagger"));
 }
@@ -448,7 +479,7 @@ app.MapControllers();
 app.MapGet("/health", () => Results.Ok(new { status = "healthy", timestamp = DateTimeOffset.UtcNow }));
 
 // /health/ready — readiness: can we reach the database?
-app.MapGet("/health/ready", async (CancellationToken cancellationToken) =>
+app.MapGet("/health/ready", async (ILogger<Program> logger, CancellationToken cancellationToken) =>
 {
     var readyResult = new HealthReadyResponse
     {
@@ -457,7 +488,7 @@ app.MapGet("/health/ready", async (CancellationToken cancellationToken) =>
         Database = new DatabaseHealthStatus()
     };
 
-    if (DatabaseCircuitBreaker.IsOpen)
+    if (!DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var isHalfOpenProbe))
     {
         readyResult.Status = "degraded";
         readyResult.Database = new DatabaseHealthStatus
@@ -473,7 +504,7 @@ app.MapGet("/health/ready", async (CancellationToken cancellationToken) =>
     {
         // Lightweight probe: just test connectivity with a 2-second timeout
         await using var connection = new NpgsqlConnection(connectionStringBuilder.ConnectionString);
-        var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         probeCts.CancelAfter(TimeSpan.FromSeconds(2));
 
         await connection.OpenAsync(probeCts.Token);
@@ -481,20 +512,40 @@ app.MapGet("/health/ready", async (CancellationToken cancellationToken) =>
         cmd.CommandText = "SELECT 1";
         await cmd.ExecuteScalarAsync(probeCts.Token);
 
+        DatabaseCircuitBreaker.RecordSuccess();
         readyResult.Database = new DatabaseHealthStatus { Reachable = true };
         return Results.Ok(readyResult);
     }
-    catch (Exception ex)
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
     {
-        DatabaseCircuitBreaker.RecordFailure();
         readyResult.Status = "unhealthy";
         readyResult.Database = new DatabaseHealthStatus
         {
             Reachable = false,
-            Reason = ex.Message,
+            Reason = "Readiness probe cancelled",
             ConsecutiveFailures = DatabaseCircuitBreaker.ConsecutiveFailures
         };
         return Results.Json(readyResult, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (Exception ex)
+    {
+        logger.LogWarning(ex, "Database readiness probe failed");
+        DatabaseCircuitBreaker.RecordFailure(ex is OperationCanceledException ? new TimeoutException("Database readiness probe timed out.", ex) : ex);
+        readyResult.Status = "unhealthy";
+        readyResult.Database = new DatabaseHealthStatus
+        {
+            Reachable = false,
+            Reason = "Database connectivity probe failed",
+            ConsecutiveFailures = DatabaseCircuitBreaker.ConsecutiveFailures
+        };
+        return Results.Json(readyResult, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    finally
+    {
+        if (isHalfOpenProbe)
+        {
+            DatabaseCircuitBreaker.ReleaseHalfOpenProbe();
+        }
     }
 });
 
@@ -569,15 +620,19 @@ if (resetRecordingData)
     var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
     var before = await ReadRecordingDataCountsAsync(dbContext);
 
-    await using var transaction = await dbContext.Database.BeginTransactionAsync();
-    await dbContext.SystemLogEntries
-        .Where(item => item.LiveRoomId != null || item.RecordSessionId != null || item.RecordTaskId != null)
-        .ExecuteDeleteAsync();
-    await dbContext.RecordResults.ExecuteDeleteAsync();
-    await dbContext.RecordTasks.ExecuteDeleteAsync();
-    await dbContext.RecordSessions.ExecuteDeleteAsync();
-    await dbContext.LiveRooms.ExecuteDeleteAsync();
-    await transaction.CommitAsync();
+    var strategy = dbContext.Database.CreateExecutionStrategy();
+    await strategy.ExecuteAsync(async () =>
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync();
+        await dbContext.SystemLogEntries
+            .Where(item => item.LiveRoomId != null || item.RecordSessionId != null || item.RecordTaskId != null)
+            .ExecuteDeleteAsync();
+        await dbContext.RecordResults.ExecuteDeleteAsync();
+        await dbContext.RecordTasks.ExecuteDeleteAsync();
+        await dbContext.RecordSessions.ExecuteDeleteAsync();
+        await dbContext.LiveRooms.ExecuteDeleteAsync();
+        await transaction.CommitAsync();
+    });
 
     var after = await ReadRecordingDataCountsAsync(dbContext);
     Console.WriteLine("Recording data reset complete.");

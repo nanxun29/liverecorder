@@ -567,8 +567,8 @@ export function LiveRoomsPage() {
   }
 
   const openRecordDialog = (room: LiveRoom) => {
-    if (!room.isEnabled) {
-      toast.warning('该直播间当前已停用，请先启用')
+    if (room.currentRecordingState === 2) {
+      toast.info('该直播间当前正在录制中')
       return
     }
     setRecordRoom(room)
@@ -592,7 +592,10 @@ export function LiveRoomsPage() {
         <TooltipContent>更多操作</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align='end'>
-        <DropdownMenuItem disabled={!room.isEnabled} onClick={() => openRecordDialog(room)}>
+        <DropdownMenuItem
+          disabled={room.currentRecordingState === 2}
+          onClick={() => openRecordDialog(room)}
+        >
           <Video />
           开始录制
         </DropdownMenuItem>
@@ -1144,7 +1147,7 @@ export function LiveRoomsPage() {
               配置
             </Button>
             <Button
-              disabled={!detailRoom?.isEnabled}
+              disabled={!detailRoom || detailRoom.currentRecordingState === 2}
               onClick={() => {
                 if (detailRoom) openRecordDialog(detailRoom)
               }}

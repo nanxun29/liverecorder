@@ -93,8 +93,7 @@ public sealed class BandwidthStatisticsService
         }
 
         var bitrates = new List<double>();
-        long maxBytes = 0;
-        long finalBytes = 0;
+        var maxBytesByTask = new Dictionary<(Guid SessionId, Guid TaskId), long>();
 
         foreach (var entry in bandwidthLogs)
         {
@@ -104,10 +103,13 @@ public sealed class BandwidthStatisticsService
             try
             {
                 using var doc = JsonDocument.Parse(entry.Detail);
-                if (doc.RootElement.TryGetProperty("bytesDownloaded", out var bd) && bd.TryGetInt64(out var bv))
+                if (doc.RootElement.TryGetProperty("bytesDownloaded", out var bd) && bd.TryGetInt64(out var bv) && bv > 0)
                 {
-                    if (bv > maxBytes) maxBytes = bv;
-                    finalBytes = bv;
+                    var key = (entry.RecordSessionId ?? Guid.Empty, entry.RecordTaskId ?? Guid.Empty);
+                    if (!maxBytesByTask.TryGetValue(key, out var existing) || bv > existing)
+                    {
+                        maxBytesByTask[key] = bv;
+                    }
                 }
 
                 if (doc.RootElement.TryGetProperty("bitrateKbps", out var br) && br.TryGetDouble(out var bkv))
@@ -121,12 +123,13 @@ public sealed class BandwidthStatisticsService
             }
         }
 
+        var totalBytes = maxBytesByTask.Values.Sum();
         var avgBitrate = bitrates.Count > 0 ? bitrates.Average() : 0;
         var peakBitrate = bitrates.Count > 0 ? bitrates.Max() : 0;
 
         return new BandwidthSummaryDto
         {
-            TotalTrafficMB = finalBytes / (1024.0 * 1024.0),
+            TotalTrafficMB = totalBytes / (1024.0 * 1024.0),
             AverageBitrateKbps = avgBitrate,
             PeakBitrateKbps = peakBitrate
         };

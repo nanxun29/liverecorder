@@ -205,10 +205,58 @@ public sealed class OperationJobCoordinator
             return false;
         }
 
-        // Claims the row before running the handler. The worker is a single loop per instance
-        // (matching CleanupOperationCoordinator), so a read-modify-write claim is sufficient here.
-        job.MarkRunning(DateTimeOffset.UtcNow);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        var claimedAt = DateTimeOffset.UtcNow;
+        if (_dbContext.Database.IsRelational())
+        {
+            var claimed = await _dbContext.OperationJobs
+                .Where(item => item.Id == job.Id &&
+                               item.Status == OperationJobStatus.Queued &&
+                               item.CancelRequestedAt == null)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(static item => item.Status, OperationJobStatus.Running)
+                        .SetProperty(static item => item.StartedAt, claimedAt),
+                    cancellationToken);
+
+            if (claimed == 0)
+            {
+                return true;
+            }
+
+            await _dbContext.Entry(job).ReloadAsync(cancellationToken);
+        }
+        else
+        {
+            if (job.CancelRequestedAt is not null)
+            {
+                job.MarkCancelled("操作在开始执行前已被取消。", claimedAt);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                _broadcaster.Publish(OperationJobSupport.Map(job));
+                return true;
+            }
+
+            job.MarkRunning(claimedAt);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        using var registration = _cancellationRegistry.Register(job.Id);
+
+        // Re-check CancelRequestedAt after registering so a cancel arriving between
+        // claim and registration is never missed.
+        var cancelRequested = await _dbContext.OperationJobs
+            .AsNoTracking()
+            .Where(item => item.Id == job.Id)
+            .Select(static item => item.CancelRequestedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (cancelRequested is not null)
+        {
+            await CompleteAsync(
+                job.Id,
+                new OperationJobProgressSnapshot(null, null, null, null, null, [], null),
+                static (entity, _) => entity.MarkCancelled("操作已取消。", DateTimeOffset.UtcNow),
+                CancellationToken.None);
+            return true;
+        }
 
         _broadcaster.Publish(OperationJobSupport.Map(job));
 
@@ -223,7 +271,6 @@ public sealed class OperationJobCoordinator
             return true;
         }
 
-        using var registration = _cancellationRegistry.Register(job.Id);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(registration.Token, cancellationToken);
         var context = new OperationJobExecutionContext(
             job.Id,
@@ -245,17 +292,26 @@ public sealed class OperationJobCoordinator
                 },
                 CancellationToken.None);
         }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        catch (OperationCanceledException) when (registration.Token.IsCancellationRequested)
         {
+            await context.FlushAsync(CancellationToken.None);
             await CompleteAsync(
                 job.Id,
                 context.Snapshot(),
                 static (entity, _) => entity.MarkCancelled("操作已取消。", DateTimeOffset.UtcNow),
                 CancellationToken.None);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Host shutdown: leave the row Running so RecoverInterruptedOperationsAsync
+            // requeues it on the next startup instead of permanently cancelling it.
+            await context.FlushAsync(CancellationToken.None);
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Operation job {OperationJobId} ({OperationJobKind}) failed", job.Id, job.Kind);
+            await context.FlushAsync(CancellationToken.None);
             await CompleteAsync(
                 job.Id,
                 context.Snapshot(),
@@ -276,7 +332,7 @@ public sealed class OperationJobCoordinator
             using var scope = _serviceScopeFactory.CreateScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
             var job = await dbContext.OperationJobs.FirstOrDefaultAsync(item => item.Id == jobId, cancellationToken);
-            if (job is null)
+            if (job is null || job.IsTerminal)
             {
                 return;
             }

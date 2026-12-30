@@ -214,17 +214,51 @@ public sealed class CleanupOperationCoordinator
         }
 
         var now = DateTimeOffset.UtcNow;
-        operation.MarkRunning(now);
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        if (operation.CancelRequestedAt is not null)
+        if (_dbContext.Database.IsRelational())
         {
-            operation.MarkCancelled(DateTimeOffset.UtcNow);
+            var claimed = await _dbContext.CleanupOperations
+                .Where(item => item.Id == operation.Id &&
+                               item.Status == CleanupOperationStatus.Queued &&
+                               item.CancelRequestedAt == null)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(static item => item.Status, CleanupOperationStatus.Running)
+                        .SetProperty(static item => item.StartedAt, now),
+                    cancellationToken);
+
+            if (claimed == 0)
+            {
+                return true;
+            }
+
+            await _dbContext.Entry(operation).ReloadAsync(cancellationToken);
+        }
+        else
+        {
+            if (operation.CancelRequestedAt is not null)
+            {
+                operation.MarkCancelled(now);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+
+            operation.MarkRunning(now);
             await _dbContext.SaveChangesAsync(cancellationToken);
-            return true;
         }
 
         using var registration = _cancellationRegistry.Register(operation.Id);
+
+        var cancelRequested = await _dbContext.CleanupOperations
+            .AsNoTracking()
+            .Where(item => item.Id == operation.Id)
+            .Select(static item => item.CancelRequestedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (cancelRequested is not null)
+        {
+            await MarkCancelledAsync(operation.Id);
+            return true;
+        }
+
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(registration.Token, cancellationToken);
         var operationToken = linked.Token;
 

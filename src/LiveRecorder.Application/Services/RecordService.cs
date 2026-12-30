@@ -140,17 +140,14 @@ public sealed class RecordService
         var liveRoom = await _liveRoomRepository.GetByIdAsync(request.LiveRoomId, cancellationToken)
             ?? throw new KeyNotFoundException("Live room was not found.");
 
-        if (!liveRoom.IsEnabled)
+        if (!liveRoom.IsEnabled && trackAutoStartDecision)
         {
-            if (trackAutoStartDecision)
-            {
-                await UpdateAutoStartDecisionAsync(
-                    liveRoom,
-                    AutoStartDecisionCodes.SkippedDisabled,
-                    "Auto-start skipped because the live room is disabled.",
-                    detail: null,
-                    cancellationToken);
-            }
+            await UpdateAutoStartDecisionAsync(
+                liveRoom,
+                AutoStartDecisionCodes.SkippedDisabled,
+                "Auto-start skipped because the live room is disabled.",
+                detail: null,
+                cancellationToken);
 
             throw new InvalidOperationException("The live room is disabled. Enable it before starting a recording.");
         }
@@ -324,11 +321,32 @@ public sealed class RecordService
             initialTask.MarkStarting(streamResult.SelectedUrl, initialOutputPath, now);
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            await _ffmpegService.StartAsync(recordSession, initialTask, streamResult, effectiveSettings, cancellationToken);
+            var ffmpegStarted = false;
+            try
+            {
+                await _ffmpegService.StartAsync(recordSession, initialTask, streamResult, effectiveSettings, cancellationToken);
+                ffmpegStarted = true;
 
-            recordSession.MarkRunning(DateTimeOffset.UtcNow);
-            initialTask.MarkRunning(DateTimeOffset.UtcNow);
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
+                recordSession.MarkRunning(DateTimeOffset.UtcNow);
+                initialTask.MarkRunning(DateTimeOffset.UtcNow);
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+            catch
+            {
+                if (ffmpegStarted)
+                {
+                    try
+                    {
+                        await _ffmpegService.KillAndWaitAsync(recordSession.Id, TimeSpan.FromSeconds(5), CancellationToken.None);
+                    }
+                    catch
+                    {
+                        // Best-effort process cleanup on post-start DB failure.
+                    }
+                }
+
+                throw;
+            }
 
             if (trackAutoStartDecision)
             {
@@ -425,6 +443,9 @@ public sealed class RecordService
 
         var recordTasks = await _recordTaskRepository.GetByIdsAsync(taskIds, cancellationToken);
         var tasksById = recordTasks.ToDictionary(static item => item.Id);
+        var allowedOutputRoot = request.DeleteFiles
+            ? (await _systemSettingsService.GetAsync(cancellationToken)).OutputRoot
+            : null;
         var warnings = new List<string>();
         var deletedTaskIds = new List<Guid>();
         var deletedFilePaths = new List<string>();
@@ -463,18 +484,18 @@ public sealed class RecordService
 
             if (request.DeleteFiles)
             {
-                TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths, cancellationToken);
+                TryDeleteRecordOutput(
+                    recordTask,
+                    warnings,
+                    deletedFilePaths,
+                    deletedDanmakuPaths,
+                    allowedOutputRoot,
+                    cancellationToken);
             }
 
             if (recordTask.Result is not null)
             {
                 _recordResultRepository.Remove(recordTask.Result);
-            }
-
-            var relatedLogs = await _systemLogRepository.ListByRecordTaskIdsAsync([recordTask.Id], cancellationToken);
-            if (relatedLogs.Count > 0)
-            {
-                _systemLogRepository.RemoveRange(relatedLogs);
             }
 
             _recordTaskRepository.Remove(recordTask);
@@ -488,12 +509,19 @@ public sealed class RecordService
         var deletedSessionIds = new List<Guid>();
         if (deletedTaskIds.Count > 0)
         {
+            var relatedLogs = await _systemLogRepository.ListByRecordTaskIdsAsync(deletedTaskIds, cancellationToken);
+            if (relatedLogs.Count > 0)
+            {
+                _systemLogRepository.RemoveRange(relatedLogs);
+            }
+
             await _unitOfWork.SaveChangesAsync(cancellationToken);
         }
 
         if (affectedSessionIds.Count > 0)
         {
             var sessions = await _recordSessionRepository.GetByIdsAsync(affectedSessionIds, cancellationToken);
+            var sessionsToDelete = new List<RecordSession>();
             foreach (var session in sessions)
             {
                 if (session.RecordTasks.Count != 0 || IsActiveSessionStatus(session.Status))
@@ -501,14 +529,22 @@ public sealed class RecordService
                     continue;
                 }
 
-                var sessionLogs = await _systemLogRepository.ListByRecordSessionIdsAsync([session.Id], cancellationToken);
+                sessionsToDelete.Add(session);
+                deletedSessionIds.Add(session.Id);
+            }
+
+            if (sessionsToDelete.Count > 0)
+            {
+                var sessionLogs = await _systemLogRepository.ListByRecordSessionIdsAsync(deletedSessionIds, cancellationToken);
                 if (sessionLogs.Count > 0)
                 {
                     _systemLogRepository.RemoveRange(sessionLogs);
                 }
 
-                _recordSessionRepository.Remove(session);
-                deletedSessionIds.Add(session.Id);
+                foreach (var session in sessionsToDelete)
+                {
+                    _recordSessionRepository.Remove(session);
+                }
             }
         }
 
@@ -639,7 +675,7 @@ public sealed class RecordService
         }
 
         var occurredAt = DateTimeOffset.UtcNow;
-        await _eventScriptService.RunSegmentCompletedAsync(
+        var scriptResult = await _eventScriptService.RunSegmentCompletedAsync(
             recordTask.LiveRoom ?? recordSession.LiveRoom,
             recordSession,
             recordTask,
@@ -649,11 +685,18 @@ public sealed class RecordService
             forceRun: true,
             cancellationToken: cancellationToken);
 
+        var succeeded = scriptResult?.Success ?? false;
+        var message = scriptResult is null
+            ? "未配置分片完成事件脚本。"
+            : string.IsNullOrWhiteSpace(scriptResult.Message)
+                ? (succeeded ? "已手动触发分片完成事件。" : "分片完成事件脚本执行失败。")
+                : scriptResult.Message;
+
         await _systemLogService.WriteAsync(
-            SystemLogLevel.Info,
+            succeeded ? SystemLogLevel.Info : SystemLogLevel.Warning,
             "Script",
-            "Segment completed event was triggered manually.",
-            segmentFilePath,
+            succeeded ? "Segment completed event was triggered manually." : "Manual segment completed event script did not succeed.",
+            $"{segmentFilePath} | {message}",
             liveRoomId: recordTask.LiveRoomId,
             recordSessionId: recordTask.RecordSessionId,
             recordTaskId: recordTask.Id,
@@ -662,8 +705,8 @@ public sealed class RecordService
         return new ManualSegmentCompletedTriggerResultDto
         {
             RecordTaskId = recordTask.Id,
-            Success = true,
-            Message = "已手动触发分片完成事件。"
+            Success = succeeded,
+            Message = message
         };
     }
 
@@ -699,13 +742,7 @@ public sealed class RecordService
 
     private async Task ReconcileActiveSessionsAsync(Guid? liveRoomId, CancellationToken cancellationToken)
     {
-        var sessions = await _recordSessionRepository.ListAsync(liveRoomId, cancellationToken);
-        var activeSessionIds = sessions
-            .Where(item => IsActiveSessionStatus(item.Status))
-            .Select(item => item.Id)
-            .Distinct()
-            .ToArray();
-
+        var activeSessionIds = await _recordSessionRepository.ListActiveIdsAsync(liveRoomId, cancellationToken);
         foreach (var activeSessionId in activeSessionIds)
         {
             await _ffmpegService.TryReconcileInactiveSessionAsync(activeSessionId, cancellationToken);
@@ -1206,19 +1243,20 @@ public sealed class RecordService
         List<string> warnings,
         List<string> deletedFilePaths,
         List<string> deletedDanmakuPaths,
+        string? allowedOutputRoot = null,
         CancellationToken cancellationToken = default)
     {
         var outputPath = recordTask.Result?.FilePath ?? recordTask.OutputFilePath;
         if (!string.IsNullOrWhiteSpace(outputPath))
         {
-            TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}", cancellationToken);
-            TryDeleteIntermediateRecordingArtifacts(outputPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id, cancellationToken);
+            TryDeletePath(outputPath, warnings, deletedFilePaths, $"output for task {recordTask.Id}", allowedOutputRoot, cancellationToken);
+            TryDeleteIntermediateRecordingArtifacts(outputPath, recordTask.OutputFormat, warnings, deletedFilePaths, recordTask.Id, allowedOutputRoot, cancellationToken);
         }
 
         var danmakuPath = recordTask.Result?.DanmakuFilePath;
         if (!string.IsNullOrWhiteSpace(danmakuPath))
         {
-            TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}", cancellationToken);
+            TryDeletePath(danmakuPath, warnings, deletedDanmakuPaths, $"danmaku for task {recordTask.Id}", allowedOutputRoot, cancellationToken);
         }
     }
 
@@ -1228,6 +1266,7 @@ public sealed class RecordService
         List<string> warnings,
         List<string> deletedFilePaths,
         Guid recordTaskId,
+        string? allowedOutputRoot = null,
         CancellationToken cancellationToken = default)
     {
         if (outputFormat != RecordOutputFormat.Mp4)
@@ -1236,7 +1275,7 @@ public sealed class RecordService
         }
 
         var absoluteFinalPath = Path.IsPathRooted(finalOutputPath)
-            ? finalOutputPath
+            ? Path.GetFullPath(finalOutputPath)
             : Path.GetFullPath(finalOutputPath, AppContext.BaseDirectory);
 
         var intermediateCandidates = new[]
@@ -1256,43 +1295,59 @@ public sealed class RecordService
                 continue;
             }
 
-            TryDeletePath(candidate, warnings, deletedFilePaths, $"intermediate output for task {recordTaskId}", cancellationToken);
+            TryDeletePath(candidate, warnings, deletedFilePaths, $"intermediate output for task {recordTaskId}", allowedOutputRoot, cancellationToken);
         }
     }
 
-    private static void TryDeletePath(
+    internal static void TryDeletePath(
         string path,
         List<string> warnings,
         List<string> deletedPaths,
         string label,
+        string? allowedOutputRoot = null,
         CancellationToken cancellationToken = default)
     {
         // Checked before the try block so a cancel request aborts the batch instead of being
         // swallowed as a deletion warning.
         cancellationToken.ThrowIfCancellationRequested();
 
-        var absolutePath = Path.IsPathRooted(path)
-            ? path
-            : Path.GetFullPath(path, AppContext.BaseDirectory);
+        string absolutePath;
+        try
+        {
+            absolutePath = Path.IsPathRooted(path)
+                ? Path.GetFullPath(path)
+                : Path.GetFullPath(path, AppContext.BaseDirectory);
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"Skipped invalid path for {label}: {ex.Message}");
+            return;
+        }
 
         try
         {
-            if (IsUnsafeDeletionTarget(absolutePath))
+            if (IsUnsafeDeletionTarget(absolutePath, allowedOutputRoot))
             {
                 warnings.Add($"Skipped deleting suspicious path: {absolutePath}");
                 return;
             }
 
-            if (File.Exists(absolutePath))
+            if (Directory.Exists(absolutePath))
             {
-                File.Delete(absolutePath);
-                deletedPaths.Add(absolutePath);
+                warnings.Add($"Skipped deleting directory path for {label}: {absolutePath}");
                 return;
             }
 
-            if (Directory.Exists(absolutePath))
+            if (File.Exists(absolutePath))
             {
-                Directory.Delete(absolutePath, true);
+                var fileInfo = new FileInfo(absolutePath);
+                if (fileInfo.LinkTarget is not null)
+                {
+                    warnings.Add($"Skipped deleting symbolic link for {label}: {absolutePath}");
+                    return;
+                }
+
+                File.Delete(absolutePath);
                 deletedPaths.Add(absolutePath);
                 return;
             }
@@ -1305,12 +1360,31 @@ public sealed class RecordService
         }
     }
 
-    private static bool IsUnsafeDeletionTarget(string absolutePath)
+    internal static bool IsUnsafeDeletionTarget(string absolutePath, string? allowedOutputRoot = null)
     {
-        var normalized = absolutePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalized = Path.GetFullPath(absolutePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var root = Path.GetPathRoot(normalized)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return string.IsNullOrWhiteSpace(normalized) ||
-               normalized.Length < 4 ||
-               string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(normalized) ||
+            normalized.Length < 4 ||
+            string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(allowedOutputRoot))
+        {
+            var normalizedRoot = Path.GetFullPath(allowedOutputRoot, AppContext.BaseDirectory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            var requiredPrefix = normalizedRoot + Path.DirectorySeparatorChar;
+            if (!normalized.StartsWith(requiredPrefix, comparison))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

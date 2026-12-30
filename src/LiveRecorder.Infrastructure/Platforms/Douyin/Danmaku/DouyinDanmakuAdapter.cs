@@ -30,6 +30,8 @@ public sealed class DouyinDanmakuAdapter : ILiveDanmakuAdapter
 
 internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
 {
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ReceiveTimeout = TimeSpan.FromSeconds(90);
     private readonly DouyinHttpClient _douyinHttpClient;
     private readonly ILogger<DouyinDanmakuConnection> _logger;
     private readonly DanmakuConnectionContext _context;
@@ -57,7 +59,7 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
         while (!cancellationToken.IsCancellationRequested)
         {
             ClientWebSocket? socket = null;
-            CancellationTokenSource? heartbeatCancellation = null;
+            CancellationTokenSource? connectionCts = null;
             Task? heartbeatTask = null;
 
             try
@@ -77,30 +79,35 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
                     await onEvent(danmakuEvent);
                 }
 
+                var shouldFallbackToPolling = false;
                 try
                 {
                     var request = await _douyinHttpClient.GetDanmakuWebSocketRequestAsync(bootstrap, cancellationToken);
                     socket = CreateSocket(request);
                     _socket = socket;
-                    await socket.ConnectAsync(request.Uri, cancellationToken);
+                    using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        connectCts.CancelAfter(ConnectTimeout);
+                        await socket.ConnectAsync(request.Uri, connectCts.Token);
+                    }
 
                     _logger.LogInformation(
                         "Douyin danmaku websocket connected for room {WebRoomId}. Endpoint={Endpoint}",
                         _context.RoomId,
                         request.Uri);
 
-                    heartbeatCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    heartbeatTask = RunHeartbeatAsync(socket, request.HeartbeatInterval, heartbeatCancellation.Token);
+                    connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    heartbeatTask = RunHeartbeatAsync(socket, request.HeartbeatInterval, connectionCts);
 
                     backoff = TimeSpan.FromSeconds(1);
-                    await ReceiveLoopAsync(socket, bootstrap, onEvent, cancellationToken);
+                    await ReceiveLoopAsync(socket, bootstrap, onEvent, connectionCts.Token);
 
                     if (!cancellationToken.IsCancellationRequested)
                     {
                         _logger.LogWarning(
                             "Douyin danmaku websocket ended unexpectedly for room {RoomId}. Falling back to HTTP polling.",
                             _context.RoomId);
-                        await RunPollingLoopAsync(bootstrap, onEvent, cancellationToken);
+                        shouldFallbackToPolling = true;
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -113,6 +120,18 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
                         ex,
                         "Douyin danmaku websocket startup failed for room {RoomId}. Falling back to HTTP polling.",
                         _context.RoomId);
+                    shouldFallbackToPolling = true;
+                }
+                finally
+                {
+                    await TeardownSocketAsync(socket, connectionCts, heartbeatTask);
+                    socket = null;
+                    connectionCts = null;
+                    heartbeatTask = null;
+                }
+
+                if (shouldFallbackToPolling && !cancellationToken.IsCancellationRequested)
+                {
                     await RunPollingLoopAsync(bootstrap, onEvent, cancellationToken);
                 }
             }
@@ -126,33 +145,7 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
             }
             finally
             {
-                if (heartbeatCancellation is not null)
-                {
-                    heartbeatCancellation.Cancel();
-                }
-
-                if (heartbeatTask is not null)
-                {
-                    try
-                    {
-                        await heartbeatTask;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogDebug(ex, "Douyin danmaku heartbeat loop ended with an error for room {RoomId}.", _context.RoomId);
-                    }
-                }
-
-                await CloseSocketAsync(socket, cancellationToken);
-                if (ReferenceEquals(_socket, socket))
-                {
-                    _socket = null;
-                }
-
-                heartbeatCancellation?.Dispose();
+                await TeardownSocketAsync(socket, connectionCts, heartbeatTask);
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -172,18 +165,51 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
         _sendGate.Dispose();
     }
 
+    private async Task TeardownSocketAsync(
+        ClientWebSocket? socket,
+        CancellationTokenSource? connectionCts,
+        Task? heartbeatTask)
+    {
+        if (connectionCts is not null)
+        {
+            try { connectionCts.Cancel(); } catch { }
+        }
+
+        if (heartbeatTask is not null)
+        {
+            try
+            {
+                await heartbeatTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Douyin danmaku heartbeat loop ended with an error for room {RoomId}.", _context.RoomId);
+            }
+        }
+
+        await CloseSocketAsync(socket, CancellationToken.None);
+        if (ReferenceEquals(_socket, socket))
+        {
+            _socket = null;
+        }
+
+        connectionCts?.Dispose();
+    }
+
     private ClientWebSocket CreateSocket(DouyinDanmakuWebSocketRequest request)
     {
         var socket = new ClientWebSocket();
-        socket.Options.KeepAliveInterval = Timeout.InfiniteTimeSpan;
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
         socket.Options.SetRequestHeader("Origin", "https://live.douyin.com");
         socket.Options.SetRequestHeader("User-Agent", request.UserAgent);
         socket.Options.SetRequestHeader("Referer", request.Referer);
 
-        var cookies = BuildCookieContainer(request.CookieHeader);
-        if (cookies.Count > 0)
+        if (!string.IsNullOrWhiteSpace(request.CookieHeader))
         {
-            socket.Options.Cookies = cookies;
+            socket.Options.SetRequestHeader("Cookie", request.CookieHeader.Trim());
         }
 
         return socket;
@@ -362,24 +388,39 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
         }
     }
 
-    private async Task RunHeartbeatAsync(ClientWebSocket socket, TimeSpan heartbeatInterval, CancellationToken cancellationToken)
+    private async Task RunHeartbeatAsync(
+        ClientWebSocket socket,
+        TimeSpan heartbeatInterval,
+        CancellationTokenSource connectionCts)
     {
+        var cancellationToken = connectionCts.Token;
         var effectiveInterval = heartbeatInterval <= TimeSpan.Zero
             ? TimeSpan.FromSeconds(10)
             : heartbeatInterval < TimeSpan.FromSeconds(10)
                 ? TimeSpan.FromSeconds(10)
                 : heartbeatInterval;
 
-        while (!cancellationToken.IsCancellationRequested &&
-               socket.State == WebSocketState.Open)
+        try
         {
-            await Task.Delay(effectiveInterval, cancellationToken);
-            if (cancellationToken.IsCancellationRequested || socket.State != WebSocketState.Open)
+            while (!cancellationToken.IsCancellationRequested &&
+                   socket.State == WebSocketState.Open)
             {
-                break;
-            }
+                await Task.Delay(effectiveInterval, cancellationToken);
+                if (cancellationToken.IsCancellationRequested || socket.State != WebSocketState.Open)
+                {
+                    break;
+                }
 
-            await SendFrameAsync(socket, DouyinDanmakuProtocol.CreateHeartbeatFrame(), cancellationToken);
+                await SendFrameAsync(socket, DouyinDanmakuProtocol.CreateHeartbeatFrame(), cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Douyin danmaku heartbeat failed for room {RoomId}; forcing reconnect.", _context.RoomId);
+            try { connectionCts.Cancel(); } catch { }
         }
     }
 
@@ -411,10 +452,12 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
     {
         var buffer = new byte[8192];
         using var output = new MemoryStream();
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        receiveCts.CancelAfter(ReceiveTimeout);
 
         while (true)
         {
-            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken);
+            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), receiveCts.Token);
             if (result.MessageType == WebSocketMessageType.Close)
             {
                 return (WebSocketMessageType.Close, Array.Empty<byte>());
@@ -432,35 +475,6 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
         }
     }
 
-    private static CookieContainer BuildCookieContainer(string? cookieHeader)
-    {
-        var container = new CookieContainer();
-        if (string.IsNullOrWhiteSpace(cookieHeader))
-        {
-            return container;
-        }
-
-        foreach (var segment in cookieHeader.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var separatorIndex = segment.IndexOf('=');
-            if (separatorIndex <= 0)
-            {
-                continue;
-            }
-
-            var name = segment[..separatorIndex].Trim();
-            var value = segment[(separatorIndex + 1)..].Trim();
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                continue;
-            }
-
-            container.Add(new Cookie(name, value, "/", ".douyin.com"));
-        }
-
-        return container;
-    }
-
     private static async Task CloseSocketAsync(ClientWebSocket? socket, CancellationToken cancellationToken)
     {
         if (socket is null)
@@ -472,7 +486,9 @@ internal sealed class DouyinDanmakuConnection : ILiveDanmakuConnection
         {
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
-                await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "disposed", cancellationToken);
+                using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                closeCts.CancelAfter(TimeSpan.FromSeconds(5));
+                await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "disposed", closeCts.Token);
             }
         }
         catch

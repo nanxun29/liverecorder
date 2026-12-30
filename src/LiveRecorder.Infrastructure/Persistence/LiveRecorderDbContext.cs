@@ -90,6 +90,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
                 .HasForeignKey(static x => x.RecordSessionId)
                 .OnDelete(DeleteBehavior.Cascade);
             builder.HasIndex(static x => new { x.RecordSessionId, x.SegmentIndex }).IsUnique();
+            builder.HasIndex(static x => x.Status);
+            builder.HasIndex(static x => x.CreatedAt);
         });
 
         modelBuilder.Entity<RecordSession>(builder =>
@@ -110,6 +112,9 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.HasIndex(static x => x.LiveRoomId)
                 .IsUnique()
                 .HasFilter("\"Status\" IN (0, 1, 2, 3)");
+            builder.HasIndex(static x => x.CreatedAt);
+            builder.HasIndex(static x => x.StartedAt);
+            builder.HasIndex(static x => x.Status);
         });
 
         modelBuilder.Entity<RecordResult>(builder =>
@@ -126,6 +131,8 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.RemoteDanmakuPath).HasMaxLength(2048);
             builder.Property(static x => x.UploadErrorMessage).HasMaxLength(2048);
             builder.HasIndex(static x => x.RecordTaskId).IsUnique();
+            builder.HasIndex(static x => x.UploadStatus);
+            builder.HasIndex(static x => x.CreatedAt);
             builder.HasOne(static x => x.RecordTask)
                 .WithOne(static x => x.Result)
                 .HasForeignKey<RecordResult>(static x => x.RecordTaskId)
@@ -180,6 +187,10 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             builder.Property(static x => x.Message).HasMaxLength(512);
             builder.HasIndex(static x => x.CreatedAt);
             builder.HasIndex(static x => x.RecordSessionId);
+            builder.HasIndex(static x => x.RecordTaskId);
+            builder.HasIndex(static x => x.LiveRoomId);
+            builder.HasIndex(static x => new { x.Level, x.CreatedAt });
+            builder.HasIndex(static x => new { x.Category, x.Message, x.CreatedAt });
         });
 
         modelBuilder.Entity<CleanupOperation>(builder =>
@@ -281,14 +292,41 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             .Where(static task => task.Status is Domain.Enums.RecordTaskStatus.Completed or Domain.Enums.RecordTaskStatus.Stopped)
             .Where(static task => !task.IsHiddenArtifactSource)
             .ToArray();
+        if (terminalTasks.Length == 0)
+        {
+            return;
+        }
+
+        var localResultsByTaskId = ChangeTracker.Entries<RecordResult>()
+            .Select(static entry => entry.Entity)
+            .GroupBy(static item => item.RecordTaskId)
+            .ToDictionary(static g => g.Key, static g => g.First());
+        var missingResultTaskIds = terminalTasks
+            .Where(task => task.Result is null && !localResultsByTaskId.ContainsKey(task.Id))
+            .Select(static task => task.Id)
+            .Distinct()
+            .ToArray();
+        var dbResultsByTaskId = missingResultTaskIds.Length > 0
+            ? await RecordResults
+                .AsNoTracking()
+                .Where(item => missingResultTaskIds.Contains(item.RecordTaskId))
+                .ToDictionaryAsync(static item => item.RecordTaskId, cancellationToken)
+            : new Dictionary<Guid, RecordResult>();
+
+        var localDispatchTaskIds = RecordCompletionDispatches.Local
+            .Select(static item => item.RecordTaskId)
+            .ToHashSet();
+        var candidateTaskIds = new List<Guid>();
         foreach (var task in terminalTasks)
         {
-            var result = task.Result ?? ChangeTracker.Entries<RecordResult>()
-                .Select(static entry => entry.Entity)
-                .FirstOrDefault(item => item.RecordTaskId == task.Id);
-            result ??= await RecordResults
-                .AsNoTracking()
-                .FirstOrDefaultAsync(item => item.RecordTaskId == task.Id, cancellationToken);
+            if (localDispatchTaskIds.Contains(task.Id))
+            {
+                continue;
+            }
+
+            var result = task.Result
+                ?? (localResultsByTaskId.TryGetValue(task.Id, out var localResult) ? localResult : null)
+                ?? (dbResultsByTaskId.TryGetValue(task.Id, out var dbResult) ? dbResult : null);
             var path = result?.FilePath;
             if (string.IsNullOrWhiteSpace(path) ||
                 result?.DurationSeconds is null or <= 0 ||
@@ -298,14 +336,36 @@ public sealed class LiveRecorderDbContext : DbContext, IUnitOfWork
             }
 
             var absolutePath = Path.IsPathRooted(path) ? path : Path.GetFullPath(path, AppContext.BaseDirectory);
-            if (!File.Exists(absolutePath) || new FileInfo(absolutePath).Length <= 0 ||
-                RecordCompletionDispatches.Local.Any(item => item.RecordTaskId == task.Id) ||
-                await RecordCompletionDispatches.AnyAsync(item => item.RecordTaskId == task.Id, cancellationToken))
+            if (!File.Exists(absolutePath) || new FileInfo(absolutePath).Length <= 0)
             {
                 continue;
             }
 
-            await RecordCompletionDispatches.AddAsync(new RecordCompletionDispatch(task.Id, DateTimeOffset.UtcNow), cancellationToken);
+            candidateTaskIds.Add(task.Id);
+        }
+
+        if (candidateTaskIds.Count == 0)
+        {
+            return;
+        }
+
+        var existingDispatchTaskIds = (await RecordCompletionDispatches
+            .AsNoTracking()
+            .Where(item => candidateTaskIds.Contains(item.RecordTaskId))
+            .Select(static item => item.RecordTaskId)
+            .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var taskId in candidateTaskIds.Distinct())
+        {
+            if (existingDispatchTaskIds.Contains(taskId) || localDispatchTaskIds.Contains(taskId))
+            {
+                continue;
+            }
+
+            await RecordCompletionDispatches.AddAsync(new RecordCompletionDispatch(taskId, now), cancellationToken);
+            localDispatchTaskIds.Add(taskId);
         }
     }
 }

@@ -153,8 +153,15 @@ public sealed class ShortFragmentConsolidationService
         var mergeId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}";
         var directory = Path.GetDirectoryName(Path.GetFullPath(target.Result!.FilePath))!;
         var extension = Path.GetExtension(target.Result.FilePath);
+        if (string.IsNullOrWhiteSpace(extension))
+        {
+            extension = session.OutputFormat == RecordOutputFormat.Ts ? ".ts" : ".mp4";
+        }
+
+        var isTsOutput = string.Equals(extension, ".ts", StringComparison.OrdinalIgnoreCase) ||
+                         session.OutputFormat == RecordOutputFormat.Ts;
         var mergedPath = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(target.Result.FilePath)}-merged-{mergeId[..14]}{extension}");
-        var stagingPath = mergedPath + ".partial.mp4";
+        var stagingPath = mergedPath + ".partial" + extension;
         var recoveryDirectory = Path.Combine(directory, ".liverecorder-recovery", session.Id.ToString("N"), mergeId);
         Directory.CreateDirectory(recoveryDirectory);
 
@@ -173,19 +180,23 @@ public sealed class ShortFragmentConsolidationService
         var concatFile = Path.Combine(recoveryDirectory, "concat.txt");
         await File.WriteAllLinesAsync(concatFile, sources.Select(path => $"file '{EscapeConcatPath(Path.GetFullPath(path))}'"), cancellationToken);
 
-        var copied = await RunFfmpegAsync(settings.FfmpegPath,
-            ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-y", stagingPath],
-            cancellationToken);
+        string[] copyArgs = isTsOutput
+            ? ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-f", "mpegts", "-y", stagingPath]
+            : ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-y", stagingPath];
+        var copied = await RunFfmpegAsync(settings.FfmpegPath, copyArgs, cancellationToken);
         if (!copied)
         {
-            copied = await RunFfmpegAsync(settings.FfmpegPath,
-                ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-y", stagingPath],
-                cancellationToken);
+            string[] transcodeArgs = isTsOutput
+                ? ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-f", "mpegts", "-y", stagingPath]
+                : ["-hide_banner", "-loglevel", "warning", "-f", "concat", "-safe", "0", "-i", concatFile, "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-y", stagingPath];
+            copied = await RunFfmpegAsync(settings.FfmpegPath, transcodeArgs, cancellationToken);
         }
 
         var metadata = copied ? await _metadataService.ExtractMetadataAsync(stagingPath, cancellationToken) : null;
         if (metadata?.DurationSeconds is null or <= 0 || string.IsNullOrWhiteSpace(metadata.VideoCodec))
         {
+            TryDeleteFileQuietly(stagingPath);
+            TryDeleteDirectoryQuietly(recoveryDirectory);
             return false;
         }
 
@@ -231,6 +242,18 @@ public sealed class ShortFragmentConsolidationService
 
         await WriteManifestAsync(recoveryDirectory, manifest with { Phase = "completed" }, cancellationToken);
         return true;
+    }
+
+    private static void TryDeleteFileQuietly(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private static void TryDeleteDirectoryQuietly(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
     }
 
     private async Task MoveRecoveryOnlyAsync(IReadOnlyList<RecordTask> group, CancellationToken cancellationToken)
@@ -286,7 +309,8 @@ public sealed class ShortFragmentConsolidationService
         {
             if (!string.IsNullOrWhiteSpace(item.Result?.DanmakuFilePath) && File.Exists(item.Result.DanmakuFilePath))
             {
-                var source = await XDocument.LoadAsync(File.OpenRead(item.Result.DanmakuFilePath), LoadOptions.None, cancellationToken);
+                await using var sourceStream = File.OpenRead(item.Result.DanmakuFilePath);
+                var source = await XDocument.LoadAsync(sourceStream, LoadOptions.None, cancellationToken);
                 foreach (var element in source.Root?.Elements() ?? [])
                 {
                     root.Add(AdjustDanmakuElementOffsets(element, cumulative));

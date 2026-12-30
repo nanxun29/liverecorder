@@ -1375,7 +1375,11 @@ test("round 5 live room online without recording shows single live badge and sup
       await moreBtn.tap();
       await expect(touchPage.locator('[data-slot="dropdown-menu-content"]')).toBeVisible();
       await expect(touchPage.locator('[data-slot="tooltip-content"]')).toHaveCount(0);
-      await touchPage.keyboard.press("Escape");
+      const startItem = touchPage.getByRole("menuitem", { name: "开始录制" });
+      await expect(startItem).toBeEnabled();
+      await startItem.click();
+      await expect(touchPage.getByRole("heading", { name: "启动录制任务" })).toBeVisible();
+      await touchPage.getByRole("button", { name: "取消" }).click();
     } finally {
       await touchContext.close();
     }

@@ -28,17 +28,7 @@ public sealed class OperationJobBackgroundService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        try
-        {
-            using var startupScope = _serviceScopeFactory.CreateScope();
-            var coordinator = startupScope.ServiceProvider.GetRequiredService<OperationJobCoordinator>();
-            await coordinator.RecoverInterruptedOperationsAsync(stoppingToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to recover interrupted operation jobs at startup");
-        }
-
+        var recoveredAtStartup = false;
         var consecutiveErrors = 0;
 
         while (!stoppingToken.IsCancellationRequested)
@@ -53,6 +43,13 @@ public sealed class OperationJobBackgroundService : BackgroundService
 
                 using var scope = _serviceScopeFactory.CreateScope();
                 var coordinator = scope.ServiceProvider.GetRequiredService<OperationJobCoordinator>();
+
+                if (!recoveredAtStartup)
+                {
+                    await coordinator.RecoverInterruptedOperationsAsync(stoppingToken);
+                    recoveredAtStartup = true;
+                }
+
                 var processed = await coordinator.ProcessNextQueuedOperationAsync(stoppingToken);
 
                 if (processed)
@@ -74,13 +71,12 @@ public sealed class OperationJobBackgroundService : BackgroundService
             }
             catch (Exception ex)
             {
-                var isDatabaseError = DatabaseCircuitBreaker.IsNonTransient(ex) ||
+                var isDatabaseError = DatabaseCircuitBreaker.ShouldTripCircuit(ex) ||
                                       ex is Npgsql.NpgsqlException ||
                                       ex is Microsoft.EntityFrameworkCore.DbUpdateException;
 
                 if (isDatabaseError)
                 {
-                    DatabaseCircuitBreaker.RecordFailure();
                     _logger.LogWarning(ex,
                         "Operation job worker: database error (#{ErrorCount}). Circuit state: Open={IsOpen}, Failures={Failures}",
                         consecutiveErrors + 1,

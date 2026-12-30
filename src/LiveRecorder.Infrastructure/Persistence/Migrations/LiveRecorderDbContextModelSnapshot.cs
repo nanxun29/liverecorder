@@ -507,8 +507,12 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("RecordTaskId")
                         .IsUnique();
+
+                    b.HasIndex("UploadStatus");
 
                     b.ToTable("RecordResults", (string)null);
                 });
@@ -571,9 +575,15 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("LiveRoomId")
                         .IsUnique()
                         .HasFilter("\"Status\" IN (0, 1, 2, 3)");
+
+                    b.HasIndex("StartedAt");
+
+                    b.HasIndex("Status");
 
                     b.ToTable("RecordSessions", (string)null);
                 });
@@ -644,9 +654,13 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("LiveRoomId");
 
                     b.HasIndex("MergedIntoRecordTaskId");
+
+                    b.HasIndex("Status");
 
                     b.HasIndex("RecordSessionId", "SegmentIndex")
                         .IsUnique();
@@ -810,7 +824,15 @@ namespace LiveRecorder.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CreatedAt");
 
+                    b.HasIndex("LiveRoomId");
+
                     b.HasIndex("RecordSessionId");
+
+                    b.HasIndex("RecordTaskId");
+
+                    b.HasIndex("Level", "CreatedAt");
+
+                    b.HasIndex("Category", "Message", "CreatedAt");
 
                     b.ToTable("SystemLogEntries", (string)null);
                 });

@@ -117,6 +117,7 @@ public sealed class OAuthService : IOAuthService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         _cache.Remove(DiscoveryCacheKey(normalized.Authority));
+        _cache.Remove(OidcConfigManagerCacheKey(normalized.Authority));
         return normalized;
     }
 
@@ -151,6 +152,10 @@ public sealed class OAuthService : IOAuthService
         var codeVerifier = CreateRandomToken(32);
         var nonce = CreateRandomToken(16);
         var flow = string.Equals(request.Flow, "device", StringComparison.OrdinalIgnoreCase) ? "device" : "web";
+        if (flow == "device" && !settings.DeviceFlowEnabled)
+        {
+            throw new InvalidOperationException("当前未启用设备码登录。");
+        }
 
         _stateStore.SaveState(state, new OAuthStatePayload
         {
@@ -234,15 +239,25 @@ public sealed class OAuthService : IOAuthService
         if (string.Equals(payload.Flow, "device", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(payload.UserCode))
         {
+            if (!settings.DeviceFlowEnabled)
+            {
+                throw new InvalidOperationException("当前未启用设备码登录。");
+            }
+
             // The browser completed the flow for a device code: hand the session to the polling app.
             var pending = _stateStore.GetDevice(payload.UserCode);
-            if (pending is not null)
+            if (pending is null ||
+                pending.ProviderDriven ||
+                !string.Equals(pending.Status, "pending", StringComparison.OrdinalIgnoreCase) ||
+                DateTimeOffset.UtcNow > pending.ExpiresAt)
             {
-                pending.Status = "succeeded";
-                pending.Result = result;
-                pending.Message = "授权成功，请返回 App。";
-                _stateStore.SaveDevice(payload.UserCode, pending);
+                throw new InvalidOperationException("设备码已失效或已完成授权，请重新发起登录。");
             }
+
+            pending.Status = "succeeded";
+            pending.Result = result;
+            pending.Message = "授权成功，请返回 App。";
+            _stateStore.SaveDevice(payload.UserCode, pending);
 
             return new OAuthCallbackResultDto
             {
@@ -389,16 +404,18 @@ public sealed class OAuthService : IOAuthService
         // Provider driven: poll the identity provider on behalf of the app.
         var settings = await GetSettingsAsync(cancellationToken);
         using var client = CreateClient();
-        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        var form = new Dictionary<string, string>
         {
             ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code",
             ["device_code"] = pending.ProviderDeviceCode ?? string.Empty,
             ["client_id"] = pending.ClientId ?? settings.ClientId.Trim()
-        });
-        if (!string.IsNullOrWhiteSpace(pending.ClientSecret) && !string.IsNullOrWhiteSpace(settings.TokenUrl))
+        };
+        if (!string.IsNullOrWhiteSpace(pending.ClientSecret))
         {
-            content.Headers.Add("client_secret", pending.ClientSecret);
+            form["client_secret"] = pending.ClientSecret.Trim();
         }
+
+        using var content = new FormUrlEncodedContent(form);
 
         using var response = await client.PostAsync(pending.TokenEndpoint, content, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -421,11 +438,11 @@ public sealed class OAuthService : IOAuthService
 
         var tokenResponse = ParseTokenResponse(body);
         var endpoints = new OidcEndpoints(
-            pending.TokenEndpoint ?? string.Empty,
-            pending.UserInfoEndpoint,
-            null,
-            null,
-            null);
+            AuthorizeEndpoint: string.Empty,
+            TokenEndpoint: pending.TokenEndpoint,
+            UserInfoEndpoint: pending.UserInfoEndpoint,
+            DeviceAuthorizationEndpoint: null,
+            EndSessionEndpoint: null);
         var claims = await ResolveClaimsAsync(
             settings,
             endpoints,
@@ -611,16 +628,7 @@ public sealed class OAuthService : IOAuthService
         var userInfoEndpoint = endpoints.UserInfoEndpoint;
         if (string.IsNullOrWhiteSpace(userInfoEndpoint))
         {
-            if (!string.IsNullOrWhiteSpace(idToken))
-            {
-                var unverified = ReadClaimsWithoutValidation(idToken);
-                if (unverified is not null)
-                {
-                    return unverified;
-                }
-            }
-
-            throw new InvalidOperationException("无法读取用户信息：既没有可验证的 id_token，也没有配置 userinfo 端点。");
+            throw new InvalidOperationException("无法读取用户信息：既没有通过验签的 id_token，也没有配置 userinfo 端点。");
         }
 
         if (string.IsNullOrWhiteSpace(accessToken))
@@ -670,7 +678,7 @@ public sealed class OAuthService : IOAuthService
         var metadataAddress = $"{authority}/.well-known/openid-configuration";
         try
         {
-            var configurationManager = _cache.GetOrCreate(DiscoveryCacheKey(settings.Authority), entry =>
+            var configurationManager = _cache.GetOrCreate(OidcConfigManagerCacheKey(settings.Authority), entry =>
             {
                 entry.AbsoluteExpirationRelativeToNow = DiscoveryCacheLifetime;
                 return new ConfigurationManager<OpenIdConnectConfiguration>(
@@ -714,28 +722,9 @@ public sealed class OAuthService : IOAuthService
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not InvalidCastException)
         {
             _logger.LogWarning(ex, "id_token validation failed, falling back to the userinfo endpoint");
-            return null;
-        }
-    }
-
-    private static ClaimsIdentity? ReadClaimsWithoutValidation(string idToken)
-    {
-        try
-        {
-            var handler = new JsonWebTokenHandler();
-            if (!handler.CanReadToken(idToken))
-            {
-                return null;
-            }
-
-            var token = handler.ReadJsonWebToken(idToken);
-            return new ClaimsIdentity(token.Claims, "oauth2");
-        }
-        catch
-        {
             return null;
         }
     }
@@ -936,11 +925,11 @@ public sealed class OAuthService : IOAuthService
             if (skipCache)
             {
                 _cache.Remove(cacheKey);
+                _cache.Remove(OidcConfigManagerCacheKey(authority));
             }
 
-            discovered = await _cache.GetOrCreateAsync(cacheKey, async entry =>
+            if (!_cache.TryGetValue(cacheKey, out discovered))
             {
-                entry.AbsoluteExpirationRelativeToNow = DiscoveryCacheLifetime;
                 try
                 {
                     using var client = CreateClient();
@@ -955,7 +944,7 @@ public sealed class OAuthService : IOAuthService
 
                     using var document = JsonDocument.Parse(body);
                     var root = document.RootElement;
-                    return new OidcEndpoints(
+                    discovered = new OidcEndpoints(
                         ReadString(root, "authorization_endpoint") ?? string.Empty,
                         ReadString(root, "token_endpoint"),
                         ReadString(root, "userinfo_endpoint"),
@@ -963,13 +952,14 @@ public sealed class OAuthService : IOAuthService
                         ReadString(root, "end_session_endpoint"),
                         ReadString(root, "issuer") ?? authority,
                         ReadString(root, "jwks_uri"));
+                    _cache.Set(cacheKey, discovered, DiscoveryCacheLifetime);
                 }
                 catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
                 {
                     _logger.LogWarning(ex, "OIDC discovery failed for authority {Authority}", authority);
-                    return new OidcEndpoints(string.Empty, null, null, null, null, authority, null);
+                    discovered = new OidcEndpoints(string.Empty, null, null, null, null, authority, null);
                 }
-            });
+            }
         }
 
         discovered ??= new OidcEndpoints(string.Empty, null, null, null, null, authority, null);
@@ -989,7 +979,9 @@ public sealed class OAuthService : IOAuthService
 
     private HttpClient CreateClient() => _httpClientFactory.CreateClient("oauth");
 
-    private static string DiscoveryCacheKey(string authority) => $"oauth:discovery:{authority.Trim().TrimEnd('/').ToLowerInvariant()}";
+    internal static string DiscoveryCacheKey(string authority) => $"oauth:discovery:{authority.Trim().TrimEnd('/').ToLowerInvariant()}";
+
+    internal static string OidcConfigManagerCacheKey(string authority) => $"oauth:oidc-config:{authority.Trim().TrimEnd('/').ToLowerInvariant()}";
 
     private static OAuthTokenResponse ParseTokenResponse(string body)
     {
@@ -1062,7 +1054,7 @@ public sealed class OAuthService : IOAuthService
         return new string(buffer);
     }
 
-    private static string? NormalizeReturnUrl(string? returnUrl)
+    internal static string? NormalizeReturnUrl(string? returnUrl)
     {
         if (string.IsNullOrWhiteSpace(returnUrl))
         {
@@ -1071,7 +1063,11 @@ public sealed class OAuthService : IOAuthService
 
         var trimmed = returnUrl.Trim();
         // Only in-app absolute paths are allowed, so the callback cannot be used as an open redirect.
-        if (!trimmed.StartsWith('/') || trimmed.StartsWith("//", StringComparison.Ordinal))
+        if (!trimmed.StartsWith('/') ||
+            trimmed.StartsWith("//", StringComparison.Ordinal) ||
+            trimmed.StartsWith("/\\", StringComparison.Ordinal) ||
+            trimmed.Contains('\\') ||
+            trimmed.Any(char.IsControl))
         {
             return null;
         }

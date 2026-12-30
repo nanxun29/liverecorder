@@ -40,9 +40,9 @@ public sealed class UploadSessionOperationHandler : IOperationJobHandler
         var result = await _recordUploadService.UploadSessionAsync(payload.SessionId, cancellationToken);
 
         var queued = result.Items.Count(static item =>
-            item.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry);
-        var failed = result.Items.Count(static item => item.UploadStatus == RecordArtifactUploadStatus.Failed);
-        foreach (var item in result.Items.Where(static item => item.UploadStatus == RecordArtifactUploadStatus.Failed).Take(20))
+            item.Success && item.UploadStatus is RecordArtifactUploadStatus.Queued or RecordArtifactUploadStatus.WaitingRetry);
+        var failed = result.Items.Count(static item => !item.Success || item.UploadStatus == RecordArtifactUploadStatus.Failed);
+        foreach (var item in result.Items.Where(static item => !item.Success || item.UploadStatus == RecordArtifactUploadStatus.Failed).Take(20))
         {
             context.AddWarning($"{item.RecordTaskId}：{item.Message}");
         }

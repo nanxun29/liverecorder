@@ -15,21 +15,38 @@ namespace LiveRecorder.Infrastructure.Services;
 
 public sealed class RecordUploadService
 {
+    private static readonly TimeSpan UploadRequestTimeout = TimeSpan.FromMinutes(10);
+    private static readonly Lazy<HttpClient> FallbackHttpClient = new(static () =>
+        new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+            MaxConnectionsPerServer = 8,
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            UseCookies = false
+        })
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        });
+
     private readonly LiveRecorderDbContext _dbContext;
     private readonly ISystemSettingsService _systemSettingsService;
     private readonly ISystemLogService _systemLogService;
     private readonly OpenListUploadQueueService _openListUploadQueue;
+    private readonly IHttpClientFactory? _httpClientFactory;
 
     public RecordUploadService(
         LiveRecorderDbContext dbContext,
         ISystemSettingsService systemSettingsService,
         ISystemLogService systemLogService,
-        OpenListUploadQueueService openListUploadQueue)
+        OpenListUploadQueueService openListUploadQueue,
+        IHttpClientFactory? httpClientFactory = null)
     {
         _dbContext = dbContext;
         _systemSettingsService = systemSettingsService;
         _systemLogService = systemLogService;
         _openListUploadQueue = openListUploadQueue;
+        _httpClientFactory = httpClientFactory;
     }
 
     public async Task<RecordArtifactUploadItemResultDto?> TryAutoUploadTaskAsync(
@@ -119,12 +136,7 @@ public sealed class RecordUploadService
                 FailedCount = 1,
                 Items =
                 [
-                    new RecordArtifactUploadItemResultDto
-                    {
-                        RecordTaskId = Guid.Empty,
-                        Success = false,
-                        Message = "Recording session was not found."
-                    }
+                    CreateFailureResult(Guid.Empty, "Recording session was not found.")
                 ]
             };
         }
@@ -196,14 +208,16 @@ public sealed class RecordUploadService
                     Provider = recordResult.LastUploadProvider,
                     RemoteVideoPath = recordResult.RemoteVideoPath,
                     RemoteDanmakuPath = recordResult.RemoteDanmakuPath,
-                    DeletedLocalFilesAfterUpload = recordResult.DeletedLocalFilesAfterUpload
+                    DeletedLocalFilesAfterUpload = recordResult.DeletedLocalFilesAfterUpload,
+                    UploadStatus = RecordArtifactUploadStatus.Succeeded,
+                    ProgressPercent = 100
                 };
             }
 
             return CreateFailureResult(recordTaskId, "No local recording artifacts are available for upload.");
         }
 
-        var uploader = CreateUploader(settings);
+        var uploader = CreateUploader(settings, () => _httpClientFactory?.CreateClient("upload") ?? FallbackHttpClient.Value);
         recordResult.MarkUploadStarted(uploader.ProviderName, DateTimeOffset.UtcNow);
         await _dbContext.SaveChangesAsync(cancellationToken);
         try
@@ -243,7 +257,7 @@ public sealed class RecordUploadService
                 remoteDanmakuPath,
                 deletedLocalFiles,
                 DateTimeOffset.UtcNow);
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            await _dbContext.SaveChangesAsync(CancellationToken.None);
 
             await _systemLogService.WriteAsync(
                 deletionWarning is null ? SystemLogLevel.Info : SystemLogLevel.Warning,
@@ -253,7 +267,7 @@ public sealed class RecordUploadService
                 liveRoomId: recordTask.LiveRoomId,
                 recordSessionId: recordTask.RecordSessionId,
                 recordTaskId: recordTask.Id,
-                cancellationToken: cancellationToken);
+                cancellationToken: CancellationToken.None);
 
             return new RecordArtifactUploadItemResultDto
             {
@@ -265,13 +279,18 @@ public sealed class RecordUploadService
                 Provider = uploader.ProviderName,
                 RemoteVideoPath = remoteVideoPath,
                 RemoteDanmakuPath = remoteDanmakuPath,
-                DeletedLocalFilesAfterUpload = deletedLocalFiles
+                DeletedLocalFilesAfterUpload = deletedLocalFiles,
+                UploadStatus = RecordArtifactUploadStatus.Succeeded,
+                ProgressPercent = 100
             };
         }
         catch (Exception ex)
         {
-            recordResult.MarkUploadFailed(uploader.ProviderName, ex.Message, DateTimeOffset.UtcNow);
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            var errorMessage = ex is OperationCanceledException && cancellationToken.IsCancellationRequested
+                ? "Upload was cancelled."
+                : ex.Message;
+            recordResult.MarkUploadFailed(uploader.ProviderName, errorMessage, DateTimeOffset.UtcNow);
+            await _dbContext.SaveChangesAsync(CancellationToken.None);
 
             await _systemLogService.WriteAsync(
                 automatic ? SystemLogLevel.Warning : SystemLogLevel.Error,
@@ -281,9 +300,14 @@ public sealed class RecordUploadService
                 liveRoomId: recordTask.LiveRoomId,
                 recordSessionId: recordTask.RecordSessionId,
                 recordTaskId: recordTask.Id,
-                cancellationToken: cancellationToken);
+                cancellationToken: CancellationToken.None);
 
-            return CreateFailureResult(recordTask.Id, ex.Message, uploader.ProviderName);
+            if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return CreateFailureResult(recordTask.Id, errorMessage, uploader.ProviderName);
         }
     }
 
@@ -379,15 +403,16 @@ public sealed class RecordUploadService
             RecordTaskId = recordTaskId,
             Success = false,
             Message = message,
-            Provider = provider
+            Provider = provider,
+            UploadStatus = RecordArtifactUploadStatus.Failed
         };
 
-    private static IRecordArtifactUploader CreateUploader(SystemSettingsDto settings) =>
+    private static IRecordArtifactUploader CreateUploader(SystemSettingsDto settings, Func<HttpClient> clientFactory) =>
         settings.UploadTarget switch
         {
-            UploadTargetType.WebDav => new WebDavRecordArtifactUploader(settings.WebDavUpload),
-            UploadTargetType.S3 => new S3RecordArtifactUploader(settings.S3Upload),
-            UploadTargetType.OpenList => new OpenListRecordArtifactUploader(settings.OpenListUpload),
+            UploadTargetType.WebDav => new WebDavRecordArtifactUploader(settings.WebDavUpload, clientFactory, UploadRequestTimeout),
+            UploadTargetType.S3 => new S3RecordArtifactUploader(settings.S3Upload, clientFactory, UploadRequestTimeout),
+            UploadTargetType.OpenList => new OpenListRecordArtifactUploader(settings.OpenListUpload, clientFactory, UploadRequestTimeout),
             _ => throw new InvalidOperationException("No supported upload target is configured.")
         };
 }
@@ -402,10 +427,17 @@ internal interface IRecordArtifactUploader
 internal sealed class WebDavRecordArtifactUploader : IRecordArtifactUploader
 {
     private readonly WebDavUploadSettingsDto _settings;
+    private readonly Func<HttpClient> _clientFactory;
+    private readonly TimeSpan _timeout;
 
-    public WebDavRecordArtifactUploader(WebDavUploadSettingsDto settings)
+    public WebDavRecordArtifactUploader(
+        WebDavUploadSettingsDto settings,
+        Func<HttpClient> clientFactory,
+        TimeSpan timeout)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _clientFactory = clientFactory;
+        _timeout = timeout;
     }
 
     public string ProviderName => "webdav";
@@ -424,14 +456,14 @@ internal sealed class WebDavRecordArtifactUploader : IRecordArtifactUploader
 
         var remotePath = CombineRemotePath(_settings.BasePath, relativeRemotePath);
         var fileUri = BuildWebDavUri(endpointUri, remotePath);
+        var client = _clientFactory();
 
-        using var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromMinutes(10)
-        };
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_timeout);
+        var token = timeoutCts.Token;
 
         var authHeader = BuildBasicAuthorization(_settings.Username, _settings.Password);
-        await EnsureCollectionsAsync(client, endpointUri, remotePath, authHeader, cancellationToken);
+        await EnsureCollectionsAsync(client, endpointUri, remotePath, authHeader, token);
 
         using var request = new HttpRequestMessage(HttpMethod.Put, fileUri);
         if (!string.IsNullOrWhiteSpace(authHeader))
@@ -439,11 +471,12 @@ internal sealed class WebDavRecordArtifactUploader : IRecordArtifactUploader
             request.Headers.TryAddWithoutValidation("Authorization", authHeader);
         }
 
-        request.Content = new StreamContent(File.OpenRead(localPath));
-        using var response = await client.SendAsync(request, cancellationToken);
+        await using var fileStream = File.OpenRead(localPath);
+        request.Content = new StreamContent(fileStream);
+        using var response = await client.SendAsync(request, token);
         if (response.StatusCode is not HttpStatusCode.Created and not HttpStatusCode.NoContent and not HttpStatusCode.OK)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            var errorBody = await response.Content.ReadAsStringAsync(token);
             throw new InvalidOperationException($"WebDAV upload failed with status {(int)response.StatusCode}: {errorBody}");
         }
 
@@ -527,10 +560,17 @@ internal sealed class WebDavRecordArtifactUploader : IRecordArtifactUploader
 internal sealed class S3RecordArtifactUploader : IRecordArtifactUploader
 {
     private readonly S3UploadSettingsDto _settings;
+    private readonly Func<HttpClient> _clientFactory;
+    private readonly TimeSpan _timeout;
 
-    public S3RecordArtifactUploader(S3UploadSettingsDto settings)
+    public S3RecordArtifactUploader(
+        S3UploadSettingsDto settings,
+        Func<HttpClient> clientFactory,
+        TimeSpan timeout)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _clientFactory = clientFactory;
+        _timeout = timeout;
     }
 
     public string ProviderName => "s3";
@@ -540,13 +580,12 @@ internal sealed class S3RecordArtifactUploader : IRecordArtifactUploader
         ValidateSettings();
 
         var objectKey = BuildObjectKey(_settings.Prefix, relativeRemotePath);
-        var requestUri = BuildRequestUri(_settings, objectKey);
+        var (requestUri, canonicalUri) = BuildRequestAndCanonicalUri(_settings, objectKey);
         var now = DateTimeOffset.UtcNow;
         var amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'");
         var dateStamp = now.ToString("yyyyMMdd");
         var region = string.IsNullOrWhiteSpace(_settings.Region) ? "us-east-1" : _settings.Region.Trim();
         var payloadHash = await ComputeFileHashAsync(localPath, cancellationToken);
-        var canonicalUri = BuildCanonicalUri(_settings, objectKey);
         var hostHeader = requestUri.IsDefaultPort ? requestUri.Host : $"{requestUri.Host}:{requestUri.Port}";
         const string signedHeaders = "host;x-amz-content-sha256;x-amz-date";
         var canonicalHeaders = $"host:{hostHeader}\n" +
@@ -561,21 +600,22 @@ internal sealed class S3RecordArtifactUploader : IRecordArtifactUploader
         var signature = ComputeAwsSignature(_settings.SecretKey, dateStamp, region, stringToSign);
         var authorization = $"AWS4-HMAC-SHA256 Credential={_settings.AccessKey}/{credentialScope}, SignedHeaders={signedHeaders}, Signature={signature}";
 
-        using var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromMinutes(10)
-        };
+        var client = _clientFactory();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_timeout);
+        var token = timeoutCts.Token;
 
         using var request = new HttpRequestMessage(HttpMethod.Put, requestUri);
         request.Headers.TryAddWithoutValidation("x-amz-content-sha256", payloadHash);
         request.Headers.TryAddWithoutValidation("x-amz-date", amzDate);
         request.Headers.TryAddWithoutValidation("Authorization", authorization);
-        request.Content = new StreamContent(File.OpenRead(localPath));
+        await using var fileStream = File.OpenRead(localPath);
+        request.Content = new StreamContent(fileStream);
 
-        using var response = await client.SendAsync(request, cancellationToken);
+        using var response = await client.SendAsync(request, token);
         if (response.StatusCode is not HttpStatusCode.OK and not HttpStatusCode.Created and not HttpStatusCode.NoContent)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            var errorBody = await response.Content.ReadAsStringAsync(token);
             throw new InvalidOperationException($"S3 upload failed with status {(int)response.StatusCode}: {errorBody}");
         }
 
@@ -600,40 +640,75 @@ internal sealed class S3RecordArtifactUploader : IRecordArtifactUploader
         }
     }
 
-    private static Uri BuildRequestUri(S3UploadSettingsDto settings, string objectKey)
+    internal static (Uri RequestUri, string CanonicalUri) BuildRequestAndCanonicalUri(
+        S3UploadSettingsDto settings,
+        string objectKey)
     {
         if (!Uri.TryCreate(settings.Endpoint.Trim(), UriKind.Absolute, out var endpointUri))
         {
             throw new InvalidOperationException("S3 endpoint is invalid.");
         }
 
-        var encodedKey = string.Join('/', objectKey.Split('/').Select(Uri.EscapeDataString));
+        var encodedKeySegments = objectKey
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(AwsUriEncodeSegment);
+        var encodedKey = string.Join('/', encodedKeySegments);
+
+        var baseSegments = endpointUri.AbsolutePath
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(static s => AwsUriEncodeSegment(Uri.UnescapeDataString(s)))
+            .ToList();
+
         if (settings.ForcePathStyle)
         {
-            var basePath = endpointUri.AbsolutePath.TrimEnd('/');
-            var combinedPath = $"{basePath}/{Uri.EscapeDataString(settings.Bucket.Trim())}/{encodedKey}".Replace("//", "/", StringComparison.Ordinal);
-            return new UriBuilder(endpointUri)
+            baseSegments.Add(AwsUriEncodeSegment(settings.Bucket.Trim()));
+            if (!string.IsNullOrEmpty(encodedKey))
             {
-                Path = combinedPath
-            }.Uri;
+                baseSegments.Add(encodedKey);
+            }
+
+            var canonicalPath = "/" + string.Join('/', baseSegments);
+            var origin = endpointUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            return (new Uri(origin + canonicalPath, UriKind.Absolute), canonicalPath);
         }
 
-        return new UriBuilder(endpointUri)
+        if (!string.IsNullOrEmpty(encodedKey))
         {
-            Host = $"{settings.Bucket.Trim()}.{endpointUri.Host}",
-            Path = encodedKey
-        }.Uri;
+            baseSegments.Add(encodedKey);
+        }
+
+        var vhostCanonicalPath = "/" + string.Join('/', baseSegments);
+        var authorityHost = $"{settings.Bucket.Trim()}.{endpointUri.Host}";
+        var authorityPort = endpointUri.IsDefaultPort ? string.Empty : $":{endpointUri.Port}";
+        var vhostOrigin = $"{endpointUri.Scheme}://{authorityHost}{authorityPort}";
+        return (new Uri(vhostOrigin + vhostCanonicalPath, UriKind.Absolute), vhostCanonicalPath);
     }
 
-    private static string BuildCanonicalUri(S3UploadSettingsDto settings, string objectKey)
+    internal static string AwsUriEncodeSegment(string value)
     {
-        var encodedKey = string.Join('/', objectKey.Split('/').Select(Uri.EscapeDataString));
-        if (settings.ForcePathStyle)
+        if (string.IsNullOrEmpty(value))
         {
-            return "/" + Uri.EscapeDataString(settings.Bucket.Trim()) + "/" + encodedKey;
+            return string.Empty;
         }
 
-        return "/" + encodedKey;
+        var bytes = Encoding.UTF8.GetBytes(value);
+        var sb = new StringBuilder(bytes.Length * 2);
+        foreach (var b in bytes)
+        {
+            if ((b >= 'A' && b <= 'Z') ||
+                (b >= 'a' && b <= 'z') ||
+                (b >= '0' && b <= '9') ||
+                b is (byte)'-' or (byte)'_' or (byte)'.' or (byte)'~')
+            {
+                sb.Append((char)b);
+            }
+            else
+            {
+                sb.Append('%').Append(b.ToString("X2"));
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static string BuildObjectKey(string? prefix, string relativeRemotePath)
@@ -652,7 +727,7 @@ internal sealed class S3RecordArtifactUploader : IRecordArtifactUploader
 
     private static async Task<string> ComputeFileHashAsync(string localPath, CancellationToken cancellationToken)
     {
-        using var stream = File.OpenRead(localPath);
+        await using var stream = File.OpenRead(localPath);
         using var sha256 = SHA256.Create();
         var hash = await sha256.ComputeHashAsync(stream, cancellationToken);
         return ConvertToHex(hash);
@@ -687,10 +762,17 @@ internal sealed class S3RecordArtifactUploader : IRecordArtifactUploader
 internal sealed class OpenListRecordArtifactUploader : IRecordArtifactUploader
 {
     private readonly OpenListUploadSettingsDto _settings;
+    private readonly Func<HttpClient> _clientFactory;
+    private readonly TimeSpan _timeout;
 
-    public OpenListRecordArtifactUploader(OpenListUploadSettingsDto settings)
+    public OpenListRecordArtifactUploader(
+        OpenListUploadSettingsDto settings,
+        Func<HttpClient> clientFactory,
+        TimeSpan timeout)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _clientFactory = clientFactory;
+        _timeout = timeout;
     }
 
     public string ProviderName => "openlist";
@@ -704,14 +786,18 @@ internal sealed class OpenListRecordArtifactUploader : IRecordArtifactUploader
 
         var baseUrl = _settings.BaseUrl.Trim().TrimEnd('/');
         var remotePath = BuildRemotePath(_settings.BasePath, relativeRemotePath);
-        var token = await LoginAsync(baseUrl, cancellationToken);
-        await EnsureDirectoriesAsync(baseUrl, token, remotePath, cancellationToken);
-        return await PutFileAsync(baseUrl, token, remotePath, localPath, cancellationToken);
+        var client = _clientFactory();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_timeout);
+        var token = timeoutCts.Token;
+
+        var authToken = await LoginAsync(client, baseUrl, token);
+        await EnsureDirectoriesAsync(client, baseUrl, authToken, remotePath, token);
+        return await PutFileAsync(client, baseUrl, authToken, remotePath, localPath, token);
     }
 
-    private async Task<string> LoginAsync(string baseUrl, CancellationToken cancellationToken)
+    private async Task<string> LoginAsync(HttpClient client, string baseUrl, CancellationToken cancellationToken)
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         var payload = JsonSerializer.Serialize(new { username = _settings.Username, password = _settings.Password });
         using var content = new StringContent(payload, Encoding.UTF8, "application/json");
         using var response = await client.PostAsync($"{baseUrl}/api/auth/login", content, cancellationToken);
@@ -736,7 +822,7 @@ internal sealed class OpenListRecordArtifactUploader : IRecordArtifactUploader
         return tokenElement.GetString()!;
     }
 
-    private static async Task EnsureDirectoriesAsync(string baseUrl, string token, string remotePath, CancellationToken cancellationToken)
+    private static async Task EnsureDirectoriesAsync(HttpClient client, string baseUrl, string token, string remotePath, CancellationToken cancellationToken)
     {
         var segments = remotePath.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (segments.Length <= 1)
@@ -744,7 +830,6 @@ internal sealed class OpenListRecordArtifactUploader : IRecordArtifactUploader
             return;
         }
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         var accumulatedPath = string.Empty;
         for (var i = 0; i < segments.Length - 1; i++)
         {
@@ -781,13 +866,13 @@ internal sealed class OpenListRecordArtifactUploader : IRecordArtifactUploader
         }
     }
 
-    private static async Task<string> PutFileAsync(string baseUrl, string token, string remotePath, string localPath, CancellationToken cancellationToken)
+    private static async Task<string> PutFileAsync(HttpClient client, string baseUrl, string token, string remotePath, string localPath, CancellationToken cancellationToken)
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         using var request = new HttpRequestMessage(HttpMethod.Put, $"{baseUrl}/api/fs/put");
         request.Headers.TryAddWithoutValidation("Authorization", token);
         request.Headers.TryAddWithoutValidation("File-Path", Uri.EscapeDataString(remotePath));
-        request.Content = new StreamContent(File.OpenRead(localPath));
+        await using var fileStream = File.OpenRead(localPath);
+        request.Content = new StreamContent(fileStream);
 
         using var response = await client.SendAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);

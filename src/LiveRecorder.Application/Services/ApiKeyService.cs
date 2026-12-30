@@ -198,11 +198,9 @@ public sealed class ApiKeyService : IApiKeyService
         if (ShouldRecordUsage(apiKey, now))
         {
             LastUsageWriteAt[apiKey.Id] = now;
-            apiKey.RecordUsage(now, remoteIp);
-            _apiKeyRepository.Update(apiKey);
             try
             {
-                await _unitOfWork.SaveChangesAsync(cancellationToken);
+                await _apiKeyRepository.RecordUsageAsync(apiKey.Id, now, remoteIp, cancellationToken);
             }
             catch
             {

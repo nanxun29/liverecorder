@@ -50,24 +50,16 @@ public sealed class CircuitAwareExecutionStrategy : NpgsqlRetryingExecutionStrat
         return base.ShouldRetryOn(exception);
     }
 
-    protected override void OnFirstExecution()
-    {
-        // If circuit is open, throw immediately before even attempting
-        if (DatabaseCircuitBreaker.IsOpen)
-        {
-            throw new DatabaseCircuitOpenException(
-                $"Database circuit breaker is open. Consecutive failures: {DatabaseCircuitBreaker.ConsecutiveFailures}. " +
-                $"Circuit opened at: {DatabaseCircuitBreaker.OpenedAt:O}.");
-        }
-
-        base.OnFirstExecution();
-    }
-
     public override TResult Execute<TState, TResult>(
         TState state,
         Func<DbContext, TState, TResult> operation,
         Func<DbContext, TState, ExecutionResult<TResult>>? verifySucceeded)
     {
+        if (!DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var isHalfOpenProbe))
+        {
+            throw CreateCircuitOpenException();
+        }
+
         try
         {
             var result = base.Execute(state, operation, verifySucceeded);
@@ -79,6 +71,13 @@ public sealed class CircuitAwareExecutionStrategy : NpgsqlRetryingExecutionStrat
             DatabaseCircuitBreaker.RecordFailure(ex);
             throw;
         }
+        finally
+        {
+            if (isHalfOpenProbe)
+            {
+                DatabaseCircuitBreaker.ReleaseHalfOpenProbe();
+            }
+        }
     }
 
     public override async Task<TResult> ExecuteAsync<TState, TResult>(
@@ -87,6 +86,11 @@ public sealed class CircuitAwareExecutionStrategy : NpgsqlRetryingExecutionStrat
         Func<DbContext, TState, CancellationToken, Task<ExecutionResult<TResult>>>? verifySucceeded,
         CancellationToken cancellationToken)
     {
+        if (!DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var isHalfOpenProbe))
+        {
+            throw CreateCircuitOpenException();
+        }
+
         try
         {
             var result = await base.ExecuteAsync(state, operation, verifySucceeded, cancellationToken)
@@ -99,5 +103,17 @@ public sealed class CircuitAwareExecutionStrategy : NpgsqlRetryingExecutionStrat
             DatabaseCircuitBreaker.RecordFailure(ex);
             throw;
         }
+        finally
+        {
+            if (isHalfOpenProbe)
+            {
+                DatabaseCircuitBreaker.ReleaseHalfOpenProbe();
+            }
+        }
     }
+
+    private static DatabaseCircuitOpenException CreateCircuitOpenException() =>
+        new(
+            $"Database circuit breaker is open. Consecutive failures: {DatabaseCircuitBreaker.ConsecutiveFailures}. " +
+            $"Circuit opened at: {DatabaseCircuitBreaker.OpenedAt:O}.");
 }

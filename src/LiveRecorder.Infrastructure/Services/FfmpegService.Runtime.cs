@@ -760,7 +760,17 @@ public sealed partial class FfmpegService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Recorder startup recovery attempt {Attempt} failed for session {RecordSessionId}", attempt, runtime.RecordSessionId);
+                var failureDelay = GetRuntimeRecoveryDelay(attempt);
                 attempt = transition.NextAttempt(attempt + 1);
+                try
+                {
+                    await Task.Delay(failureDelay, transition.Token);
+                }
+                catch (OperationCanceledException) when (transition.Token.IsCancellationRequested)
+                {
+                    runtime.MarkStopRequested(transition.MarkAsCompletedOnExit);
+                    return false;
+                }
             }
         }
 
@@ -1090,270 +1100,228 @@ public sealed partial class FfmpegService
             return false;
         }
 
-        try
-        {
-            using var scope = _serviceScopeFactory.CreateScope();
-            var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
-            var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
-            var adapterFactory = scope.ServiceProvider.GetRequiredService<ILivePlatformAdapterFactory>();
-            var liveRoomStatusService = scope.ServiceProvider.GetRequiredService<LiveRoomStatusService>();
-
-            var session = await dbContext.RecordSessions
-                .Include(item => item.LiveRoom)
-                .Include(item => item.RecordTasks)
-                .ThenInclude(item => item.Result)
-                .FirstOrDefaultAsync(item => item.Id == runtime.RecordSessionId);
-
-            if (session?.LiveRoom is null || !IsActiveSessionStatus(session.Status))
-            {
-                return false;
-            }
-
-            var currentTask = session.RecordTasks
-                .OrderBy(item => item.SegmentIndex)
-                .ThenBy(item => item.CreatedAt)
-                .FirstOrDefault(item => item.Id == runtime.CurrentTaskId);
-
-            if (currentTask is null || !IsActiveTaskStatus(currentTask.Status))
-            {
-                return false;
-            }
-
-            var observedAt = DateTimeOffset.UtcNow;
-            var adapter = adapterFactory.GetByPlatform(session.LiveRoom.Platform);
-            var liveStatus = await adapter.GetLiveStatusAsync(session.LiveRoom.RoomId);
-            if (!liveStatus.IsLive)
-            {
-                await Task.Delay(OfflineConfirmationDelay, transition.Token);
-                liveStatus = await adapter.GetLiveStatusAsync(session.LiveRoom.RoomId, transition.Token);
-            }
-            await liveRoomStatusService.ApplySnapshotAsync(session.LiveRoom, liveStatus, observedAt);
-            await dbContext.SaveChangesAsync();
-
-            if (!liveStatus.IsLive)
-            {
-                runtime.MarkStopRequested(markAsCompletedOnExit: true);
-                return false;
-            }
-
-            var refreshedStream = await adapter.GetStreamUrlAsync(session.LiveRoom.RoomId, session.PreferredQuality);
-            var retryStream = SelectRetryStreamForCurrentSession(refreshedStream, runtime);
-            var nextSegmentIndex = Math.Max(currentTask.SegmentIndex + 1, session.ActiveSegmentIndex + 1);
-            var outputPathPattern = session.OutputPathPattern ?? runtime.OutputPathPattern;
-            var retryOutputPath = NormalizeAbsolutePath(
-                ResolveSegmentOutputPath(outputPathPattern, session.SaveMode, nextSegmentIndex));
-
-            var retryTask = new RecordTask(
-                session.LiveRoomId,
-                session.Id,
-                nextSegmentIndex,
-                session.PreferredQuality,
-                session.OutputFormat,
-                observedAt);
-            retryTask.MarkStarting(retryStream.SelectedUrl, retryOutputPath, observedAt);
-            await dbContext.RecordTasks.AddAsync(retryTask);
-            await dbContext.SaveChangesAsync();
-
-            var retryInputOptionProfile = ResolveRetryInputOptionProfile(runtime);
-            var stableBeforeExit = runtime.ProcessStartedAt.HasValue &&
-                                   observedAt - runtime.ProcessStartedAt.Value >= StableRuntimeResetThreshold;
-            var recoveryBase = stableBeforeExit
-                ? InitialRecoveryContext
-                : runtime.RecoveryContext;
-            var recoveryContext = AdvanceRecoveryContext(
-                recoveryBase,
-                retryInputOptionProfile,
-                runtime.SelectedProtocol,
-                retryStream.SelectedProtocol);
-            if (ShouldFallbackToCurl(
-                    runtime.SelectedProtocol,
-                    runtime.HasHlsOverlongHeadersFailure,
-                    recoveryBase.HasTriedCurlFallback))
-            {
-                recoveryContext = recoveryContext with
-                {
-                    UseCurlFallback = true,
-                    HasTriedCurlFallback = true
-                };
-                await logService.WriteAsync(
-                    SystemLogLevel.Warning,
-                    "FFmpeg",
-                    "Native FLV input exceeded the FFmpeg response header limit; retrying with the curl compatibility fallback.",
-                    runtime.GetRecentOutputSummary(),
-                    session.LiveRoomId,
-                    session.Id,
-                    retryTask.Id);
-            }
-            var retryAttempt = recoveryContext.AttemptCount;
-            try
-            {
-                await StartInternalAsync(
-                    session,
-                    retryTask,
-                    retryStream,
-                    runtime.RecordingSettings,
-                    recoveryContext);
-            }
-            catch
-            {
-                dbContext.RecordTasks.Remove(retryTask);
-                await dbContext.SaveChangesAsync();
-                throw;
-            }
-
-            var restartedAt = DateTimeOffset.UtcNow;
-            var previousTaskId = currentTask.Id;
-            var previousDurationSeconds = currentTask.StartedAt.HasValue
-                ? Math.Max(0, (restartedAt - currentTask.StartedAt.Value).TotalSeconds)
-                : (double?)null;
-            var previousProcessRuntime = runtime.ProcessStartedAt.HasValue
-                ? restartedAt - runtime.ProcessStartedAt.Value
-                : TimeSpan.Zero;
-            if (previousProcessRuntime >= StableRuntimeResetThreshold)
-            {
-                ResetRuntimeFailureBackoff(session.LiveRoomId);
-            }
-            var previousEffectiveOutputPath = currentTask.OutputFilePath ??
-                NormalizeAbsolutePath(ResolveSegmentOutputPath(outputPathPattern, session.SaveMode, currentTask.SegmentIndex));
-            var previousRecorderSegmentPaths = runtime.CaptureCurrentRecorderSegments();
-            long? previousFileSize = null;
-            MediaArtifactValidation? previousMediaValidation = null;
-
-            if (session.OutputFormat == RecordOutputFormat.Mp4)
-            {
-                currentTask.MarkProcessing("Recorder exited unexpectedly. Segment finalization was queued before retry.", restartedAt);
-                SetPostProcessState(
-                    session.Id,
-                    previousTaskId,
-                    "Queued",
-                    0,
-                    $"Waiting for {Path.GetFileName(GetRecorderOutputPath(previousEffectiveOutputPath, session.OutputFormat, session.SaveMode))} to finish writing");
-            }
-            else
-            {
-                previousFileSize = CalculateFileSize(previousEffectiveOutputPath);
-                previousMediaValidation = await ValidateMediaArtifactAsync(
-                    previousEffectiveOutputPath,
-                    session.OutputFormat,
-                    CancellationToken.None);
-                previousDurationSeconds = previousMediaValidation.DurationSeconds;
-                if (previousMediaValidation.IsValid)
-                {
-                    currentTask.MarkCompleted(restartedAt, previousDurationSeconds);
-                }
-                else
-                {
-                    currentTask.MarkFailed(previousMediaValidation.ErrorMessage!, restartedAt, previousDurationSeconds);
-                }
-            }
-
-            currentTask.DetachProcess(restartedAt);
-            session.MarkRunning(restartedAt);
-            session.ActivateSegment(nextSegmentIndex, restartedAt);
-            retryTask.MarkRunning(restartedAt);
-            await dbContext.SaveChangesAsync();
-
-            if (session.OutputFormat == RecordOutputFormat.Mp4)
-            {
-                _ = FinalizeCompletedSegmentAsync(
-                    session.Id,
-                    previousTaskId,
-                    previousDurationSeconds,
-                    restartedAt,
-                    activeDanmakuSummary,
-                    previousRecorderSegmentPaths,
-                    unexpectedExit: true);
-            }
-            else
-            {
-                await UpsertRecordResultAsync(
-                    currentTask,
-                    dbContext,
-                    previousEffectiveOutputPath,
-                    previousFileSize,
-                    currentTask.DurationSeconds,
-                    activeDanmakuSummary?.FilePath,
-                    activeDanmakuSummary?.MessageCount ?? 0,
-                    restartedAt,
-                    mediaValidatedForDispatch: previousMediaValidation?.IsValid == true);
-
-                await dbContext.SaveChangesAsync();
-                ClearPostProcessState(currentTask.Id);
-                var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
-                await completionDispatchService.TryDispatchTaskAsync(currentTask.Id, CancellationToken.None);
-            }
-
-            await logService.WriteAsync(
-                SystemLogLevel.Warning,
-                "FFmpeg",
-                $"ffmpeg exited unexpectedly. Refreshed the stream URL and retrying within the current session (attempt {retryAttempt}).",
-                $"transition={runtime.InputOptionProfile}/{runtime.SelectedProtocol}/{(runtime.RecoveryContext.UseCurlFallback ? "curl" : "native-http")} -> {retryInputOptionProfile}/{retryStream.SelectedProtocol}/{(recoveryContext.UseCurlFallback ? "curl" : "native-http")}; output={runtime.GetRecentOutputSummary()}",
-                session.LiveRoomId,
-                session.Id,
-                retryTask.Id);
-
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "In-session ffmpeg retry failed for session {RecordSessionId}", runtime.RecordSessionId);
-            return await WaitAndRetryRecoveringSessionAsync(runtime, activeDanmakuSummary, transition, ex);
-        }
-    }
-
-    private async Task<bool> WaitAndRetryRecoveringSessionAsync(
-        SessionProcessRuntime runtime,
-        SessionDanmakuXmlRecorder.DanmakuSegmentSummary? activeDanmakuSummary,
-        SessionTransitionRuntime transition,
-        Exception failure)
-    {
-        var attempt = transition.NextAttempt(Math.Max(1, runtime.RetryAttemptCount + 1));
+        var attempt = Math.Max(1, runtime.RetryAttemptCount + 1);
         while (!transition.Token.IsCancellationRequested && !runtime.ShutdownRequested)
         {
+            Exception failure;
             try
             {
-                using (var scope = _serviceScopeFactory.CreateScope())
-                {
-                    var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
-                    var session = await dbContext.RecordSessions.FirstOrDefaultAsync(
-                        item => item.Id == runtime.RecordSessionId,
-                        CancellationToken.None);
-                    if (session is null || !IsActiveSessionStatus(session.Status))
-                    {
-                        return false;
-                    }
-
-                    var reason = $"{RuntimeRecoveryMarker} attempt={attempt}; {failure.GetBaseException().Message}";
-                    session.MarkRecovering(reason, DateTimeOffset.UtcNow);
-                    await dbContext.SaveChangesAsync(CancellationToken.None);
-
-                    var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
-                    await logService.WriteAsync(
-                        SystemLogLevel.Warning,
-                        "FFmpeg",
-                        $"Recorder recovery is waiting before attempt {attempt}.",
-                        $"delaySeconds={GetRuntimeRecoveryDelay(attempt).TotalSeconds:0}; failure={failure}",
-                        runtime.LiveRoomId,
-                        runtime.RecordSessionId,
-                        runtime.CurrentTaskId,
-                        CancellationToken.None);
-                }
-
-                await Task.Delay(GetRuntimeRecoveryDelay(attempt), transition.Token);
                 if (transition.MarkAsCompletedOnExit)
                 {
                     runtime.MarkStopRequested(markAsCompletedOnExit: true);
                     return false;
                 }
 
-                if (transition.StopRequested)
+                if (transition.StopRequested || runtime.StopRequested || runtime.CompletionRequested)
                 {
-                    runtime.MarkStopRequested(markAsCompletedOnExit: false);
+                    runtime.MarkStopRequested(markAsCompletedOnExit: transition.MarkAsCompletedOnExit);
                     return false;
                 }
 
-                // Re-enter the normal recovery path with a fresh platform status and stream URL.
-                return await TryRecoverUnexpectedExitAsync(runtime, activeDanmakuSummary, transition);
+                using var scope = _serviceScopeFactory.CreateScope();
+                var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
+                var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
+                var adapterFactory = scope.ServiceProvider.GetRequiredService<ILivePlatformAdapterFactory>();
+                var liveRoomStatusService = scope.ServiceProvider.GetRequiredService<LiveRoomStatusService>();
+
+                var session = await dbContext.RecordSessions
+                    .Include(item => item.LiveRoom)
+                    .Include(item => item.RecordTasks)
+                    .ThenInclude(item => item.Result)
+                    .FirstOrDefaultAsync(item => item.Id == runtime.RecordSessionId, transition.Token);
+
+                if (session?.LiveRoom is null || !IsActiveSessionStatus(session.Status))
+                {
+                    return false;
+                }
+
+                var currentTask = session.RecordTasks
+                    .OrderBy(item => item.SegmentIndex)
+                    .ThenBy(item => item.CreatedAt)
+                    .FirstOrDefault(item => item.Id == runtime.CurrentTaskId);
+
+                if (currentTask is null || !IsActiveTaskStatus(currentTask.Status))
+                {
+                    return false;
+                }
+
+                var observedAt = DateTimeOffset.UtcNow;
+                var adapter = adapterFactory.GetByPlatform(session.LiveRoom.Platform);
+                var liveStatus = await adapter.GetLiveStatusAsync(session.LiveRoom.RoomId, transition.Token);
+                if (!liveStatus.IsLive)
+                {
+                    await Task.Delay(OfflineConfirmationDelay, transition.Token);
+                    liveStatus = await adapter.GetLiveStatusAsync(session.LiveRoom.RoomId, transition.Token);
+                }
+                await liveRoomStatusService.ApplySnapshotAsync(session.LiveRoom, liveStatus, observedAt, cancellationToken: transition.Token);
+                await dbContext.SaveChangesAsync(transition.Token);
+
+                if (!liveStatus.IsLive)
+                {
+                    runtime.MarkStopRequested(markAsCompletedOnExit: true);
+                    return false;
+                }
+
+                var refreshedStream = await adapter.GetStreamUrlAsync(session.LiveRoom.RoomId, session.PreferredQuality, transition.Token);
+                var retryStream = SelectRetryStreamForCurrentSession(refreshedStream, runtime);
+                var nextSegmentIndex = Math.Max(currentTask.SegmentIndex + 1, session.ActiveSegmentIndex + 1);
+                var outputPathPattern = session.OutputPathPattern ?? runtime.OutputPathPattern;
+                var retryOutputPath = NormalizeAbsolutePath(
+                    ResolveSegmentOutputPath(outputPathPattern, session.SaveMode, nextSegmentIndex));
+
+                var retryTask = new RecordTask(
+                    session.LiveRoomId,
+                    session.Id,
+                    nextSegmentIndex,
+                    session.PreferredQuality,
+                    session.OutputFormat,
+                    observedAt);
+                retryTask.MarkStarting(retryStream.SelectedUrl, retryOutputPath, observedAt);
+                await dbContext.RecordTasks.AddAsync(retryTask, transition.Token);
+                await dbContext.SaveChangesAsync(transition.Token);
+
+                var retryInputOptionProfile = ResolveRetryInputOptionProfile(runtime);
+                var stableBeforeExit = runtime.ProcessStartedAt.HasValue &&
+                                       observedAt - runtime.ProcessStartedAt.Value >= StableRuntimeResetThreshold;
+                var recoveryBase = stableBeforeExit
+                    ? InitialRecoveryContext
+                    : runtime.RecoveryContext;
+                var recoveryContext = AdvanceRecoveryContext(
+                    recoveryBase,
+                    retryInputOptionProfile,
+                    runtime.SelectedProtocol,
+                    retryStream.SelectedProtocol);
+                if (ShouldFallbackToCurl(
+                        runtime.SelectedProtocol,
+                        runtime.HasHlsOverlongHeadersFailure,
+                        recoveryBase.HasTriedCurlFallback))
+                {
+                    recoveryContext = recoveryContext with
+                    {
+                        UseCurlFallback = true,
+                        HasTriedCurlFallback = true
+                    };
+                    await logService.WriteAsync(
+                        SystemLogLevel.Warning,
+                        "FFmpeg",
+                        "Native FLV input exceeded the FFmpeg response header limit; retrying with the curl compatibility fallback.",
+                        runtime.GetRecentOutputSummary(),
+                        session.LiveRoomId,
+                        session.Id,
+                        retryTask.Id,
+                        transition.Token);
+                }
+                var retryAttempt = recoveryContext.AttemptCount;
+                try
+                {
+                    await StartInternalAsync(
+                        session,
+                        retryTask,
+                        retryStream,
+                        runtime.RecordingSettings,
+                        recoveryContext,
+                        transition.Token);
+                }
+                catch
+                {
+                    dbContext.RecordTasks.Remove(retryTask);
+                    await dbContext.SaveChangesAsync(CancellationToken.None);
+                    throw;
+                }
+
+                var restartedAt = DateTimeOffset.UtcNow;
+                var previousTaskId = currentTask.Id;
+                var previousDurationSeconds = currentTask.StartedAt.HasValue
+                    ? Math.Max(0, (restartedAt - currentTask.StartedAt.Value).TotalSeconds)
+                    : (double?)null;
+                var previousProcessRuntime = runtime.ProcessStartedAt.HasValue
+                    ? restartedAt - runtime.ProcessStartedAt.Value
+                    : TimeSpan.Zero;
+                if (previousProcessRuntime >= StableRuntimeResetThreshold)
+                {
+                    ResetRuntimeFailureBackoff(session.LiveRoomId);
+                }
+                var previousEffectiveOutputPath = currentTask.OutputFilePath ??
+                    NormalizeAbsolutePath(ResolveSegmentOutputPath(outputPathPattern, session.SaveMode, currentTask.SegmentIndex));
+                var previousRecorderSegmentPaths = runtime.CaptureCurrentRecorderSegments();
+                long? previousFileSize = null;
+                MediaArtifactValidation? previousMediaValidation = null;
+
+                if (session.OutputFormat == RecordOutputFormat.Mp4)
+                {
+                    currentTask.MarkProcessing("Recorder exited unexpectedly. Segment finalization was queued before retry.", restartedAt);
+                    SetPostProcessState(
+                        session.Id,
+                        previousTaskId,
+                        "Queued",
+                        0,
+                        $"Waiting for {Path.GetFileName(GetRecorderOutputPath(previousEffectiveOutputPath, session.OutputFormat, session.SaveMode))} to finish writing");
+                }
+                else
+                {
+                    previousFileSize = CalculateFileSize(previousEffectiveOutputPath);
+                    previousMediaValidation = await ValidateMediaArtifactAsync(
+                        previousEffectiveOutputPath,
+                        session.OutputFormat,
+                        CancellationToken.None);
+                    previousDurationSeconds = previousMediaValidation.DurationSeconds;
+                    if (previousMediaValidation.IsValid)
+                    {
+                        currentTask.MarkCompleted(restartedAt, previousDurationSeconds);
+                    }
+                    else
+                    {
+                        currentTask.MarkFailed(previousMediaValidation.ErrorMessage!, restartedAt, previousDurationSeconds);
+                    }
+                }
+
+                currentTask.DetachProcess(restartedAt);
+                session.MarkRunning(restartedAt);
+                session.ActivateSegment(nextSegmentIndex, restartedAt);
+                retryTask.MarkRunning(restartedAt);
+                await dbContext.SaveChangesAsync(CancellationToken.None);
+
+                if (session.OutputFormat == RecordOutputFormat.Mp4)
+                {
+                    _ = FinalizeCompletedSegmentAsync(
+                        session.Id,
+                        previousTaskId,
+                        previousDurationSeconds,
+                        restartedAt,
+                        activeDanmakuSummary,
+                        previousRecorderSegmentPaths,
+                        unexpectedExit: true);
+                }
+                else
+                {
+                    await UpsertRecordResultAsync(
+                        currentTask,
+                        dbContext,
+                        previousEffectiveOutputPath,
+                        previousFileSize,
+                        currentTask.DurationSeconds,
+                        activeDanmakuSummary?.FilePath,
+                        activeDanmakuSummary?.MessageCount ?? 0,
+                        restartedAt,
+                        mediaValidatedForDispatch: previousMediaValidation?.IsValid == true);
+
+                    await dbContext.SaveChangesAsync(CancellationToken.None);
+                    ClearPostProcessState(currentTask.Id);
+                    var completionDispatchService = scope.ServiceProvider.GetRequiredService<CompletionDispatchService>();
+                    await completionDispatchService.TryDispatchTaskAsync(currentTask.Id, CancellationToken.None);
+                }
+
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "FFmpeg",
+                    $"ffmpeg exited unexpectedly. Refreshed the stream URL and retrying within the current session (attempt {retryAttempt}).",
+                    $"transition={runtime.InputOptionProfile}/{runtime.SelectedProtocol}/{(runtime.RecoveryContext.UseCurlFallback ? "curl" : "native-http")} -> {retryInputOptionProfile}/{retryStream.SelectedProtocol}/{(recoveryContext.UseCurlFallback ? "curl" : "native-http")}; output={runtime.GetRecentOutputSummary()}",
+                    session.LiveRoomId,
+                    session.Id,
+                    retryTask.Id,
+                    CancellationToken.None);
+
+                return true;
             }
             catch (OperationCanceledException) when (transition.Token.IsCancellationRequested)
             {
@@ -1362,9 +1330,73 @@ public sealed partial class FfmpegService
             }
             catch (Exception ex)
             {
+                _logger.LogWarning(ex, "In-session ffmpeg retry failed for session {RecordSessionId}", runtime.RecordSessionId);
                 failure = ex;
-                attempt = transition.NextAttempt(attempt + 1);
             }
+
+            attempt = transition.NextAttempt(attempt);
+            var delay = GetRuntimeRecoveryDelay(attempt);
+            try
+            {
+                using var scope = _serviceScopeFactory.CreateScope();
+                var dbContext = scope.ServiceProvider.GetRequiredService<LiveRecorderDbContext>();
+                var session = await dbContext.RecordSessions.FirstOrDefaultAsync(
+                    item => item.Id == runtime.RecordSessionId,
+                    transition.Token);
+                if (session is null || !IsActiveSessionStatus(session.Status))
+                {
+                    return false;
+                }
+
+                var reason = $"{RuntimeRecoveryMarker} attempt={attempt}; {failure.GetBaseException().Message}";
+                session.MarkRecovering(reason, DateTimeOffset.UtcNow);
+                await dbContext.SaveChangesAsync(CancellationToken.None);
+
+                var logService = scope.ServiceProvider.GetRequiredService<ISystemLogService>();
+                await logService.WriteAsync(
+                    SystemLogLevel.Warning,
+                    "FFmpeg",
+                    $"Recorder recovery is waiting before attempt {attempt}.",
+                    $"delaySeconds={delay.TotalSeconds:0}; failure={failure}",
+                    runtime.LiveRoomId,
+                    runtime.RecordSessionId,
+                    runtime.CurrentTaskId,
+                    CancellationToken.None);
+            }
+            catch (OperationCanceledException) when (transition.Token.IsCancellationRequested)
+            {
+                runtime.MarkStopRequested(transition.MarkAsCompletedOnExit);
+                return false;
+            }
+            catch (Exception persistEx)
+            {
+                _logger.LogWarning(
+                    persistEx,
+                    "Failed to persist recovery state for session {RecordSessionId} before backoff (attempt {Attempt})",
+                    runtime.RecordSessionId,
+                    attempt);
+            }
+
+            try
+            {
+                await Task.Delay(delay, transition.Token);
+            }
+            catch (OperationCanceledException) when (transition.Token.IsCancellationRequested)
+            {
+                runtime.MarkStopRequested(transition.MarkAsCompletedOnExit);
+                return false;
+            }
+
+            attempt++;
+        }
+
+        if (transition.MarkAsCompletedOnExit)
+        {
+            runtime.MarkStopRequested(markAsCompletedOnExit: true);
+        }
+        else if (transition.StopRequested)
+        {
+            runtime.MarkStopRequested(markAsCompletedOnExit: false);
         }
 
         return false;
@@ -2109,6 +2141,20 @@ public sealed partial class FfmpegService
                     cancellationToken);
             }
 
+            if (runtime.StopRequested ||
+                runtime.CompletionRequested ||
+                runtime.ShutdownRequested ||
+                runtime.DanmakuCancellation.IsCancellationRequested)
+            {
+                if (runtime.DanmakuConnection is not null)
+                {
+                    await runtime.DanmakuConnection.DisposeAsync();
+                    runtime.DanmakuConnection = null;
+                }
+
+                return;
+            }
+
             runtime.DanmakuRecorder = new SessionDanmakuXmlRecorder(
                 liveRoom.Platform,
                 liveRoom.Id,
@@ -2596,6 +2642,8 @@ public sealed partial class FfmpegService
         public SessionDanmakuXmlRecorder? DanmakuRecorder { get; set; }
         public ILiveDanmakuConnection? DanmakuConnection { get; set; }
         public Task? DanmakuPumpTask { get; set; }
+        private readonly object _segmentSync = new();
+        private readonly object _bandwidthSync = new();
         private List<string> CurrentRecorderSegmentPaths { get; } = [];
         // Bandwidth tracking fields
         private long _lastBandwidthTotalSize;
@@ -2606,37 +2654,55 @@ public sealed partial class FfmpegService
 
         public void UpdateBandwidthTotalSize(long totalSize)
         {
-            _lastBandwidthTotalSize = Math.Max(0, totalSize);
+            lock (_bandwidthSync)
+            {
+                _lastBandwidthTotalSize = Math.Max(0, totalSize);
+            }
         }
 
         public void UpdateBandwidthBitrate(double bitrateKbps)
         {
-            _lastBandwidthBitrate = Math.Max(0, bitrateKbps);
+            lock (_bandwidthSync)
+            {
+                _lastBandwidthBitrate = Math.Max(0, bitrateKbps);
+            }
         }
 
         public void UpdateBandwidthSpeed(double speed)
         {
-            _lastBandwidthSpeed = speed;
+            lock (_bandwidthSync)
+            {
+                _lastBandwidthSpeed = speed;
+            }
         }
 
         public async Task FlushBandwidthSampleIfNeededAsync(
             Func<Guid, Guid, Guid, string, System.Threading.CancellationToken, Task> writeLogAsync,
             System.Threading.CancellationToken cancellationToken)
         {
-            var nowUtc = DateTimeOffset.UtcNow;
-            if (nowUtc - _lastBandwidthFlushAt < BandwidthFlushInterval)
+            long totalSize;
+            double? bitrate;
+            double speed;
+            lock (_bandwidthSync)
+            {
+                var nowUtc = DateTimeOffset.UtcNow;
+                if (nowUtc - _lastBandwidthFlushAt < BandwidthFlushInterval)
+                {
+                    return;
+                }
+
+                _lastBandwidthFlushAt = nowUtc;
+                totalSize = _lastBandwidthTotalSize;
+                bitrate = _lastBandwidthBitrate;
+                speed = _lastBandwidthSpeed;
+            }
+
+            if (totalSize <= 0 && !bitrate.HasValue)
             {
                 return;
             }
 
-            _lastBandwidthFlushAt = nowUtc;
-
-            if (_lastBandwidthTotalSize <= 0 && !_lastBandwidthBitrate.HasValue)
-            {
-                return;
-            }
-
-            var detail = $$"""{"bytesDownloaded":{{_lastBandwidthTotalSize}},"bitrateKbps":{{(_lastBandwidthBitrate?.ToString("F1", CultureInfo.InvariantCulture) ?? "null")}},"speed":{{_lastBandwidthSpeed.ToString("F2", CultureInfo.InvariantCulture)}}}""";
+            var detail = $$"""{"bytesDownloaded":{{totalSize}},"bitrateKbps":{{(bitrate?.ToString("F1", CultureInfo.InvariantCulture) ?? "null")}},"speed":{{speed.ToString("F2", CultureInfo.InvariantCulture)}}}""";
 
             await writeLogAsync(
                 LiveRoomId,
@@ -2754,27 +2820,36 @@ public sealed partial class FfmpegService
 
         public void ResetCurrentRecorderSegmentPaths(string openedPath)
         {
-            CurrentRecorderSegmentPaths.Clear();
-            CurrentRecorderSegmentPaths.Add(openedPath);
+            lock (_segmentSync)
+            {
+                CurrentRecorderSegmentPaths.Clear();
+                CurrentRecorderSegmentPaths.Add(openedPath);
+            }
         }
 
         public void TrackCurrentRecorderSegment(string openedPath)
         {
-            if (CurrentRecorderSegmentPaths.Count == 0 ||
-                !string.Equals(CurrentRecorderSegmentPaths[^1], openedPath, StringComparison.OrdinalIgnoreCase))
+            lock (_segmentSync)
             {
-                CurrentRecorderSegmentPaths.Add(openedPath);
+                if (CurrentRecorderSegmentPaths.Count == 0 ||
+                    !string.Equals(CurrentRecorderSegmentPaths[^1], openedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    CurrentRecorderSegmentPaths.Add(openedPath);
+                }
             }
         }
 
         public IReadOnlyList<string> CaptureCurrentRecorderSegments()
         {
-            if (CurrentRecorderSegmentPaths.Count == 0)
+            lock (_segmentSync)
             {
-                return [CurrentOutputFilePath];
-            }
+                if (CurrentRecorderSegmentPaths.Count == 0)
+                {
+                    return [CurrentOutputFilePath];
+                }
 
-            return CurrentRecorderSegmentPaths.ToArray();
+                return CurrentRecorderSegmentPaths.ToArray();
+            }
         }
 
         public bool RegisterRuntimeSourceFailure(DateTimeOffset observedAt, TimeSpan window)

@@ -35,6 +35,8 @@ public sealed class BilibiliDanmakuAdapter : ILiveDanmakuAdapter
 
 internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
 {
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ReceiveTimeout = TimeSpan.FromSeconds(95);
     private readonly BilibiliHttpClient _bilibiliHttpClient;
     private readonly ILogger<BilibiliDanmakuConnection> _logger;
     private readonly DanmakuConnectionContext _context;
@@ -62,7 +64,7 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
         while (!cancellationToken.IsCancellationRequested)
         {
             ClientWebSocket? socket = null;
-            CancellationTokenSource? heartbeatCancellation = null;
+            CancellationTokenSource? connectionCts = null;
             Task? heartbeatTask = null;
 
             try
@@ -70,7 +72,13 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
                 var serverInfo = await _bilibiliHttpClient.GetDanmakuServerAsync(_context.RoomId, cancellationToken);
                 socket = CreateSocket();
                 _socket = socket;
-                await socket.ConnectAsync(serverInfo.Endpoint, cancellationToken);
+                using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    connectCts.CancelAfter(ConnectTimeout);
+                    await socket.ConnectAsync(serverInfo.Endpoint, connectCts.Token);
+                }
+
+                connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
                 await SendPacketAsync(
                     socket,
@@ -79,10 +87,9 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
                         serverInfo.Token,
                         serverInfo.Buvid3,
                         serverInfo.Uid),
-                    cancellationToken);
+                    connectionCts.Token);
 
-                heartbeatCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                heartbeatTask = RunHeartbeatAsync(socket, heartbeatCancellation.Token);
+                heartbeatTask = RunHeartbeatAsync(socket, connectionCts);
 
                 _logger.LogInformation(
                     "Bilibili danmaku websocket connected for room {RoomId}. Endpoint={Endpoint}",
@@ -90,7 +97,7 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
                     serverInfo.Endpoint);
 
                 backoff = TimeSpan.FromSeconds(1);
-                await ReceiveLoopAsync(socket, onEvent, cancellationToken);
+                await ReceiveLoopAsync(socket, onEvent, connectionCts.Token);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -102,9 +109,9 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
             }
             finally
             {
-                if (heartbeatCancellation is not null)
+                if (connectionCts is not null)
                 {
-                    heartbeatCancellation.Cancel();
+                    connectionCts.Cancel();
                 }
 
                 if (heartbeatTask is not null)
@@ -128,7 +135,7 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
                     _socket = null;
                 }
 
-                heartbeatCancellation?.Dispose();
+                connectionCts?.Dispose();
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -151,7 +158,7 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
     private ClientWebSocket CreateSocket()
     {
         var socket = new ClientWebSocket();
-        socket.Options.KeepAliveInterval = Timeout.InfiniteTimeSpan;
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
         socket.Options.SetRequestHeader("Origin", BilibiliRequestDefaults.Origin);
         socket.Options.SetRequestHeader("Referer", $"{BilibiliRequestDefaults.RefererBase}{_context.RoomId}");
         socket.Options.SetRequestHeader("User-Agent", BilibiliRequestDefaults.UserAgent);
@@ -190,18 +197,30 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
         }
     }
 
-    private async Task RunHeartbeatAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+    private async Task RunHeartbeatAsync(ClientWebSocket socket, CancellationTokenSource connectionCts)
     {
+        var cancellationToken = connectionCts.Token;
         var interval = TimeSpan.FromSeconds(30);
-        while (!cancellationToken.IsCancellationRequested && socket.State == WebSocketState.Open)
+        try
         {
-            await Task.Delay(interval, cancellationToken);
-            if (cancellationToken.IsCancellationRequested || socket.State != WebSocketState.Open)
+            while (!cancellationToken.IsCancellationRequested && socket.State == WebSocketState.Open)
             {
-                break;
-            }
+                await Task.Delay(interval, cancellationToken);
+                if (cancellationToken.IsCancellationRequested || socket.State != WebSocketState.Open)
+                {
+                    break;
+                }
 
-            await SendPacketAsync(socket, BilibiliDanmakuProtocol.CreateHeartbeatPacket(), cancellationToken);
+                await SendPacketAsync(socket, BilibiliDanmakuProtocol.CreateHeartbeatPacket(), cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Bilibili danmaku heartbeat failed for room {RoomId}; forcing reconnect.", _context.RoomId);
+            try { connectionCts.Cancel(); } catch { }
         }
     }
 
@@ -233,10 +252,12 @@ internal sealed class BilibiliDanmakuConnection : ILiveDanmakuConnection
     {
         var buffer = new byte[8192];
         using var output = new MemoryStream();
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        receiveCts.CancelAfter(ReceiveTimeout);
 
         while (true)
         {
-            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken);
+            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), receiveCts.Token);
             if (result.MessageType == WebSocketMessageType.Close)
             {
                 return (WebSocketMessageType.Close, Array.Empty<byte>());

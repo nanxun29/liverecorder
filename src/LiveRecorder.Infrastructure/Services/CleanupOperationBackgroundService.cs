@@ -23,18 +23,7 @@ public sealed class CleanupOperationBackgroundService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Startup: requeue interrupted operations
-        try
-        {
-            using var startupScope = _serviceScopeFactory.CreateScope();
-            var coordinator = startupScope.ServiceProvider.GetRequiredService<CleanupOperationCoordinator>();
-            await coordinator.RequeueRunningOperationsAsync(stoppingToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to requeue interrupted cleanup operations at startup");
-        }
-
+        var recoveredAtStartup = false;
         var consecutiveErrors = 0;
 
         while (!stoppingToken.IsCancellationRequested)
@@ -50,6 +39,13 @@ public sealed class CleanupOperationBackgroundService : BackgroundService
 
                 using var scope = _serviceScopeFactory.CreateScope();
                 var coordinator = scope.ServiceProvider.GetRequiredService<CleanupOperationCoordinator>();
+
+                if (!recoveredAtStartup)
+                {
+                    await coordinator.RequeueRunningOperationsAsync(stoppingToken);
+                    recoveredAtStartup = true;
+                }
+
                 var processed = await coordinator.ProcessNextQueuedOperationAsync(stoppingToken);
 
                 if (processed)
@@ -72,13 +68,12 @@ public sealed class CleanupOperationBackgroundService : BackgroundService
             }
             catch (Exception ex)
             {
-                var isDatabaseError = DatabaseCircuitBreaker.IsNonTransient(ex) ||
+                var isDatabaseError = DatabaseCircuitBreaker.ShouldTripCircuit(ex) ||
                                       ex is Npgsql.NpgsqlException ||
                                       ex is Microsoft.EntityFrameworkCore.DbUpdateException;
 
                 if (isDatabaseError)
                 {
-                    DatabaseCircuitBreaker.RecordFailure();
                     _logger.LogWarning(ex,
                         "Cleanup background worker: database error (#{ErrorCount}). Circuit state: Open={IsOpen}, Failures={Failures}",
                         consecutiveErrors + 1,

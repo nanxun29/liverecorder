@@ -44,6 +44,7 @@ public sealed class OperationJobExecutionContext
     private string? _resultJson;
     private DateTimeOffset _lastPersistAt = DateTimeOffset.MinValue;
     private bool _persisting;
+    private Task? _backgroundPersistTask;
 
     public OperationJobExecutionContext(
         Guid jobId,
@@ -162,6 +163,28 @@ public sealed class OperationJobExecutionContext
     /// <summary>Writes the current state synchronously (used to guarantee the final state is stored).</summary>
     public async Task FlushAsync(CancellationToken cancellationToken)
     {
+        Task? pendingBackgroundTask;
+        lock (_sync)
+        {
+            pendingBackgroundTask = _backgroundPersistTask;
+        }
+
+        if (pendingBackgroundTask is not null)
+        {
+            try
+            {
+                await pendingBackgroundTask;
+            }
+            catch
+            {
+            }
+        }
+
+        await PersistSnapshotAsync(cancellationToken);
+    }
+
+    private async Task PersistSnapshotAsync(CancellationToken cancellationToken)
+    {
         var snapshot = Snapshot();
         try
         {
@@ -195,21 +218,21 @@ public sealed class OperationJobExecutionContext
             }
 
             _persisting = true;
-        }
-
-        _ = Task.Run(async () =>
-        {
-            try
+            _backgroundPersistTask = Task.Run(async () =>
             {
-                await FlushAsync(CancellationToken.None);
-            }
-            finally
-            {
-                lock (_sync)
+                try
                 {
-                    _persisting = false;
+                    await PersistSnapshotAsync(CancellationToken.None);
                 }
-            }
-        });
+                finally
+                {
+                    lock (_sync)
+                    {
+                        _persisting = false;
+                        _backgroundPersistTask = null;
+                    }
+                }
+            });
+        }
     }
 }

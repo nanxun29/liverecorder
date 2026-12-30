@@ -74,21 +74,28 @@ public sealed class OperationsController : ControllerBase
                 await WriteEventAsync(job, cancellationToken);
             }
 
+            var reader = subscription.Channel.Reader;
             while (!cancellationToken.IsCancellationRequested)
             {
-                var readTask = subscription.Channel.Reader.ReadAsync(cancellationToken).AsTask();
-                var heartbeatTask = Task.Delay(SseHeartbeatInterval, cancellationToken);
-                var completed = await Task.WhenAny(readTask, heartbeatTask);
-
-                if (completed == readTask)
+                while (reader.TryRead(out var immediateJob))
                 {
-                    var job = await readTask;
-                    await WriteEventAsync(job, cancellationToken);
-                    continue;
+                    await WriteEventAsync(immediateJob, cancellationToken);
                 }
 
-                await Response.WriteAsync($": keep-alive {DateTimeOffset.UtcNow:O}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
-                await Response.Body.FlushAsync(cancellationToken);
+                using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                heartbeatCts.CancelAfter(SseHeartbeatInterval);
+                try
+                {
+                    if (!await reader.WaitToReadAsync(heartbeatCts.Token))
+                    {
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    await Response.WriteAsync($": keep-alive {DateTimeOffset.UtcNow:O}{Environment.NewLine}{Environment.NewLine}", cancellationToken);
+                    await Response.Body.FlushAsync(cancellationToken);
+                }
             }
         }
         catch (OperationCanceledException)

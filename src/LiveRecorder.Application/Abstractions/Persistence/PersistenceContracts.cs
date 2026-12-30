@@ -44,6 +44,8 @@ public interface IRecordTaskRepository
 
     Task<IReadOnlyList<RecordTask>> ListBySessionIdAsync(Guid recordSessionId, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<RecordTask>> ListTranscodeCandidatesAsync(int take = 300, CancellationToken cancellationToken = default);
+
     Task<RecordTask?> GetRunningByLiveRoomIdAsync(Guid liveRoomId, CancellationToken cancellationToken = default);
 
     Task<double> SumDurationSecondsAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default);
@@ -95,6 +97,8 @@ public interface IRecordSessionRepository
 
     Task<IReadOnlyList<RecordSession>> ListInDateRangeAsync(DateTimeOffset startedFrom, DateTimeOffset startedTo, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<RecordSession>> ListOverlappingWindowAsync(DateTimeOffset windowStartUtc, DateTimeOffset windowEndUtc, CancellationToken cancellationToken = default);
+
     Task AddAsync(RecordSession recordSession, CancellationToken cancellationToken = default);
 
     void Remove(RecordSession recordSession);
@@ -130,6 +134,9 @@ public interface IRecordResultRepository
     Task<int> CountUploadStatusAsync(
         RecordArtifactUploadStatus? uploadStatusFilter,
         string? query,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyDictionary<RecordArtifactUploadStatus, int>> CountByUploadStatusAsync(
         CancellationToken cancellationToken = default);
 
     Task AddAsync(RecordResult recordResult, CancellationToken cancellationToken = default);

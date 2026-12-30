@@ -31,13 +31,17 @@ function useHoverCapable() {
 }
 
 function TooltipProvider({
-  delayDuration = 250,
+  delayDuration = 500,
+  skipDelayDuration = 150,
+  disableHoverableContent = true,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
   return (
     <TooltipPrimitive.Provider
       data-slot='tooltip-provider'
       delayDuration={delayDuration}
+      skipDelayDuration={skipDelayDuration}
+      disableHoverableContent={disableHoverableContent}
       {...props}
     />
   )
@@ -60,9 +64,21 @@ function Tooltip({
 }
 
 function TooltipTrigger({
+  onFocus,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot='tooltip-trigger' {...props} />
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot='tooltip-trigger'
+      onFocus={(event) => {
+        onFocus?.(event)
+        if (!event.defaultPrevented && !event.currentTarget.matches(':focus-visible')) {
+          event.preventDefault()
+        }
+      }}
+      {...props}
+    />
+  )
 }
 
 function TooltipContent({

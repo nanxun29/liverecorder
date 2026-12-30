@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using LiveRecorder.Application.Abstractions.Notifications;
 using LiveRecorder.Application.Abstractions.Platforms;
 using LiveRecorder.Application.Abstractions.Scripting;
@@ -8,6 +9,8 @@ namespace LiveRecorder.Application.Services;
 
 public sealed class LiveRoomStatusService
 {
+    private static readonly ConcurrentDictionary<Guid, byte> InFlightLiveNotifications = new();
+
     private readonly IEmailNotificationService _emailNotificationService;
     private readonly IWebhookNotificationService _webhookNotificationService;
     private readonly IEventScriptService _eventScriptService;
@@ -60,15 +63,27 @@ public sealed class LiveRoomStatusService
             return;
         }
 
-        var eventScriptResult = await _eventScriptService.RunLiveStartedAsync(liveRoom, observedAt, cancellationToken);
-        await _emailNotificationService.SendLiveStartedAsync(
-            liveRoom,
-            cancellationToken,
-            eventScriptOutput: eventScriptResult?.CustomLogOutput);
-        await _webhookNotificationService.SendLiveStartedAsync(
-            liveRoom,
-            cancellationToken,
-            eventScriptOutput: eventScriptResult?.CustomLogOutput);
-        liveRoom.MarkLiveNotificationSent(observedAt);
+        if (!InFlightLiveNotifications.TryAdd(liveRoom.Id, 0))
+        {
+            return;
+        }
+
+        try
+        {
+            liveRoom.MarkLiveNotificationSent(observedAt);
+            var eventScriptResult = await _eventScriptService.RunLiveStartedAsync(liveRoom, observedAt, cancellationToken);
+            await _emailNotificationService.SendLiveStartedAsync(
+                liveRoom,
+                cancellationToken,
+                eventScriptOutput: eventScriptResult?.CustomLogOutput);
+            await _webhookNotificationService.SendLiveStartedAsync(
+                liveRoom,
+                cancellationToken,
+                eventScriptOutput: eventScriptResult?.CustomLogOutput);
+        }
+        finally
+        {
+            InFlightLiveNotifications.TryRemove(liveRoom.Id, out _);
+        }
     }
 }

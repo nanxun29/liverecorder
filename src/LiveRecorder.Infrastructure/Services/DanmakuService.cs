@@ -150,7 +150,7 @@ public sealed class DanmakuService : IDanmakuService
         return Path.ChangeExtension(task.OutputFilePath, ".xml");
     }
 
-    private static IReadOnlyList<DanmakuEventDto> ParseDanmakuXml(string danmakuPath)
+    internal static IReadOnlyList<DanmakuEventDto> ParseDanmakuXml(string danmakuPath)
     {
         var events = new List<DanmakuEventDto>();
 
@@ -164,22 +164,28 @@ public sealed class DanmakuService : IDanmakuService
             };
 
             using var reader = XmlReader.Create(danmakuPath, settings);
-            while (reader.Read())
+            var hasNode = reader.Read();
+            while (hasNode)
             {
                 if (reader.NodeType != XmlNodeType.Element)
                 {
+                    hasNode = reader.Read();
                     continue;
                 }
 
                 if (string.Equals(reader.Name, "d", StringComparison.OrdinalIgnoreCase))
                 {
-                    var chatEvent = ParseChatElement(reader);
+                    var chatEvent = ParseChatElement(reader, out var readerAdvanced);
                     if (chatEvent is not null)
                     {
                         events.Add(chatEvent);
                     }
+
+                    hasNode = readerAdvanced ? !reader.EOF : reader.Read();
+                    continue;
                 }
-                else if (string.Equals(reader.Name, "event", StringComparison.OrdinalIgnoreCase))
+
+                if (string.Equals(reader.Name, "event", StringComparison.OrdinalIgnoreCase))
                 {
                     var nonChatEvent = ParseEventElement(reader);
                     if (nonChatEvent is not null)
@@ -187,6 +193,8 @@ public sealed class DanmakuService : IDanmakuService
                         events.Add(nonChatEvent);
                     }
                 }
+
+                hasNode = reader.Read();
             }
         }
         catch
@@ -197,7 +205,7 @@ public sealed class DanmakuService : IDanmakuService
         return events;
     }
 
-    private static DanmakuEventDto? ParseChatElement(XmlReader reader)
+    private static DanmakuEventDto? ParseChatElement(XmlReader reader, out bool readerAdvanced)
     {
         // <d p="offsetSeconds,mode,fontSize,color,timestampMs,?,userId,?" user="..." type="chat" raw="...">content</d>
         var payload = reader.GetAttribute("p");
@@ -245,12 +253,13 @@ public sealed class DanmakuService : IDanmakuService
             }
         }
 
+        var content = reader.ReadElementContentAsString().Trim();
+        readerAdvanced = true;
+
         if (!offsetSeconds.HasValue)
         {
             return null;
         }
-
-        var content = reader.ReadInnerXml().Trim();
 
         return new DanmakuEventDto
         {

@@ -132,6 +132,62 @@ public sealed class DatabaseCircuitBreakerTests
         Assert.False(DatabaseCircuitBreaker.IsNonTransient(new InvalidOperationException("boom")));
     }
 
+    [Fact]
+    public void ShouldTripCircuit_ignores_cancellation_and_constraint_violations_but_trips_on_connectivity_and_disk_full()
+    {
+        Assert.False(DatabaseCircuitBreaker.ShouldTripCircuit(new OperationCanceledException("cancelled")));
+        Assert.False(DatabaseCircuitBreaker.ShouldTripCircuit(new TaskCanceledException("cancelled")));
+        Assert.False(DatabaseCircuitBreaker.ShouldTripCircuit(new PostgresException("duplicate", "ERROR", "ERROR", "23505")));
+        Assert.False(DatabaseCircuitBreaker.ShouldTripCircuit(new PostgresException("bad input", "ERROR", "ERROR", "22P02")));
+
+        Assert.True(DatabaseCircuitBreaker.ShouldTripCircuit(new PostgresException("connection failure", "FATAL", "FATAL", "08006")));
+        Assert.True(DatabaseCircuitBreaker.ShouldTripCircuit(new PostgresException("disk full", "FATAL", "FATAL", "53100")));
+        Assert.True(DatabaseCircuitBreaker.ShouldTripCircuit(new TimeoutException("db timeout")));
+    }
+
+    [Fact]
+    public void RecordFailure_ignores_cancellation_and_unique_violation()
+    {
+        DatabaseCircuitBreaker.RecordFailure(new OperationCanceledException());
+        DatabaseCircuitBreaker.RecordFailure(new PostgresException("unique", "ERROR", "ERROR", "23505"));
+
+        Assert.Equal(0, DatabaseCircuitBreaker.ConsecutiveFailures);
+        Assert.False(DatabaseCircuitBreaker.IsOpen);
+    }
+
+    [Fact]
+    public void TryAcquireExecutionPermit_allows_only_one_half_open_probe_until_released()
+    {
+        for (var i = 0; i < FailureThreshold; i++)
+        {
+            DatabaseCircuitBreaker.RecordFailure();
+        }
+
+        Assert.True(DatabaseCircuitBreaker.IsOpen);
+
+        // Advance past BreakDuration (30s)
+        SetOpenedAt(DateTimeOffset.UtcNow - TimeSpan.FromSeconds(31));
+
+        // First caller wins the single half-open probe slot
+        Assert.True(DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var firstIsProbe));
+        Assert.True(firstIsProbe);
+
+        // Concurrent second caller is rejected while probe is in flight
+        Assert.False(DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var secondIsProbe));
+        Assert.False(secondIsProbe);
+
+        // Releasing without success (e.g. cancelled probe) frees the probe slot
+        DatabaseCircuitBreaker.ReleaseHalfOpenProbe();
+        Assert.True(DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var thirdIsProbe));
+        Assert.True(thirdIsProbe);
+
+        // Recording success closes the circuit cleanly
+        DatabaseCircuitBreaker.RecordSuccess();
+        Assert.False(DatabaseCircuitBreaker.IsOpen);
+        Assert.True(DatabaseCircuitBreaker.TryAcquireExecutionPermit(out var closedIsProbe));
+        Assert.False(closedIsProbe);
+    }
+
     private static void SetOpenedAt(DateTimeOffset value) =>
         typeof(DatabaseCircuitBreaker)
             .GetField("_openedAt", BindingFlags.NonPublic | BindingFlags.Static)!

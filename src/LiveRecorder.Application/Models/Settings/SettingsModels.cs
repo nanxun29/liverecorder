@@ -393,6 +393,7 @@ public sealed class SystemSettingsDto
 
     public PlatformRequestSettingsDto GetPlatformRequestSettings(LivePlatformType platformType)
     {
+        PlatformRequestSettings ??= SystemSettingsDto.CreatePlatformRequestSettingsMap();
         var platformKey = LivePlatformCatalog.GetKey(platformType);
         if (!PlatformRequestSettings.TryGetValue(platformKey, out var settings) || settings is null)
         {
@@ -676,6 +677,7 @@ public sealed class UpdateSystemSettingsRequest
 
     public PlatformRequestSettingsDto GetPlatformRequestSettings(LivePlatformType platformType)
     {
+        PlatformRequestSettings ??= SystemSettingsDto.CreatePlatformRequestSettingsMap();
         var platformKey = LivePlatformCatalog.GetKey(platformType);
         if (!PlatformRequestSettings.TryGetValue(platformKey, out var settings) || settings is null)
         {

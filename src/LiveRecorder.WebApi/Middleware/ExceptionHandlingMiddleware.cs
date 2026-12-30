@@ -54,22 +54,34 @@ public sealed class ExceptionHandlingMiddleware
             _logger.LogDebug(
                 "Database circuit breaker is open, returning 503. Failures={Failures}",
                 DatabaseCircuitBreaker.ConsecutiveFailures);
-            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            await context.Response.WriteAsJsonAsync(new
+            if (!context.Response.HasStarted)
             {
-                message = "Database temporarily unavailable",
-                detail = "The database is currently unreachable. Requests will be accepted again once connectivity is restored.",
-                retryAfterSeconds = 30
-            });
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    message = "Database temporarily unavailable",
+                    detail = "The database is currently unreachable. Requests will be accepted again once connectivity is restored.",
+                    retryAfterSeconds = 30
+                });
+            }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception");
 
-            // Detect database-related exceptions and return 503 instead of 500
+            if (context.Response.HasStarted)
+            {
+                return;
+            }
+
+            // Detect database-related exceptions BEFORE InvalidOperationException so
+            // EF Core / Npgsql connectivity errors wrapped in InvalidOperationException
+            // return 503 instead of 400.
             var statusCode = ex switch
             {
                 DatabaseCircuitOpenException => StatusCodes.Status503ServiceUnavailable,
+                _ when IsDatabaseException(ex) => StatusCodes.Status503ServiceUnavailable,
+                UnauthorizedAccessException => StatusCodes.Status403Forbidden,
                 KeyNotFoundException => StatusCodes.Status404NotFound,
                 FileNotFoundException => StatusCodes.Status404NotFound,
                 DirectoryNotFoundException => StatusCodes.Status404NotFound,
@@ -78,7 +90,6 @@ public sealed class ExceptionHandlingMiddleware
                 System.Text.Json.JsonException => StatusCodes.Status400BadRequest,
                 InvalidOperationException => StatusCodes.Status400BadRequest,
                 NotSupportedException => StatusCodes.Status400BadRequest,
-                _ when IsDatabaseException(ex) => StatusCodes.Status503ServiceUnavailable,
                 _ => StatusCodes.Status500InternalServerError
             };
 
@@ -86,13 +97,16 @@ public sealed class ExceptionHandlingMiddleware
 
             await context.Response.WriteAsJsonAsync(new
             {
-                message = statusCode == StatusCodes.Status503ServiceUnavailable
-                    ? "Database temporarily unavailable"
-                    : ex.Message,
+                message = statusCode switch
+                {
+                    StatusCodes.Status503ServiceUnavailable => "Database temporarily unavailable",
+                    StatusCodes.Status500InternalServerError => "Internal Server Error",
+                    _ => ex.Message
+                },
                 detail = statusCode switch
                 {
                     StatusCodes.Status503ServiceUnavailable => "The database is currently unreachable. Please retry later.",
-                    StatusCodes.Status500InternalServerError => "Internal Server Error",
+                    StatusCodes.Status500InternalServerError => "An unexpected server error occurred.",
                     _ => null
                 }
             });

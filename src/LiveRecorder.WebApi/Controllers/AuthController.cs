@@ -23,6 +23,12 @@ public sealed class AuthController : ControllerBase
     [HttpPost("login")]
     public async Task<ActionResult<LoginResponse>> Login([FromBody] LoginRequest request, CancellationToken cancellationToken)
     {
+        var oauth = await _oauthService.GetSettingsAsync(cancellationToken);
+        if (oauth.Enabled && !oauth.AllowLocalPasswordLogin)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = "当前已关闭本地密码登录，请使用单点登录。" });
+        }
+
         var result = await _authService.LoginAsync(request, cancellationToken);
         return Ok(result);
     }
@@ -75,7 +81,8 @@ public sealed class AuthController : ControllerBase
             UserCode = userCode
         };
 
-        var result = await _oauthService.BeginAuthorizationAsync(request, BuildRedirectUri(), cancellationToken);
+        var redirectUri = await BuildRedirectUriAsync(cancellationToken);
+        var result = await _oauthService.BeginAuthorizationAsync(request, redirectUri, cancellationToken);
         return Redirect(result.RedirectUrl);
     }
 
@@ -87,13 +94,14 @@ public sealed class AuthController : ControllerBase
         [FromQuery] string? error,
         CancellationToken cancellationToken = default)
     {
+        var baseUrl = await ResolveExternalBaseUrlAsync(cancellationToken);
         try
         {
             var result = await _oauthService.HandleCallbackAsync(
                 code ?? string.Empty,
                 state ?? string.Empty,
                 error,
-                BuildRedirectUri(),
+                $"{baseUrl}/api/auth/oauth/callback",
                 cancellationToken);
 
             if (result.DeviceAuthorized)
@@ -101,7 +109,6 @@ public sealed class AuthController : ControllerBase
                 return Content(BuildDeviceAuthorizedHtml(result.DeviceUserCode), "text/html; charset=utf-8");
             }
 
-            var baseUrl = ResolveExternalBaseUrl();
             var fragment = new List<string>
             {
                 $"token={Uri.EscapeDataString(result.Session.Token)}",
@@ -121,7 +128,6 @@ public sealed class AuthController : ControllerBase
         }
         catch (Exception ex) when (ex is InvalidOperationException)
         {
-            var baseUrl = ResolveExternalBaseUrl();
             return Redirect($"{baseUrl}/auth/callback#error={Uri.EscapeDataString(ex.Message)}");
         }
     }
@@ -129,7 +135,7 @@ public sealed class AuthController : ControllerBase
     /// <summary>Device flow (RFC 8628) start — used by the mobile app.</summary>
     [HttpPost("oauth/device/start")]
     public async Task<ActionResult<OAuthDeviceStartResultDto>> DeviceStart(CancellationToken cancellationToken) =>
-        Ok(await _oauthService.BeginDeviceAuthorizationAsync(ResolveExternalBaseUrl(), cancellationToken));
+        Ok(await _oauthService.BeginDeviceAuthorizationAsync(await ResolveExternalBaseUrlAsync(cancellationToken), cancellationToken));
 
     [HttpPost("oauth/device/poll")]
     public async Task<ActionResult<OAuthDevicePollResultDto>> DevicePoll(
@@ -185,7 +191,8 @@ public sealed class AuthController : ControllerBase
             draft.ClientSecret = existing.ClientSecret;
         }
 
-        return Ok(await _oauthService.TestConnectionAsync(draft, BuildRedirectUri(), cancellationToken));
+        var redirectUri = await BuildRedirectUriAsync(cancellationToken);
+        return Ok(await _oauthService.TestConnectionAsync(draft, redirectUri, cancellationToken));
     }
 
     private static OAuthSettingsDto Mask(OAuthSettingsDto settings)
@@ -202,17 +209,41 @@ public sealed class AuthController : ControllerBase
     private void EnsureAuthenticated() => _ = CurrentUser();
 
     /// <summary>Redirect uri registered at the identity provider (this API origin).</summary>
-    private string BuildRedirectUri() => $"{ResolveExternalBaseUrl()}/api/auth/oauth/callback";
+    private async Task<string> BuildRedirectUriAsync(CancellationToken cancellationToken) =>
+        $"{await ResolveExternalBaseUrlAsync(cancellationToken)}/api/auth/oauth/callback";
 
-    private string ResolveExternalBaseUrl()
+    private async Task<string> ResolveExternalBaseUrlAsync(CancellationToken cancellationToken)
     {
+        var settings = await _oauthService.GetSettingsAsync(cancellationToken);
+        if (!string.IsNullOrWhiteSpace(settings.ExternalBaseUrl) &&
+            Uri.TryCreate(settings.ExternalBaseUrl.Trim(), UriKind.Absolute, out var configuredUri) &&
+            (configuredUri.Scheme == Uri.UriSchemeHttp || configuredUri.Scheme == Uri.UriSchemeHttps))
+        {
+            return configuredUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+        }
+
         var forwardedProto = Request.Headers["X-Forwarded-Proto"].ToString();
         var forwardedHost = Request.Headers["X-Forwarded-Host"].ToString();
-        var scheme = string.IsNullOrWhiteSpace(forwardedProto) ? Request.Scheme : forwardedProto.Split(',')[0].Trim();
-        var host = !string.IsNullOrWhiteSpace(forwardedHost)
+        var rawScheme = string.IsNullOrWhiteSpace(forwardedProto) ? Request.Scheme : forwardedProto.Split(',')[0].Trim();
+        var scheme = string.Equals(rawScheme, "https", StringComparison.OrdinalIgnoreCase)
+            ? "https"
+            : "http";
+        var rawHost = !string.IsNullOrWhiteSpace(forwardedHost)
             ? forwardedHost.Split(',')[0].Trim()
             : Request.Host.Value;
-        return $"{scheme}://{host}".TrimEnd('/');
+
+        if (!string.IsNullOrWhiteSpace(rawHost) &&
+            !rawHost.Contains('/') &&
+            !rawHost.Contains('\\') &&
+            !rawHost.Contains('@') &&
+            Uri.TryCreate($"{scheme}://{rawHost}", UriKind.Absolute, out var derivedUri) &&
+            derivedUri.AbsolutePath == "/")
+        {
+            return derivedUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+        }
+
+        var fallbackScheme = string.Equals(Request.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
+        return $"{fallbackScheme}://{Request.Host.Value}".TrimEnd('/');
     }
 
     private static string BuildDeviceAuthorizedHtml(string? userCode)

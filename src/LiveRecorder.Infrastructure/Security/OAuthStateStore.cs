@@ -13,6 +13,7 @@ public sealed class OAuthStateStore : IOAuthStateStore
     private static readonly TimeSpan StateLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan DeviceLifetime = TimeSpan.FromMinutes(15);
     private readonly IMemoryCache _cache;
+    private readonly object _gate = new();
 
     public OAuthStateStore(IMemoryCache cache)
     {
@@ -22,7 +23,10 @@ public sealed class OAuthStateStore : IOAuthStateStore
     public void SaveState(string state, OAuthStatePayload payload)
     {
         payload.CreatedAt = DateTimeOffset.UtcNow;
-        _cache.Set(StateKey(state), payload, StateLifetime);
+        lock (_gate)
+        {
+            _cache.Set(StateKey(state), payload, StateLifetime);
+        }
     }
 
     public OAuthStatePayload? TakeState(string state)
@@ -33,18 +37,24 @@ public sealed class OAuthStateStore : IOAuthStateStore
         }
 
         var key = StateKey(state);
-        if (!_cache.TryGetValue(key, out OAuthStatePayload? payload))
+        lock (_gate)
         {
-            return null;
-        }
+            if (!_cache.TryGetValue(key, out OAuthStatePayload? payload))
+            {
+                return null;
+            }
 
-        _cache.Remove(key);
-        return payload;
+            _cache.Remove(key);
+            return payload;
+        }
     }
 
     public void SaveDevice(string userCode, OAuthDevicePending pending)
     {
-        _cache.Set(DeviceKey(userCode), pending, DeviceLifetime);
+        lock (_gate)
+        {
+            _cache.Set(DeviceKey(userCode), pending, DeviceLifetime);
+        }
     }
 
     public OAuthDevicePending? GetDevice(string userCode)
@@ -54,10 +64,24 @@ public sealed class OAuthStateStore : IOAuthStateStore
             return null;
         }
 
-        return _cache.TryGetValue(DeviceKey(userCode), out OAuthDevicePending? pending) ? pending : null;
+        lock (_gate)
+        {
+            return _cache.TryGetValue(DeviceKey(userCode), out OAuthDevicePending? pending) ? pending : null;
+        }
     }
 
-    public void RemoveDevice(string userCode) => _cache.Remove(DeviceKey(userCode));
+    public void RemoveDevice(string userCode)
+    {
+        if (string.IsNullOrWhiteSpace(userCode))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _cache.Remove(DeviceKey(userCode));
+        }
+    }
 
     private static string StateKey(string state) => $"oauth:state:{state.Trim()}";
 

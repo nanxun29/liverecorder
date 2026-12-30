@@ -205,12 +205,30 @@ public sealed class MediaBrowserService
         return filePath;
     }
 
+    public async Task<string?> ResolveThumbnailPathAsync(string? relativePath, CancellationToken cancellationToken = default)
+    {
+        var settings = await _systemSettingsService.GetAsync(cancellationToken);
+        var rootPath = ResolveOutputRoot(settings.OutputRoot);
+        var normalizedRelativePath = NormalizeRelativePath(relativePath);
+        var filePath = ResolveScopedPath(rootPath, normalizedRelativePath);
+        if (!File.Exists(filePath))
+        {
+            return null;
+        }
+
+        var canonicalRelative = Path.GetRelativePath(rootPath, filePath).Replace('\\', '/').TrimStart('/');
+        var thumbKey = canonicalRelative.Replace('/', '_');
+        var thumbRoot = Path.Combine(rootPath, ".thumbnails");
+        var thumbPath = ResolveScopedPath(thumbRoot, $"{thumbKey}.jpg");
+        return File.Exists(thumbPath) ? thumbPath : null;
+    }
+
     internal static string ResolveOutputRoot(string outputRoot) =>
         Path.IsPathRooted(outputRoot)
-            ? outputRoot
+            ? Path.GetFullPath(outputRoot)
             : Path.GetFullPath(outputRoot, AppContext.BaseDirectory);
 
-    internal static string NormalizeRelativePath(string? relativePath)
+    public static string NormalizeRelativePath(string? relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath))
         {
@@ -225,25 +243,57 @@ public sealed class MediaBrowserService
 
     internal static string ResolveScopedPath(string rootPath, string relativePath)
     {
-        var combinedPath = string.IsNullOrWhiteSpace(relativePath)
-            ? rootPath
-            : Path.GetFullPath(Path.Combine(rootPath, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        var pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
 
         var normalizedRoot = Path.GetFullPath(rootPath)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var combinedPath = string.IsNullOrWhiteSpace(relativePath)
+            ? normalizedRoot
+            : Path.GetFullPath(Path.Combine(normalizedRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
         var normalizedCombined = Path.GetFullPath(combinedPath)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        var isRoot = string.Equals(normalizedCombined, normalizedRoot, StringComparison.OrdinalIgnoreCase);
-        var isChild = normalizedCombined.StartsWith(
-            normalizedRoot + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase);
-        if (!isRoot && !isChild)
+        if (!IsWithinRoot(normalizedCombined, normalizedRoot, pathComparison))
         {
             throw new InvalidOperationException("The requested path is outside the recording output root.");
         }
 
+        // Guard against symlink targets escaping the root directory.
+        EnsureNoSymlinkEscape(normalizedCombined, normalizedRoot, pathComparison);
+
         return normalizedCombined;
+    }
+
+    private static bool IsWithinRoot(string candidatePath, string normalizedRoot, StringComparison comparison) =>
+        string.Equals(candidatePath, normalizedRoot, comparison) ||
+        candidatePath.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, comparison);
+
+    private static void EnsureNoSymlinkEscape(string candidatePath, string normalizedRoot, StringComparison comparison)
+    {
+        FileSystemInfo? info = File.Exists(candidatePath)
+            ? new FileInfo(candidatePath)
+            : Directory.Exists(candidatePath)
+                ? new DirectoryInfo(candidatePath)
+                : null;
+
+        if (info is null)
+        {
+            return;
+        }
+
+        var resolvedTarget = info.ResolveLinkTarget(returnFinalTarget: true);
+        if (resolvedTarget is not null)
+        {
+            var normalizedTarget = Path.GetFullPath(resolvedTarget.FullName)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!IsWithinRoot(normalizedTarget, normalizedRoot, comparison))
+            {
+                throw new InvalidOperationException("The requested symbolic link points outside the recording output root.");
+            }
+        }
     }
 
     private static string ResolveItemType(string extension) =>

@@ -61,37 +61,8 @@ public sealed class MediaBrowserController : ControllerBase
         [FromQuery] string path,
         CancellationToken cancellationToken = default)
     {
-        var filePath = await _mediaBrowserService.ResolveFilePathAsync(path, cancellationToken);
-        var dirName = Path.GetDirectoryName(filePath);
-        if (string.IsNullOrWhiteSpace(dirName))
-        {
-            return NotFound();
-        }
-
-        var currentDir = dirName;
-        string? thumbDir = null;
-        while (currentDir is not null && Directory.Exists(currentDir))
-        {
-            var candidate = Path.Combine(currentDir, ".thumbnails");
-            if (Directory.Exists(candidate))
-            {
-                thumbDir = candidate;
-                break;
-            }
-
-            var parent = Directory.GetParent(currentDir);
-            currentDir = parent?.FullName;
-        }
-
-        if (string.IsNullOrWhiteSpace(thumbDir))
-        {
-            return NotFound();
-        }
-
-        var relativePath = path.Replace('\\', '/').TrimStart('/').Replace('/', '_');
-        var thumbPath = Path.Combine(thumbDir, $"{relativePath}.jpg");
-
-        if (!System.IO.File.Exists(thumbPath))
+        var thumbPath = await _mediaBrowserService.ResolveThumbnailPathAsync(path, cancellationToken);
+        if (string.IsNullOrWhiteSpace(thumbPath))
         {
             return NotFound();
         }
@@ -110,10 +81,15 @@ public sealed class MediaBrowserController : ControllerBase
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var normalizedPath = MediaBrowserService.NormalizeRelativePath(request.RelativePath);
+        var pathHash = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(normalizedPath)))[..32];
+
         var job = await _operationJobCoordinator.EnqueueAsync(
             OperationJobKinds.MediaTranscodeFile,
             new MediaTranscodeFileOperationPayload { RelativePath = request.RelativePath },
-            concurrencyKey: $"{OperationJobKinds.MediaTranscodeFile}:{request.RelativePath}",
+            concurrencyKey: $"{OperationJobKinds.MediaTranscodeFile}:{pathHash}",
             requestedByUserId: HttpContext.Items["CurrentUser"] is AuthenticatedUser user ? user.UserId : null,
             cancellationToken);
         return Accepted(job);

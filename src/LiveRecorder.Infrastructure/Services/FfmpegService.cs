@@ -322,97 +322,128 @@ public sealed partial class FfmpegService : IFfmpegService
 
         if (!process.Start())
         {
+            process.Dispose();
             throw new InvalidOperationException("ffmpeg failed to start.");
         }
 
         runtime.AttachProcess(process);
         if (!_processes.TryAdd(recordSession.Id, runtime))
         {
-            process.Kill(true);
+            try { process.Kill(true); } catch { }
             process.Dispose();
+            runtime.Dispose();
             throw new InvalidOperationException("A running ffmpeg process already exists for the recording session.");
         }
 
-        // curl is a one-shot compatibility fallback for native FLV inputs whose response
-        // headers exceed FFmpeg's built-in HTTP header limit. Normal FLV and all HLS
-        // inputs stay on FFmpeg's native HTTP stack so native reconnect remains active.
-        if (ShouldUseCurlPipe(
-                streamUrlResult.SelectedUrl,
-                streamUrlResult.SelectedProtocol,
-                recoveryContext.UseCurlFallback))
-        {
-            var curlProcess = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = "curl",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                },
-                EnableRaisingEvents = true
-            };
-
-            foreach (var arg in BuildCurlArgumentList(streamUrlResult.SelectedUrl, streamUrlResult.InputHeaders))
-            {
-                curlProcess.StartInfo.ArgumentList.Add(arg);
-            }
-
-            curlProcess.Exited += (_, _) =>
-            {
-                _logger.LogInformation(
-                    "curl fallback connection ended for session {RecordSessionId} with exit code {ExitCode}.",
-                    recordSession.Id,
-                    runtime.CurlExitCode?.ToString() ?? "unknown");
-            };
-
-            curlProcess.ErrorDataReceived += (_, args) =>
-            {
-                if (!string.IsNullOrWhiteSpace(args.Data))
-                {
-                    runtime.RememberCurlErrorLine(args.Data);
-                    _logger.LogDebug("curl[{SessionId}] {Line}", recordSession.Id, args.Data);
-                }
-            };
-
-            if (!curlProcess.Start())
-            {
-                process.Kill(true);
-                process.Dispose();
-                throw new InvalidOperationException("curl failed to start.");
-            }
-
-            curlProcess.BeginErrorReadLine();
-            runtime.AttachCurlProcess(curlProcess);
-
-            // Pipe curl stdout → FFmpeg stdin in the background.
-            // When curl exits or is killed, the pipe closes and FFmpeg sees EOF on stdin,
-            // which causes it to exit gracefully after finalizing the output.
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await curlProcess.StandardOutput.BaseStream.CopyToAsync(
-                        process.StandardInput.BaseStream);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "curl→ffmpeg pipe ended for session {RecordSessionId}", recordSession.Id);
-                }
-                finally
-                {
-                    try { process.StandardInput.Close(); } catch { /* stdin may already be closed */ }
-                }
-            });
-        }
-
-        await PersistProcessBindingAsync(recordSession.Id, initialTask.Id, process.Id, cancellationToken);
-        await PersistStartupProfileAsync(runtime, cancellationToken);
-        await StartDanmakuAsync(runtime, initialTask, cancellationToken);
-
+        // Start draining stdout/stderr immediately so fast failures capture stderr and pipes never deadlock.
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
+
+        Process? curlProcess = null;
+        try
+        {
+            // curl is a one-shot compatibility fallback for native FLV inputs whose response
+            // headers exceed FFmpeg's built-in HTTP header limit. Normal FLV and all HLS
+            // inputs stay on FFmpeg's native HTTP stack so native reconnect remains active.
+            if (ShouldUseCurlPipe(
+                    streamUrlResult.SelectedUrl,
+                    streamUrlResult.SelectedProtocol,
+                    recoveryContext.UseCurlFallback))
+            {
+                curlProcess = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = "curl",
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true
+                    },
+                    EnableRaisingEvents = true
+                };
+
+                foreach (var arg in BuildCurlArgumentList(streamUrlResult.SelectedUrl, streamUrlResult.InputHeaders))
+                {
+                    curlProcess.StartInfo.ArgumentList.Add(arg);
+                }
+
+                curlProcess.Exited += (_, _) =>
+                {
+                    _logger.LogInformation(
+                        "curl fallback connection ended for session {RecordSessionId} with exit code {ExitCode}.",
+                        recordSession.Id,
+                        runtime.CurlExitCode?.ToString() ?? "unknown");
+                };
+
+                curlProcess.ErrorDataReceived += (_, args) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(args.Data))
+                    {
+                        runtime.RememberCurlErrorLine(args.Data);
+                        _logger.LogDebug("curl[{SessionId}] {Line}", recordSession.Id, args.Data);
+                    }
+                };
+
+                if (!curlProcess.Start())
+                {
+                    throw new InvalidOperationException("curl failed to start.");
+                }
+
+                curlProcess.BeginErrorReadLine();
+                runtime.AttachCurlProcess(curlProcess);
+
+                // Pipe curl stdout → FFmpeg stdin in the background.
+                // When curl exits or is killed, the pipe closes and FFmpeg sees EOF on stdin,
+                // which causes it to exit gracefully after finalizing the output.
+                var startedCurl = curlProcess;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await startedCurl.StandardOutput.BaseStream.CopyToAsync(
+                            process.StandardInput.BaseStream);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "curl→ffmpeg pipe ended for session {RecordSessionId}", recordSession.Id);
+                    }
+                    finally
+                    {
+                        try { process.StandardInput.Close(); } catch { /* stdin may already be closed */ }
+                    }
+                });
+            }
+
+            await PersistProcessBindingAsync(recordSession.Id, initialTask.Id, process.Id, cancellationToken);
+            await PersistStartupProfileAsync(runtime, cancellationToken);
+            await StartDanmakuAsync(runtime, initialTask, cancellationToken);
+        }
+        catch
+        {
+            runtime.MarkStopRequested(markAsCompletedOnExit: false);
+            _processes.TryRemove(new KeyValuePair<Guid, SessionProcessRuntime>(recordSession.Id, runtime));
+            try
+            {
+                if (curlProcess is not null && !curlProcess.HasExited)
+                {
+                    curlProcess.Kill(true);
+                }
+            }
+            catch { }
+            try { curlProcess?.Dispose(); } catch { }
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                }
+            }
+            catch { }
+            try { process.Dispose(); } catch { }
+            try { runtime.Dispose(); } catch { }
+            throw;
+        }
     }
 
     public Task StopAsync(Guid recordSessionId, CancellationToken cancellationToken = default) =>
@@ -1064,14 +1095,15 @@ public sealed partial class FfmpegService : IFfmpegService
             return false;
         }
 
-        SetPostProcessState(
-            recordTask.RecordSessionId,
+        return _postProcessStates.TryAdd(
             recordTask.Id,
-            "Queued",
-            null,
-            $"Manual MP4 finalization queued for {Path.GetFileName(recordTask.OutputFilePath)}");
-
-        return true;
+            new PostProcessRuntimeEntry(
+                recordTask.RecordSessionId,
+                new RecordTaskRuntimeState(
+                    RecordTaskStatus.Processing,
+                    "Queued",
+                    null,
+                    $"Manual MP4 finalization queued for {Path.GetFileName(recordTask.OutputFilePath)}")));
     }
 
     public async Task<TranscodeMediaFileResultDto> StartManualFinalizeFileAsync(
@@ -1624,6 +1656,9 @@ public sealed partial class FfmpegService : IFfmpegService
             using var repairLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 GetPostProcessCancellationToken(recordTaskId));
+            using var effectiveRepairCts = CancellationTokenSource.CreateLinkedTokenSource(
+                repairLinkedCts.Token,
+                _shutdownCts.Token);
             var repair = await TryRepairArtifactFileAsync(
                 settings.FfmpegPath,
                 settings.MaxConcurrentFfmpegTranscodeTasks,
@@ -1631,7 +1666,7 @@ public sealed partial class FfmpegService : IFfmpegService
                 recordTask.Id,
                 sourcePath,
                 targetPath,
-                CancellationTokenSource.CreateLinkedTokenSource(repairLinkedCts.Token, _shutdownCts.Token).Token);
+                effectiveRepairCts.Token);
             if (_shutdownCts.IsCancellationRequested)
             {
                 return;
@@ -1664,6 +1699,21 @@ public sealed partial class FfmpegService : IFfmpegService
                         task.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped))
                 {
                     recordTask.RecordSession.MarkCompleted(now);
+                }
+
+                // Prevent CompletionDispatchBackgroundService from automatically discarding
+                // repaired short artifacts (< 5s) before the administrator uploads them manually.
+                var existingDispatch = await dbContext.RecordCompletionDispatches
+                    .FirstOrDefaultAsync(item => item.RecordTaskId == recordTask.Id);
+                if (existingDispatch is null)
+                {
+                    var skippedDispatch = new RecordCompletionDispatch(recordTask.Id, now);
+                    skippedDispatch.MarkSkipped("Repaired via artifact recovery; awaiting manual upload.", now);
+                    await dbContext.RecordCompletionDispatches.AddAsync(skippedDispatch);
+                }
+                else if (!existingDispatch.CompletedAt.HasValue)
+                {
+                    existingDispatch.MarkSkipped("Repaired via artifact recovery; awaiting manual upload.", now);
                 }
 
                 await dbContext.SaveChangesAsync();

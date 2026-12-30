@@ -221,7 +221,7 @@ public sealed class EmailNotificationService : IEmailNotificationService
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.EnableEmailNotification)
         {
-            return;
+            throw new InvalidOperationException("邮件通知未启用，无法推送日报。");
         }
 
         var subject = $"[LiveRecorder] Daily review: {report.Date}";
@@ -255,7 +255,7 @@ public sealed class EmailNotificationService : IEmailNotificationService
 </div>
 """;
 
-        await SendAsync(settings, subject, body, cancellationToken);
+        await SendAsync(settings, subject, body, cancellationToken, swallowErrors: false);
     }
 
     private async Task SendAsync(
@@ -298,7 +298,8 @@ public sealed class EmailNotificationService : IEmailNotificationService
             using var client = new SmtpClient(settings.EmailSmtpHost, settings.EmailSmtpPort)
             {
                 EnableSsl = settings.EmailUseSsl,
-                DeliveryMethod = SmtpDeliveryMethod.Network
+                DeliveryMethod = SmtpDeliveryMethod.Network,
+                Timeout = 30_000
             };
 
             if (!string.IsNullOrWhiteSpace(settings.EmailUsername))
@@ -306,14 +307,16 @@ public sealed class EmailNotificationService : IEmailNotificationService
                 client.Credentials = new NetworkCredential(settings.EmailUsername, settings.EmailPassword);
             }
 
-            using var registration = cancellationToken.Register(client.SendAsyncCancel);
-            await client.SendMailAsync(message);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+            using var registration = timeoutCts.Token.Register(client.SendAsyncCancel);
+            await client.SendMailAsync(message, timeoutCts.Token);
         }
         catch (Exception ex)
         {
             if (!swallowErrors)
             {
-                throw new InvalidOperationException($"SMTP test email send failed: {ex.Message}", ex);
+                throw new InvalidOperationException($"SMTP email send failed: {ex.Message}", ex);
             }
 
             _logger.LogWarning(ex, "Email notification send failed");

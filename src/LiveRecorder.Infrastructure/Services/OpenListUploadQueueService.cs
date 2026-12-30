@@ -112,6 +112,7 @@ public sealed class OpenListUploadQueueService
             .Where(item =>
                 (item.Status == RecordTaskStatus.Completed || item.Status == RecordTaskStatus.Stopped) &&
                 !item.IsHiddenArtifactSource &&
+                (!item.DurationSeconds.HasValue || item.DurationSeconds.Value >= 5) &&
                 item.Result != null &&
                 item.Result.UploadStatus == RecordArtifactUploadStatus.NotUploaded &&
                 item.UpdatedAt <= completedBefore &&
@@ -155,6 +156,18 @@ public sealed class OpenListUploadQueueService
                 }
                 else if (!result.Success)
                 {
+                    // Persist terminal validation failure so automatic recovery does not re-probe
+                    // the same invalid/missing/short recording every 60 seconds and starve newer tasks.
+                    var recordResult = await _dbContext.RecordResults
+                        .FirstOrDefaultAsync(
+                            item => item.RecordTaskId == taskId && item.UploadStatus == RecordArtifactUploadStatus.NotUploaded,
+                            cancellationToken);
+                    if (recordResult is not null)
+                    {
+                        recordResult.MarkUploadFailed("openlist", result.Message, DateTimeOffset.UtcNow);
+                        await _dbContext.SaveChangesAsync(cancellationToken);
+                    }
+
                     await _systemLogService.WriteAsync(
                         SystemLogLevel.Warning,
                         "Upload",
@@ -354,11 +367,14 @@ public sealed class OpenListUploadQueueService
                            (!item.NextCleanupAttemptAt.HasValue || item.NextCleanupAttemptAt <= now))
             .OrderBy(static item => item.NextCleanupAttemptAt)
             .FirstOrDefaultAsync(cancellationToken);
+        var configuredBaseUrl = !string.IsNullOrWhiteSpace(settings.OpenListUpload.BaseUrl)
+            ? OpenListClient.NormalizeBaseUrl(settings.OpenListUpload.BaseUrl)
+            : null;
         if (cleanupJob is not null)
         {
             await TryCleanupReplacedRemoteArtifactsAsync(cleanupJob, new OpenListConnectionRequest
             {
-                BaseUrl = cleanupJob.ProviderEndpoint,
+                BaseUrl = configuredBaseUrl ?? cleanupJob.ProviderEndpoint,
                 Username = settings.OpenListUpload.Username,
                 Password = settings.OpenListUpload.Password
             }, cancellationToken);
@@ -381,14 +397,12 @@ public sealed class OpenListUploadQueueService
 
         if (job is null)
         {
-            var waitingJobs = await jobs
-                .Where(static item => item.Status == RecordArtifactUploadStatus.WaitingRetry)
-                .ToListAsync(cancellationToken);
-            job = waitingJobs
-                .Where(item => !item.NextAttemptAt.HasValue || item.NextAttemptAt <= now)
-                .OrderBy(item => item.NextAttemptAt ?? DateTimeOffset.MinValue)
+            job = await jobs
+                .Where(item => item.Status == RecordArtifactUploadStatus.WaitingRetry &&
+                               (!item.NextAttemptAt.HasValue || item.NextAttemptAt <= now))
+                .OrderBy(static item => item.NextAttemptAt ?? DateTimeOffset.MinValue)
                 .ThenBy(static item => item.RequestedAt)
-                .FirstOrDefault();
+                .FirstOrDefaultAsync(cancellationToken);
         }
 
         if (job?.RecordTask?.Result is null)
@@ -399,7 +413,7 @@ public sealed class OpenListUploadQueueService
         var result = job.RecordTask.Result;
         var connection = new OpenListConnectionRequest
         {
-            BaseUrl = job.ProviderEndpoint,
+            BaseUrl = configuredBaseUrl ?? job.ProviderEndpoint,
             Username = settings.OpenListUpload.Username,
             Password = settings.OpenListUpload.Password
         };
@@ -968,7 +982,7 @@ public sealed class OpenListUploadQueueService
             }
         }
 
-        if (cleanupWarning is not null)
+        if (cleanupWarning is not null && job.AttemptCount < MaxAttempts)
         {
             var nextAttemptAt = now.Add(CleanupRetryDelay);
             job.ScheduleRetry($"远端上传已完成，本地清理失败：{cleanupWarning}", nextAttemptAt, now, clearExternalTask: true);
@@ -1302,7 +1316,8 @@ public sealed class OpenListUploadQueueService
         RecordTaskId = recordTaskId,
         Success = false,
         Message = message,
-        Provider = provider
+        Provider = provider,
+        UploadStatus = RecordArtifactUploadStatus.Failed
     };
 
     private static RecordArtifactUploadItemResultDto SuccessFromExisting(Guid recordTaskId, RecordResult result) => new()

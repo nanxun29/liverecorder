@@ -17,22 +17,35 @@ namespace LiveRecorder.Infrastructure.Services;
 public sealed class WebhookNotificationService : IWebhookNotificationService
 {
     private const string AppName = "LiveRecorder";
-    private static readonly Regex WholeValueTemplateRegex = new(
-        "\"\\{\\{\\s*(?<name>[a-zA-Z0-9_.]+)\\s*\\}\\}\"",
+    private const int MaxResponseBodyBytes = 4096;
+    private static readonly Regex CombinedTemplateRegex = new(
+        "\"\\{\\{\\s*(?<qname>[a-zA-Z0-9_.]+)\\s*\\}\\}\"|\\{\\{\\s*(?<iname>[a-zA-Z0-9_.]+)\\s*\\}\\}",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex TokenRegex = new(
-        "\\{\\{\\s*(?<name>[a-zA-Z0-9_.]+)\\s*\\}\\}",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Lazy<HttpClient> FallbackHttpClient = new(static () =>
+        new HttpClient(new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+            UseCookies = false
+        })
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        });
 
     private readonly ISystemSettingsService _systemSettingsService;
     private readonly ILogger<WebhookNotificationService> _logger;
+    private readonly IHttpClientFactory? _httpClientFactory;
 
     public WebhookNotificationService(
         ISystemSettingsService systemSettingsService,
-        ILogger<WebhookNotificationService> logger)
+        ILogger<WebhookNotificationService> logger,
+        IHttpClientFactory? httpClientFactory = null)
     {
         _systemSettingsService = systemSettingsService;
         _logger = logger;
+        _httpClientFactory = httpClientFactory;
     }
 
     public async Task SendLiveStartedAsync(
@@ -108,7 +121,7 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         var settings = await _systemSettingsService.GetAsync(cancellationToken);
         if (!settings.EnableWebhookNotification)
         {
-            return;
+            throw new InvalidOperationException("Webhook 通知未启用，无法推送日报。");
         }
 
         var payload = BuildDefaultPayload(
@@ -218,7 +231,10 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         try
         {
             var body = BuildRequestBody(settings.WebhookBodyTemplate, payload, variables);
-            using var httpClient = CreateHttpClient(settings.WebhookTimeoutSeconds);
+            var httpClient = _httpClientFactory?.CreateClient("webhook") ?? FallbackHttpClient.Value;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.WebhookTimeoutSeconds, 1, 120)));
+
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.WebhookUrl.Trim())
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
@@ -226,8 +242,11 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
 
             ApplyHeaders(request.Headers, settings.WebhookHeaders);
 
-            using var response = await httpClient.SendAsync(request, cancellationToken);
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            using var response = await httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                timeoutCts.Token);
+            var responseBody = await ReadBoundedResponseBodyAsync(response.Content, MaxResponseBodyBytes, timeoutCts.Token);
             if (!response.IsSuccessStatusCode)
             {
                 throw new InvalidOperationException(
@@ -248,11 +267,26 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
         }
     }
 
-    private static HttpClient CreateHttpClient(int timeoutSeconds)
+    private static async Task<string> ReadBoundedResponseBodyAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken cancellationToken)
     {
-        var client = new HttpClient();
-        client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 120));
-        return client;
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        var buffer = new byte[maxBytes];
+        var totalRead = 0;
+        while (totalRead < maxBytes)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(totalRead, maxBytes - totalRead), cancellationToken);
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalRead += read;
+        }
+
+        return Encoding.UTF8.GetString(buffer, 0, totalRead);
     }
 
     private static void ApplyHeaders(HttpRequestHeaders headers, string rawHeaders)
@@ -292,22 +326,20 @@ public sealed class WebhookNotificationService : IWebhookNotificationService
             return JsonSerializer.Serialize(payload);
         }
 
-        var rendered = WholeValueTemplateRegex.Replace(
+        var rendered = CombinedTemplateRegex.Replace(
             template,
             match =>
             {
-                var name = match.Groups["name"].Value;
-                variables.TryGetValue(name, out var value);
-                return JsonSerializer.Serialize(value);
-            });
+                if (match.Groups["qname"].Success)
+                {
+                    var name = match.Groups["qname"].Value;
+                    variables.TryGetValue(name, out var value);
+                    return JsonSerializer.Serialize(value);
+                }
 
-        rendered = TokenRegex.Replace(
-            rendered,
-            match =>
-            {
-                var name = match.Groups["name"].Value;
-                variables.TryGetValue(name, out var value);
-                return EscapeTemplateStringValue(value);
+                var inlineName = match.Groups["iname"].Value;
+                variables.TryGetValue(inlineName, out var inlineValue);
+                return EscapeTemplateStringValue(inlineValue);
             });
 
         try

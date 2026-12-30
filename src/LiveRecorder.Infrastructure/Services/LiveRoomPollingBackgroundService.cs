@@ -235,12 +235,6 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
             }
             catch (Exception ex)
             {
-                // Record database failures to the circuit breaker
-                if (IsTransientDatabaseException(ex) || DatabaseCircuitBreaker.IsNonTransient(ex))
-                {
-                    DatabaseCircuitBreaker.RecordFailure();
-                }
-
                 _logger.LogError(ex, "Background live room polling failed");
 
                 try
@@ -287,10 +281,16 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
         }
 
         var effectiveDelay = ClampDelay(delay);
-        var delayTask = Task.Delay(effectiveDelay, cancellationToken);
-        var wakeTask = _wakeSignal.WaitAsync(cancellationToken);
-        var completedTask = await Task.WhenAny(delayTask, wakeTask);
-        await completedTask;
+        using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        delayCts.CancelAfter(effectiveDelay);
+        try
+        {
+            await _wakeSignal.WaitAsync(delayCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Normal idle timeout elapsed without an immediate wake signal.
+        }
     }
 
     private static TimeSpan ClampDelay(TimeSpan delay)
@@ -312,6 +312,9 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
 
     internal static bool RequiresOfflineConfirmation(bool isLive) => !isLive;
 
+    internal static bool RequiresOfflineConfirmation(LiveRoomAvailabilityStatus previousStatus, bool isLive) =>
+        previousStatus == LiveRoomAvailabilityStatus.Live && !isLive;
+
     private async Task PollLiveRoomsAsync(
         IReadOnlyList<PollCandidate> liveRooms,
         SystemSettingsDto settings,
@@ -324,22 +327,43 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
 
         using var semaphore = new SemaphoreSlim(Math.Min(MaxConcurrentLiveRoomPolls, liveRooms.Count));
         var tasks = new List<Task>(liveRooms.Count);
+        Exception? loopException = null;
 
-        for (var index = 0; index < liveRooms.Count; index++)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            await semaphore.WaitAsync(cancellationToken);
-            var liveRoom = liveRooms[index];
-            tasks.Add(PollLiveRoomWithReleaseAsync(liveRoom, settings, semaphore, cancellationToken));
-
-            if (index < liveRooms.Count - 1)
+            for (var index = 0; index < liveRooms.Count; index++)
             {
-                await Task.Delay(PollDispatchSpacing, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await semaphore.WaitAsync(cancellationToken);
+                var liveRoom = liveRooms[index];
+                tasks.Add(PollLiveRoomWithReleaseAsync(liveRoom, settings, semaphore, cancellationToken));
+
+                if (index < liveRooms.Count - 1)
+                {
+                    await Task.Delay(PollDispatchSpacing, cancellationToken);
+                }
             }
         }
-
-        await Task.WhenAll(tasks);
+        catch (Exception ex)
+        {
+            loopException = ex;
+            throw;
+        }
+        finally
+        {
+            if (tasks.Count > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(tasks);
+                }
+                catch when (loopException is not null)
+                {
+                    // Preserve original cancellation/loop failure while guaranteeing semaphore is not disposed early.
+                }
+            }
+        }
     }
 
     private async Task PollLiveRoomWithReleaseAsync(
@@ -436,7 +460,7 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
         {
             var adapter = adapterFactory.GetByPlatform(liveRoom.Platform);
             var liveStatus = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
-            if (liveRoom.LastCheckedAt.HasValue && RequiresOfflineConfirmation(liveStatus.IsLive))
+            if (liveRoom.LastCheckedAt.HasValue && RequiresOfflineConfirmation(liveRoom.AvailabilityStatus, liveStatus.IsLive))
             {
                 await Task.Delay(OfflineConfirmationDelay, cancellationToken);
                 var confirmation = await adapter.GetLiveStatusAsync(liveRoom.RoomId, cancellationToken);
@@ -532,7 +556,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
             var activeSessionId = await dbContext.RecordSessions
                 .Where(
                 item => item.LiveRoomId == liveRoom.Id &&
-                        (item.Status == RecordSessionStatus.Starting ||
+                        (item.Status == RecordSessionStatus.Pending ||
+                         item.Status == RecordSessionStatus.Starting ||
                          item.Status == RecordSessionStatus.Running ||
                          item.Status == RecordSessionStatus.Stopping))
                 .OrderByDescending(static item => item.CreatedAt)
@@ -640,7 +665,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     {
         var activeSessions = await dbContext.RecordSessions
             .Where(item => item.LiveRoomId == liveRoomId &&
-                           (item.Status == RecordSessionStatus.Starting ||
+                           (item.Status == RecordSessionStatus.Pending ||
+                            item.Status == RecordSessionStatus.Starting ||
                             item.Status == RecordSessionStatus.Running ||
                             item.Status == RecordSessionStatus.Stopping))
             .ToListAsync(cancellationToken);
@@ -723,7 +749,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     {
         var activeSessions = await dbContext.RecordSessions
             .Where(item => item.LiveRoomId == liveRoomId &&
-                           (item.Status == RecordSessionStatus.Starting ||
+                           (item.Status == RecordSessionStatus.Pending ||
+                            item.Status == RecordSessionStatus.Starting ||
                             item.Status == RecordSessionStatus.Running ||
                             item.Status == RecordSessionStatus.Stopping))
             .ToListAsync(cancellationToken);
@@ -797,7 +824,8 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     {
         var activeSessionIds = await dbContext.RecordSessions
             .Where(item => item.LiveRoomId == liveRoomId &&
-                           (item.Status == RecordSessionStatus.Starting ||
+                           (item.Status == RecordSessionStatus.Pending ||
+                            item.Status == RecordSessionStatus.Starting ||
                             item.Status == RecordSessionStatus.Running ||
                             item.Status == RecordSessionStatus.Stopping))
             .ToListAsync(cancellationToken);
@@ -894,6 +922,17 @@ public sealed class LiveRoomPollingBackgroundService : BackgroundService, ILiveR
     private bool ShouldSendExceptionEmail(string key)
     {
         var now = DateTimeOffset.UtcNow;
+        if (_exceptionEmailSentAt.Count > 256)
+        {
+            foreach (var entry in _exceptionEmailSentAt)
+            {
+                if (now - entry.Value >= ExceptionEmailCooldown)
+                {
+                    _exceptionEmailSentAt.TryRemove(entry.Key, out _);
+                }
+            }
+        }
+
         while (true)
         {
             if (_exceptionEmailSentAt.TryGetValue(key, out var lastSentAt))

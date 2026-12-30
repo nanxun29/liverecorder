@@ -145,11 +145,33 @@ public sealed class RecordUploadJob
         long? danmakuSizeBytes) =>
         !string.Equals(ProviderEndpoint, NormalizeRequired(providerEndpoint), StringComparison.Ordinal) ||
         !string.Equals(SourceVideoPath, NormalizeRequired(sourceVideoPath), StringComparison.Ordinal) ||
-        !string.Equals(TargetVideoPath, NormalizeRequired(targetVideoPath), StringComparison.Ordinal) ||
+        !MatchesTargetPathOrConflictVariant(TargetVideoPath, NormalizeRequired(targetVideoPath), RecordTaskId) ||
         VideoSizeBytes != Math.Max(0, videoSizeBytes) ||
         !string.Equals(SourceDanmakuPath, NormalizeNullable(sourceDanmakuPath), StringComparison.Ordinal) ||
-        !string.Equals(TargetDanmakuPath, NormalizeNullable(targetDanmakuPath), StringComparison.Ordinal) ||
+        !MatchesNullableTargetPathOrConflictVariant(TargetDanmakuPath, NormalizeNullable(targetDanmakuPath), RecordTaskId) ||
         DanmakuSizeBytes != (danmakuSizeBytes.HasValue ? Math.Max(0, danmakuSizeBytes.Value) : null);
+
+    private static bool MatchesNullableTargetPathOrConflictVariant(string? actual, string? canonical, Guid recordTaskId) =>
+        actual is null && canonical is null
+        || (actual is not null && canonical is not null && MatchesTargetPathOrConflictVariant(actual, canonical, recordTaskId));
+
+    private static bool MatchesTargetPathOrConflictVariant(string actual, string canonical, Guid recordTaskId)
+    {
+        if (string.Equals(actual, canonical, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var suffix = "_" + recordTaskId.ToString("N")[..8];
+        var lastSlash = canonical.LastIndexOf('/');
+        var directory = lastSlash >= 0 ? canonical[..(lastSlash + 1)] : string.Empty;
+        var fileName = lastSlash >= 0 ? canonical[(lastSlash + 1)..] : canonical;
+        var dotIndex = fileName.LastIndexOf('.');
+        var conflictVariant = dotIndex > 0
+            ? $"{directory}{fileName[..dotIndex]}{suffix}{fileName[dotIndex..]}"
+            : $"{directory}{fileName}{suffix}";
+        return string.Equals(actual, conflictVariant, StringComparison.Ordinal);
+    }
 
     public void RefreshForArtifactDrift(
         string providerEndpoint,

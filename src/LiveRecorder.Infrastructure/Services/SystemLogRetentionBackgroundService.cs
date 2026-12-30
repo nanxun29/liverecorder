@@ -11,6 +11,8 @@ public sealed class SystemLogRetentionBackgroundService : BackgroundService
     private const int BatchSize = 1000;
     private static readonly TimeSpan Retention = TimeSpan.FromDays(90);
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
+    private static readonly TimeSpan FailureRetryDelay = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan CircuitOpenRetryDelay = TimeSpan.FromSeconds(30);
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SystemLogRetentionBackgroundService> _logger;
 
@@ -26,24 +28,47 @@ public sealed class SystemLogRetentionBackgroundService : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            var nextDelay = Interval;
+
+            if (DatabaseCircuitBreaker.IsOpen)
+            {
+                _logger.LogDebug("System log retention cleanup skipped: database circuit breaker is open.");
+                nextDelay = CircuitOpenRetryDelay;
+            }
+            else
+            {
+                try
+                {
+                    var deleted = await DeleteExpiredLogsAsync(stoppingToken);
+                    if (deleted > 0)
+                    {
+                        _logger.LogInformation("Deleted {LogCount} system log entries older than 90 days.", deleted);
+                    }
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (DatabaseCircuitOpenException)
+                {
+                    _logger.LogDebug("System log retention cleanup skipped: database circuit breaker opened.");
+                    nextDelay = CircuitOpenRetryDelay;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "System log retention cleanup failed.");
+                    nextDelay = FailureRetryDelay;
+                }
+            }
+
             try
             {
-                var deleted = await DeleteExpiredLogsAsync(stoppingToken);
-                if (deleted > 0)
-                {
-                    _logger.LogInformation("Deleted {LogCount} system log entries older than 90 days.", deleted);
-                }
+                await Task.Delay(nextDelay, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "System log retention cleanup failed.");
-            }
-
-            await Task.Delay(Interval, stoppingToken);
         }
     }
 

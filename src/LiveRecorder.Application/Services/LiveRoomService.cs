@@ -41,6 +41,7 @@ public sealed class LiveRoomService
     private readonly IUnitOfWork _unitOfWork;
     private readonly ISystemLogService _systemLogService;
     private readonly ILiveRoomPollingSignal? _liveRoomPollingSignal;
+    private readonly IFfmpegService? _ffmpegService;
 
     public LiveRoomService(
         ILiveRoomRepository liveRoomRepository,
@@ -53,7 +54,8 @@ public sealed class LiveRoomService
         RecordService recordService,
         IUnitOfWork unitOfWork,
         ISystemLogService systemLogService,
-        ILiveRoomPollingSignal? liveRoomPollingSignal = null)
+        ILiveRoomPollingSignal? liveRoomPollingSignal = null,
+        IFfmpegService? ffmpegService = null)
     {
         _liveRoomRepository = liveRoomRepository;
         _recordSessionRepository = recordSessionRepository;
@@ -66,6 +68,7 @@ public sealed class LiveRoomService
         _unitOfWork = unitOfWork;
         _systemLogService = systemLogService;
         _liveRoomPollingSignal = liveRoomPollingSignal;
+        _ffmpegService = ffmpegService;
     }
 
     public async Task<IReadOnlyList<LiveRoomDto>> ListAsync(CancellationToken cancellationToken = default)
@@ -494,6 +497,28 @@ public sealed class LiveRoomService
     {
         var room = await _liveRoomRepository.GetByIdAsync(id, cancellationToken)
             ?? throw new KeyNotFoundException("Live room was not found.");
+
+        if (_ffmpegService is not null)
+        {
+            var activeSessionIds = await _recordSessionRepository.ListActiveIdsAsync(room.Id, cancellationToken);
+            foreach (var sessionId in activeSessionIds)
+            {
+                if (!_ffmpegService.IsRunning(sessionId))
+                {
+                    continue;
+                }
+
+                var stopped = await _ffmpegService.StopAndWaitAsync(
+                    sessionId,
+                    markAsCompletedOnExit: false,
+                    TimeSpan.FromSeconds(5),
+                    cancellationToken);
+                if (!stopped)
+                {
+                    await _ffmpegService.KillAndWaitAsync(sessionId, TimeSpan.FromSeconds(5), cancellationToken);
+                }
+            }
+        }
 
         await _stoppedOrphanRecordSessionCleanupService.CleanupAsync(
             liveRoomId: room.Id,

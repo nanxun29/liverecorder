@@ -121,6 +121,10 @@ internal sealed class SessionDanmakuXmlRecorder : IAsyncDisposable
 
     internal sealed record DanmakuSegmentSummary(Guid RecordTaskId, string FilePath, int MessageCount);
 
+    internal static string CompactRawPayload(string rawPayload) => DanmakuSegmentWriter.CompactRawPayload(rawPayload);
+
+    internal static string EscapeXmlText(string input) => DanmakuSegmentWriter.Escape(input);
+
     private sealed class DanmakuSegmentWriter
     {
         private readonly StreamWriter _writer;
@@ -177,6 +181,7 @@ internal sealed class SessionDanmakuXmlRecorder : IAsyncDisposable
             }
 
             var offsetSeconds = Math.Max(0, (danmakuEvent.OccurredAt - _startedAt).TotalSeconds);
+            var offsetText = offsetSeconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
             var timestamp = danmakuEvent.OccurredAt.ToUnixTimeMilliseconds();
             if (string.Equals(danmakuEvent.Type, "chat", StringComparison.OrdinalIgnoreCase))
             {
@@ -185,7 +190,7 @@ internal sealed class SessionDanmakuXmlRecorder : IAsyncDisposable
                 var userId = Escape(danmakuEvent.UserId ?? "0");
                 var raw = Escape(CompactRawPayload(danmakuEvent.RawPayload));
                 await _writer.WriteLineAsync(
-                    $"""  <d p="{offsetSeconds:F1},1,25,16777215,{timestamp},0,{userId},0" user="{user}" type="chat" raw="{raw}">{content}</d>""");
+                    $"""  <d p="{offsetText},1,25,16777215,{timestamp},0,{userId},0" user="{user}" type="chat" raw="{raw}">{content}</d>""");
             }
             else
             {
@@ -198,7 +203,7 @@ internal sealed class SessionDanmakuXmlRecorder : IAsyncDisposable
                 }
 
                 await _writer.WriteLineAsync(
-                    $"""  <event type="{Escape(danmakuEvent.Type)}" ts="{timestamp}" offset="{offsetSeconds:F1}" user="{Escape(danmakuEvent.User ?? string.Empty)}" userId="{Escape(danmakuEvent.UserId ?? string.Empty)}" content="{Escape(danmakuEvent.Content ?? string.Empty)}" raw="{Escape(CompactRawPayload(danmakuEvent.RawPayload))}"{extraAttributes} />""");
+                    $"""  <event type="{Escape(danmakuEvent.Type)}" ts="{timestamp}" offset="{offsetText}" user="{Escape(danmakuEvent.User ?? string.Empty)}" userId="{Escape(danmakuEvent.UserId ?? string.Empty)}" content="{Escape(danmakuEvent.Content ?? string.Empty)}" raw="{Escape(CompactRawPayload(danmakuEvent.RawPayload))}"{extraAttributes} />""");
             }
 
             MessageCount++;
@@ -220,9 +225,18 @@ internal sealed class SessionDanmakuXmlRecorder : IAsyncDisposable
 
         public DanmakuSegmentSummary ToSummary() => new(RecordTaskId, FilePath, MessageCount);
 
-        private static string Escape(string input) => SecurityElement.Escape(input) ?? string.Empty;
+        internal static string Escape(string input)
+        {
+            if (string.IsNullOrEmpty(input))
+            {
+                return string.Empty;
+            }
 
-        private static string CompactRawPayload(string rawPayload)
+            var sanitized = StripIllegalXmlChars(input);
+            return SecurityElement.Escape(sanitized) ?? string.Empty;
+        }
+
+        internal static string CompactRawPayload(string rawPayload)
         {
             if (string.IsNullOrWhiteSpace(rawPayload))
             {
@@ -230,7 +244,48 @@ internal sealed class SessionDanmakuXmlRecorder : IAsyncDisposable
             }
 
             var compact = rawPayload.Trim();
-            return compact.Length <= 512 ? compact : compact[..512];
+            if (compact.Length <= 512)
+            {
+                return compact;
+            }
+
+            var length = 512;
+            if (char.IsHighSurrogate(compact[length - 1]))
+            {
+                length--;
+            }
+
+            return compact[..length];
+        }
+
+        private static string StripIllegalXmlChars(string input)
+        {
+            var sb = new StringBuilder(input.Length);
+            for (var i = 0; i < input.Length; i++)
+            {
+                var c = input[i];
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 < input.Length && char.IsLowSurrogate(input[i + 1]))
+                    {
+                        sb.Append(c);
+                        sb.Append(input[++i]);
+                    }
+                    continue;
+                }
+
+                if (char.IsLowSurrogate(c))
+                {
+                    continue;
+                }
+
+                if (System.Xml.XmlConvert.IsXmlChar(c))
+                {
+                    sb.Append(c);
+                }
+            }
+
+            return sb.ToString();
         }
     }
 }

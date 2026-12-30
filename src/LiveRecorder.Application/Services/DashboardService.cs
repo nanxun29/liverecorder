@@ -115,8 +115,8 @@ public sealed class DashboardService
     private static RecentSessionItemDto MapRecentSession(Domain.Entities.RecordSession session)
     {
         var duration = session.RecordTasks
-            .Where(item => item.DurationSeconds.HasValue)
-            .Sum(item => item.DurationSeconds ?? 0);
+            .Where(static item => !item.IsHiddenArtifactSource && item.DurationSeconds.HasValue)
+            .Sum(static item => item.DurationSeconds ?? 0);
 
         return new RecentSessionItemDto
         {
@@ -139,8 +139,9 @@ public sealed class DashboardService
             {
                 var first = group.First();
                 var totalDuration = group
-                    .SelectMany(item => item.RecordTasks)
-                    .Sum(item => item.DurationSeconds ?? 0);
+                    .SelectMany(static item => item.RecordTasks)
+                    .Where(static item => !item.IsHiddenArtifactSource)
+                    .Sum(static item => item.DurationSeconds ?? 0);
 
                 return new TopRoomItemDto
                 {

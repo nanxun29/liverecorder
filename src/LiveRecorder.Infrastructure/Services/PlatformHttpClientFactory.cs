@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Security.Authentication;
@@ -9,12 +10,16 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace LiveRecorder.Infrastructure.Services;
 
-public sealed class PlatformHttpClientFactory
+public sealed class PlatformHttpClientFactory : IDisposable
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ProxySettingsCacheTtl = TimeSpan.FromSeconds(5);
 
     private readonly IServiceScopeFactory _serviceScopeFactory;
+    private readonly ConcurrentDictionary<HandlerCacheKey, SocketsHttpHandler> _handlers = new();
+    private readonly SemaphoreSlim _settingsGate = new(1, 1);
+    private CachedSettings? _cachedSettings;
 
     public PlatformHttpClientFactory(IServiceScopeFactory serviceScopeFactory)
     {
@@ -26,11 +31,77 @@ public sealed class PlatformHttpClientFactory
         bool forceDirectConnection,
         CancellationToken cancellationToken = default)
     {
-        using var scope = _serviceScopeFactory.CreateScope();
-        var systemSettingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
-        var settings = await systemSettingsService.GetAsync(cancellationToken);
-        var proxy = forceDirectConnection ? null : BuildProxy(platform, settings);
-        var handler = new SocketsHttpHandler
+        string? proxyUrl = null;
+        if (!forceDirectConnection)
+        {
+            var settings = await GetCachedSettingsAsync(cancellationToken);
+            proxyUrl = ResolveProxyUrl(platform, settings);
+        }
+
+        var cacheKey = new HandlerCacheKey(platform, proxyUrl ?? string.Empty);
+        var handler = _handlers.GetOrAdd(cacheKey, static key => CreateHandler(key.Platform, key.ProxyUrl));
+
+        return new HttpClient(handler, disposeHandler: false)
+        {
+            Timeout = DefaultTimeout,
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+        };
+    }
+
+    public void Dispose()
+    {
+        foreach (var entry in _handlers)
+        {
+            if (_handlers.TryRemove(entry.Key, out var handler))
+            {
+                handler.Dispose();
+            }
+        }
+
+        _settingsGate.Dispose();
+    }
+
+    private async Task<SystemSettingsDto> GetCachedSettingsAsync(CancellationToken cancellationToken)
+    {
+        var cached = Volatile.Read(ref _cachedSettings);
+        var now = DateTimeOffset.UtcNow;
+        if (cached is not null && now < cached.ExpiresAt)
+        {
+            return cached.Settings;
+        }
+
+        await _settingsGate.WaitAsync(cancellationToken);
+        try
+        {
+            cached = _cachedSettings;
+            now = DateTimeOffset.UtcNow;
+            if (cached is not null && now < cached.ExpiresAt)
+            {
+                return cached.Settings;
+            }
+
+            using var scope = _serviceScopeFactory.CreateScope();
+            var systemSettingsService = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
+            var settings = await systemSettingsService.GetAsync(cancellationToken);
+            Volatile.Write(ref _cachedSettings, new CachedSettings(settings, DateTimeOffset.UtcNow.Add(ProxySettingsCacheTtl)));
+            return settings;
+        }
+        finally
+        {
+            _settingsGate.Release();
+        }
+    }
+
+    private static SocketsHttpHandler CreateHandler(LivePlatformType platform, string proxyUrl)
+    {
+        IWebProxy? proxy = null;
+        if (!string.IsNullOrEmpty(proxyUrl))
+        {
+            proxy = new WebProxy(new Uri(proxyUrl, UriKind.Absolute));
+        }
+
+        return new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
             PooledConnectionLifetime = platform == LivePlatformType.Douyin
@@ -47,16 +118,9 @@ public sealed class PlatformHttpClientFactory
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
             }
         };
-
-        return new HttpClient(handler, disposeHandler: true)
-        {
-            Timeout = DefaultTimeout,
-            DefaultRequestVersion = HttpVersion.Version11,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower
-        };
     }
 
-    private static IWebProxy? BuildProxy(LivePlatformType platform, SystemSettingsDto settings)
+    private static string? ResolveProxyUrl(LivePlatformType platform, SystemSettingsDto settings)
     {
         if (!LivePlatformCatalog.TryGet(platform, out _))
         {
@@ -76,6 +140,10 @@ public sealed class PlatformHttpClientFactory
             throw new InvalidOperationException($"The configured proxy URL for {platform} is invalid: {proxySettings.ProxyUrl}");
         }
 
-        return new WebProxy(proxyUri);
+        return proxyUri.AbsoluteUri;
     }
+
+    private readonly record struct HandlerCacheKey(LivePlatformType Platform, string ProxyUrl);
+
+    private sealed record CachedSettings(SystemSettingsDto Settings, DateTimeOffset ExpiresAt);
 }

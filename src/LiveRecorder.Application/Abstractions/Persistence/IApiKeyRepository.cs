@@ -13,4 +13,6 @@ public interface IApiKeyRepository
     Task AddAsync(ApiKey apiKey, CancellationToken cancellationToken = default);
 
     void Update(ApiKey apiKey);
+
+    Task RecordUsageAsync(Guid id, DateTimeOffset usedAt, string? remoteIp, CancellationToken cancellationToken = default);
 }

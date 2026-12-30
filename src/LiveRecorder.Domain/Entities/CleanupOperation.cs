@@ -171,6 +171,9 @@ public class CleanupOperation
         }
     }
 
+    public const int MaxWarnings = 100;
+    private const string TruncatedWarningsNotice = "Additional warnings were omitted (limit 100).";
+
     private void AppendWarnings(IReadOnlyCollection<string> warnings)
     {
         if (warnings.Count == 0)
@@ -178,9 +181,54 @@ public class CleanupOperation
             return;
         }
 
-        var merged = GetWarnings().Concat(warnings.Where(static item => !string.IsNullOrWhiteSpace(item)))
-            .Select(static item => item.Trim())
-            .ToList();
+        var merged = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var truncated = false;
+
+        void TryAdd(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            var trimmed = value.Trim();
+            if (string.Equals(trimmed, TruncatedWarningsNotice, StringComparison.Ordinal))
+            {
+                truncated = true;
+                return;
+            }
+
+            if (!seen.Add(trimmed))
+            {
+                return;
+            }
+
+            if (merged.Count < MaxWarnings - 1)
+            {
+                merged.Add(trimmed);
+            }
+            else
+            {
+                truncated = true;
+            }
+        }
+
+        foreach (var existing in GetWarnings())
+        {
+            TryAdd(existing);
+        }
+
+        foreach (var item in warnings)
+        {
+            TryAdd(item);
+        }
+
+        if (truncated)
+        {
+            merged.Add(TruncatedWarningsNotice);
+        }
+
         WarningsJson = JsonSerializer.Serialize(merged, JsonOptions);
     }
 }

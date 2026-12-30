@@ -54,7 +54,7 @@ public sealed class RecordSessionCleanupResolver
                 .AsNoTracking()
                 .Where(session => nonEmptySessionIds.Contains(session.Id) &&
                     _dbContext.RecordTasks
-                        .Where(task => task.RecordSessionId == session.Id)
+                        .Where(task => task.RecordSessionId == session.Id && !task.IsHiddenArtifactSource)
                         .All(task => task.Result != null && task.Result.UploadStatus == RecordArtifactUploadStatus.Succeeded))
                 .Select(static session => session.Id)
                 .ToArrayAsync(cancellationToken);
@@ -94,7 +94,7 @@ public sealed class RecordSessionCleanupResolver
                 (task.UploadJob.Status == RecordArtifactUploadStatus.Queued ||
                  task.UploadJob.Status == RecordArtifactUploadStatus.Uploading ||
                  task.UploadJob.Status == RecordArtifactUploadStatus.WaitingRetry)))
-            .Where(item => _dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id));
+            .Where(item => _dbContext.RecordTasks.Any(task => task.RecordSessionId == item.Id && !task.IsHiddenArtifactSource));
 
         if (createdBeforeUtc.HasValue)
         {
@@ -119,7 +119,7 @@ public sealed class RecordSessionCleanupResolver
         {
             var taskCandidates = await _dbContext.RecordTasks
                 .AsNoTracking()
-                .Where(item => batch.Contains(item.RecordSessionId))
+                .Where(item => batch.Contains(item.RecordSessionId) && !item.IsHiddenArtifactSource)
                 .Select(item => new CleanupTaskCandidate
                 {
                     SessionId = item.RecordSessionId,

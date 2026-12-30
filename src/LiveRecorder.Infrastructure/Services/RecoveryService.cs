@@ -182,7 +182,8 @@ public sealed class RecoveryService
 
         var hasActiveSession = await _dbContext.RecordSessions.AnyAsync(
             item => item.LiveRoomId == room.Id &&
-                    (item.Status == RecordSessionStatus.Starting ||
+                    (item.Status == RecordSessionStatus.Pending ||
+                     item.Status == RecordSessionStatus.Starting ||
                      item.Status == RecordSessionStatus.Running ||
                      item.Status == RecordSessionStatus.Stopping),
             cancellationToken);
@@ -328,30 +329,53 @@ public sealed class RecoveryService
         int take,
         CancellationToken cancellationToken = default)
     {
-        var tasks = await _dbContext.RecordTasks
+        var normalizedSkip = Math.Max(0, skip);
+        var normalizedTake = Math.Clamp(take, 1, 100);
+        var baseQuery = _dbContext.RecordTasks
             .AsNoTracking()
-            .Include(static item => item.LiveRoom)
-            .Include(static item => item.Result)
             .Where(item => item.Status == RecordTaskStatus.Failed ||
                            item.Status == RecordTaskStatus.Processing &&
                            item.ErrorMessage != null &&
-                           item.ErrorMessage.StartsWith("[artifact-repair]"))
-            .OrderByDescending(static item => item.UpdatedAt)
-            .ToListAsync(cancellationToken);
+                           item.ErrorMessage.StartsWith("[artifact-repair]"));
 
-        var items = tasks.Select(MapRecordingFailure).AsEnumerable();
-        if (!string.IsNullOrWhiteSpace(failureKind))
+        if (string.IsNullOrWhiteSpace(failureKind))
         {
-            items = items.Where(item => item.FailureKind.Equals(failureKind.Trim(), StringComparison.OrdinalIgnoreCase));
+            var totalCount = await baseQuery.CountAsync(cancellationToken);
+            var pageTasks = await baseQuery
+                .Include(static item => item.LiveRoom)
+                .Include(static item => item.Result)
+                .AsSplitQuery()
+                .OrderByDescending(static item => item.UpdatedAt)
+                .Skip(normalizedSkip)
+                .Take(normalizedTake)
+                .ToListAsync(cancellationToken);
+
+            return new RecordingFailureListResponse
+            {
+                TotalCount = totalCount,
+                Items = pageTasks.Select(MapRecordingFailure).ToList()
+            };
         }
 
-        var materialized = items.ToList();
+        var normalizedKind = failureKind.Trim();
+        var tasks = await baseQuery
+            .Include(static item => item.LiveRoom)
+            .Include(static item => item.Result)
+            .AsSplitQuery()
+            .OrderByDescending(static item => item.UpdatedAt)
+            .Take(500)
+            .ToListAsync(cancellationToken);
+
+        var materialized = tasks
+            .Select(MapRecordingFailure)
+            .Where(item => item.FailureKind.Equals(normalizedKind, StringComparison.OrdinalIgnoreCase))
+            .ToList();
         return new RecordingFailureListResponse
         {
             TotalCount = materialized.Count,
             Items = materialized
-                .Skip(Math.Max(0, skip))
-                .Take(Math.Clamp(take, 1, 100))
+                .Skip(normalizedSkip)
+                .Take(normalizedTake)
                 .ToList()
         };
     }
@@ -404,6 +428,21 @@ public sealed class RecoveryService
                 item.Status is RecordTaskStatus.Completed or RecordTaskStatus.Stopped))
         {
             task.RecordSession.MarkCompleted(now);
+        }
+
+        // Mark completion dispatch as skipped so CompletionDispatchBackgroundService
+        // does not automatically delete an administrator-accepted short fragment (< 5s).
+        var existingDispatch = await _dbContext.RecordCompletionDispatches
+            .FirstOrDefaultAsync(item => item.RecordTaskId == task.Id, cancellationToken);
+        if (existingDispatch is null)
+        {
+            var skippedDispatch = new RecordCompletionDispatch(task.Id, now);
+            skippedDispatch.MarkSkipped("Accepted manually via artifact recovery; awaiting manual upload.", now);
+            await _dbContext.RecordCompletionDispatches.AddAsync(skippedDispatch, cancellationToken);
+        }
+        else if (!existingDispatch.CompletedAt.HasValue)
+        {
+            existingDispatch.MarkSkipped("Accepted manually via artifact recovery; awaiting manual upload.", now);
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -531,7 +570,8 @@ public sealed class RecoveryService
     {
         var activeLiveRoomIds = await _dbContext.RecordSessions
             .AsNoTracking()
-            .Where(item => item.Status == RecordSessionStatus.Starting ||
+            .Where(item => item.Status == RecordSessionStatus.Pending ||
+                           item.Status == RecordSessionStatus.Starting ||
                            item.Status == RecordSessionStatus.Running ||
                            item.Status == RecordSessionStatus.Stopping)
             .Select(item => item.LiveRoomId)

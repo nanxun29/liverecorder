@@ -336,9 +336,31 @@ public sealed class RecordSessionService
 
             if (deleteFiles)
             {
+                string? allowedOutputRoot = null;
+                try
+                {
+                    using var settingsScope = _serviceScopeFactory.CreateScope();
+                    var settingsService = settingsScope.ServiceProvider.GetService<LiveRecorder.Application.Abstractions.Settings.ISystemSettingsService>();
+                    if (settingsService is not null)
+                    {
+                        var settings = await settingsService.GetAsync(cancellationToken);
+                        allowedOutputRoot = settings.OutputRoot;
+                    }
+                }
+                catch
+                {
+                    // Fall back to default containment rules if settings cannot be resolved.
+                }
+
                 foreach (var recordTask in session.RecordTasks)
                 {
-                    RecordService.TryDeleteRecordOutput(recordTask, warnings, deletedFilePaths, deletedDanmakuPaths, cancellationToken);
+                    RecordService.TryDeleteRecordOutput(
+                        recordTask,
+                        warnings,
+                        deletedFilePaths,
+                        deletedDanmakuPaths,
+                        allowedOutputRoot,
+                        cancellationToken);
                 }
             }
 

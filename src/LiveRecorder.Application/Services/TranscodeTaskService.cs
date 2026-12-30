@@ -21,7 +21,7 @@ public sealed class TranscodeTaskService
 
     public async Task<IReadOnlyList<TranscodeTaskItemDto>> ListAsync(CancellationToken cancellationToken = default)
     {
-        var tasks = await _recordTaskRepository.ListAsync(null, cancellationToken);
+        var tasks = await _recordTaskRepository.ListTranscodeCandidatesAsync(take: 300, cancellationToken);
         if (tasks.Count == 0)
         {
             return [];
