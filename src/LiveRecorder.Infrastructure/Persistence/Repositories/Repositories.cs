@@ -601,10 +601,12 @@ public sealed class RecordResultRepository : IRecordResultRepository
 
         query = ApplyUploadSearch(query, searchQuery);
 
+        var normalizedSkip = Math.Max(0, skip);
+        var normalizedTake = Math.Clamp(take, 1, 200);
         var results = await query
             .OrderByDescending(item => item.CreatedAt)
-            .Skip(skip)
-            .Take(take)
+            .Skip(normalizedSkip)
+            .Take(normalizedTake)
             .ToListAsync(cancellationToken);
 
         return results
@@ -690,12 +692,14 @@ public sealed class SystemLogRepository : ISystemLogRepository
         var query = _dbContext.SystemLogEntries.AsNoTracking();
         if (fromUtc.HasValue)
         {
-            query = query.Where(item => item.CreatedAt >= fromUtc.Value);
+            var normalizedFromUtc = fromUtc.Value.ToUniversalTime();
+            query = query.Where(item => item.CreatedAt >= normalizedFromUtc);
         }
 
         if (toUtcExclusive.HasValue)
         {
-            query = query.Where(item => item.CreatedAt < toUtcExclusive.Value);
+            var normalizedToUtc = toUtcExclusive.Value.ToUniversalTime();
+            query = query.Where(item => item.CreatedAt < normalizedToUtc);
         }
 
         if (!string.IsNullOrWhiteSpace(category))
@@ -796,8 +800,11 @@ public sealed class SystemLogRepository : ISystemLogRepository
             .ToListAsync(cancellationToken);
     }
 
-    public Task<int> CountRecentErrorsAsync(DateTimeOffset since, CancellationToken cancellationToken = default) =>
-        _dbContext.SystemLogEntries.CountAsync(item => item.Level == SystemLogLevel.Error && item.CreatedAt >= since, cancellationToken);
+    public Task<int> CountRecentErrorsAsync(DateTimeOffset since, CancellationToken cancellationToken = default)
+    {
+        var sinceUtc = since.ToUniversalTime();
+        return _dbContext.SystemLogEntries.CountAsync(item => item.Level == SystemLogLevel.Error && item.CreatedAt >= sinceUtc, cancellationToken);
+    }
 
     public void RemoveRange(IEnumerable<SystemLogEntry> entries) => _dbContext.SystemLogEntries.RemoveRange(entries);
 

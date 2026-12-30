@@ -71,6 +71,11 @@ public sealed class ExceptionHandlingMiddleware
             {
                 DatabaseCircuitOpenException => StatusCodes.Status503ServiceUnavailable,
                 KeyNotFoundException => StatusCodes.Status404NotFound,
+                FileNotFoundException => StatusCodes.Status404NotFound,
+                DirectoryNotFoundException => StatusCodes.Status404NotFound,
+                ArgumentException and not ArgumentNullException => StatusCodes.Status400BadRequest,
+                FormatException => StatusCodes.Status400BadRequest,
+                System.Text.Json.JsonException => StatusCodes.Status400BadRequest,
                 InvalidOperationException => StatusCodes.Status400BadRequest,
                 NotSupportedException => StatusCodes.Status400BadRequest,
                 _ when IsDatabaseException(ex) => StatusCodes.Status503ServiceUnavailable,

@@ -103,9 +103,17 @@ public sealed class ApiKeyServiceAndPolicyTests
     [InlineData(ApiKeyScope.Operate, "PUT", "/api/settings", false)]
     [InlineData(ApiKeyScope.Operate, "GET", "/api/settings/export", false)]
     [InlineData(ApiKeyScope.Operate, "POST", "/api/live-rooms/batch/delete", false)]
+    [InlineData(ApiKeyScope.Operate, "POST", "/api/record-tasks/delete", false)]
+    [InlineData(ApiKeyScope.Operate, "POST", "/api/record-tasks/delete-completed", false)]
+    [InlineData(ApiKeyScope.Operate, "POST", "/api/record-tasks/delete-missing-files", false)]
+    [InlineData(ApiKeyScope.Operate, "POST", "/api/record-sessions/delete", false)]
+    [InlineData(ApiKeyScope.Operate, "POST", "/api/record-sessions/delete-conditional", false)]
+    [InlineData(ApiKeyScope.Operate, "POST", "/api/record-sessions/delete-empty", false)]
     [InlineData(ApiKeyScope.Operate, "POST", "/api/cleanup-operations", false)]
     [InlineData(ApiKeyScope.Admin, "PUT", "/api/settings", true)]
     [InlineData(ApiKeyScope.Admin, "POST", "/api/live-rooms/batch/delete", true)]
+    [InlineData(ApiKeyScope.Admin, "POST", "/api/record-sessions/delete", true)]
+    [InlineData(ApiKeyScope.Admin, "POST", "/api/record-tasks/delete", true)]
     public void Scope_matrix_enforces_expected_access(
         ApiKeyScope scope,
         string method,

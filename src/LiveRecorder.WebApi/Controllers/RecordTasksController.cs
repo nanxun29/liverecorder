@@ -65,19 +65,25 @@ public sealed class RecordTasksController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<RecordTaskDto>>> List([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken) =>
         Ok(await _recordService.ListAsync(liveRoomId, cancellationToken));
 
+    /// <summary>分页查询录制产物上传任务列表与各状态计数。</summary>
+    /// <param name="uploadStatus">上传状态筛选（可选）：支持 all 或单个 RecordArtifactUploadStatus 名称/数字：NotUploaded(0)、Succeeded(1)、Failed(2)、Uploading(3)、Queued(4)、WaitingRetry(5)。</param>
+    /// <param name="query">按直播间标题、主播、房间号或文件路径关键词搜索（可选）。</param>
+    /// <param name="skip">跳过条数，默认 0。</param>
+    /// <param name="take">返回条数，范围 1-200，默认 50。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
     [HttpGet("upload-status")]
     public async Task<ActionResult<UploadTaskListResponse>> ListUploadStatus(
-        [FromQuery] int? uploadStatus,
+        [FromQuery] string? uploadStatus,
         [FromQuery] string? query,
         [FromQuery] int skip = 0,
         [FromQuery] int take = 50,
         CancellationToken cancellationToken = default)
     {
-        var filter = uploadStatus.HasValue && Enum.IsDefined(typeof(RecordArtifactUploadStatus), uploadStatus.Value)
-            ? (RecordArtifactUploadStatus)uploadStatus.Value
-            : (RecordArtifactUploadStatus?)null;
+        var filter = ResolveUploadStatusFilter(uploadStatus);
+        var normalizedSkip = Math.Max(0, skip);
+        var normalizedTake = Math.Clamp(take, 1, 200);
 
-        var items = await _recordResultRepository.ListUploadStatusAsync(filter, query, skip, take, cancellationToken);
+        var items = await _recordResultRepository.ListUploadStatusAsync(filter, query, normalizedSkip, normalizedTake, cancellationToken);
         var totalCount = await _recordResultRepository.CountUploadStatusAsync(filter, query, cancellationToken);
         var pendingUploadMetrics = await _recordResultRepository.GetPendingUploadMetricsAsync(cancellationToken);
         var notUploadedCount = pendingUploadMetrics.Count;
@@ -121,6 +127,30 @@ public sealed class RecordTasksController : ControllerBase
                 LastErrorAt = health.LastErrorAt
             }
         });
+    }
+
+    private static RecordArtifactUploadStatus? ResolveUploadStatusFilter(string? uploadStatus)
+    {
+        if (string.IsNullOrWhiteSpace(uploadStatus))
+        {
+            return null;
+        }
+
+        var normalized = uploadStatus.Trim();
+        if (string.Equals(normalized, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (Enum.TryParse<RecordArtifactUploadStatus>(normalized, ignoreCase: true, out var parsed) &&
+            Enum.IsDefined(typeof(RecordArtifactUploadStatus), parsed))
+        {
+            return parsed;
+        }
+
+        throw new ArgumentException(
+            $"Unsupported upload status filter '{normalized}'. Supported values: all, NotUploaded(0), Succeeded(1), Failed(2), Uploading(3), Queued(4), WaitingRetry(5).",
+            nameof(uploadStatus));
     }
 
     private static UploadTaskItemDto MapUploadTaskItem((RecordResult Result, RecordTask Task) pair)

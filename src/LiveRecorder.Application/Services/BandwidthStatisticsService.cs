@@ -73,12 +73,15 @@ public sealed class BandwidthStatisticsService
 
     public async Task<BandwidthSummaryDto?> GetDailySummaryAsync(DateOnly date, int utcOffsetMinutes, CancellationToken cancellationToken = default)
     {
-        var windowStartUtc = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.FromMinutes(utcOffsetMinutes));
-        var windowEndUtc = new DateTimeOffset(date.ToDateTime(TimeOnly.MaxValue), TimeSpan.FromMinutes(utcOffsetMinutes));
+        var normalizedOffsetMinutes = Math.Clamp(utcOffsetMinutes, -840, 840);
+        var offset = TimeSpan.FromMinutes(normalizedOffsetMinutes);
+        var localStart = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), offset);
+        var windowStartUtc = localStart.ToUniversalTime();
+        var windowEndExclusiveUtc = localStart.AddDays(1).ToUniversalTime();
 
         var bandwidthLogs = await _systemLogRepository.ListByWindowAsync(
             fromUtc: windowStartUtc,
-            toUtcExclusive: windowEndUtc.AddTicks(1),
+            toUtcExclusive: windowEndExclusiveUtc,
             category: BandwidthCategory,
             message: SampleMessage,
             limit: 50000,

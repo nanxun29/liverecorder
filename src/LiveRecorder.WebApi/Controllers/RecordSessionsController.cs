@@ -43,6 +43,13 @@ public sealed class RecordSessionsController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<RecordSessionDto>>> List([FromQuery] Guid? liveRoomId, CancellationToken cancellationToken) =>
         Ok(await _recordSessionService.ListAsync(liveRoomId, cancellationToken));
 
+    /// <summary>分页查询录制会话。</summary>
+    /// <param name="liveRoomId">按直播间 ID 筛选（可选）。</param>
+    /// <param name="state">状态筛选（可选）：支持 all、active（Starting/Running/Stopping），或单个/逗号分隔的 RecordSessionStatus 名称或数字：Pending(0)、Starting(1)、Running(2)、Stopping(3)、Completed(4)、Failed(5)、Stopped(6)。</param>
+    /// <param name="search">按直播间标题、主播名、房间号或文件路径关键词搜索（可选）。</param>
+    /// <param name="skip">跳过条数，默认 0。</param>
+    /// <param name="take">返回条数，范围 1-100，默认 20。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
     [HttpGet("page")]
     public async Task<ActionResult<RecordSessionListResponse>> ListPage(
         [FromQuery] Guid? liveRoomId,

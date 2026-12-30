@@ -395,21 +395,50 @@ public sealed class RecordSessionService
     private static bool IsActiveStatus(RecordSessionStatus status) =>
         status is RecordSessionStatus.Starting or RecordSessionStatus.Running or RecordSessionStatus.Stopping;
 
-    private static IReadOnlyCollection<RecordSessionStatus>? ResolveStatusFilter(string? state) =>
-        state?.Trim().ToLowerInvariant() switch
+    internal static IReadOnlyCollection<RecordSessionStatus>? ResolveStatusFilter(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state))
         {
-            null or "" or "all" => null,
-            "active" =>
-            [
-                RecordSessionStatus.Starting,
-                RecordSessionStatus.Running,
-                RecordSessionStatus.Stopping
-            ],
-            "completed" => [RecordSessionStatus.Completed],
-            "failed" => [RecordSessionStatus.Failed],
-            "stopped" => [RecordSessionStatus.Stopped],
-            _ => throw new ArgumentException("Unsupported recording session state filter.", nameof(state))
-        };
+            return null;
+        }
+
+        var tokens = state.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0)
+        {
+            return null;
+        }
+
+        var resolved = new HashSet<RecordSessionStatus>();
+        foreach (var token in tokens)
+        {
+            var normalized = token.ToLowerInvariant();
+            if (normalized == "all")
+            {
+                return null;
+            }
+
+            if (normalized == "active")
+            {
+                resolved.Add(RecordSessionStatus.Starting);
+                resolved.Add(RecordSessionStatus.Running);
+                resolved.Add(RecordSessionStatus.Stopping);
+                continue;
+            }
+
+            if (Enum.TryParse<RecordSessionStatus>(token, ignoreCase: true, out var parsed) &&
+                Enum.IsDefined(typeof(RecordSessionStatus), parsed))
+            {
+                resolved.Add(parsed);
+                continue;
+            }
+
+            throw new ArgumentException(
+                $"Unsupported recording session state filter '{token}'. Supported values: all, active, Pending(0), Starting(1), Running(2), Stopping(3), Completed(4), Failed(5), Stopped(6).",
+                nameof(state));
+        }
+
+        return resolved.Count == 0 ? null : resolved.ToArray();
+    }
 
     private static bool CanDeleteMissingFileSession(RecordSession session)
     {

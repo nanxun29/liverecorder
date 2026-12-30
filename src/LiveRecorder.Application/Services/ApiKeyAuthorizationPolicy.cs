@@ -20,7 +20,12 @@ public static class ApiKeyAuthorizationPolicy
     [
         "/api/live-rooms/batch/delete",
         "/api/record-tasks/batch/delete",
-        "/api/record-tasks/delete-missing-files"
+        "/api/record-tasks/delete",
+        "/api/record-tasks/delete-completed",
+        "/api/record-tasks/delete-missing-files",
+        "/api/record-sessions/delete",
+        "/api/record-sessions/delete-conditional",
+        "/api/record-sessions/delete-empty"
     ];
 
     public static bool IsAllowed(
